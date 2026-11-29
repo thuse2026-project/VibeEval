@@ -43,21 +43,21 @@ test('test observations preserve rubric drafts and never award automatic points'
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
-test('login preserves the multi-stage review entry', async ({ page }) => {
+test('login preserves the R2 room entry', async ({ page }) => {
   let authenticated = false
   const identity = { username: 'teacher', name: '考官', expires_at: Math.floor(Date.now() / 1000) + 10800, server_time: Math.floor(Date.now() / 1000) }
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/admin/login')) { authenticated = true; return route.fulfill({ json: identity }) }
     if (path.endsWith('/admin/me')) return route.fulfill(authenticated ? { json: identity } : { status: 401, json: { detail: '请登录' } })
-    if (path.endsWith('/submissions')) return route.fulfill({ json: { items: [], total: 0, page: 1, page_size: 20 } })
+    if (path.endsWith('/rooms')) return route.fulfill({ json: { items: [], next_cursor: null, meta: { current_template: null } } })
     return route.fulfill({ status: 204 })
   })
   await page.goto('/admin/r2')
   await page.getByLabel('账号', { exact: true }).fill('teacher')
   await page.getByLabel('密码', { exact: true }).fill('fixture-password')
   await page.getByRole('button', { name: '登录', exact: true }).click()
-  await expect(page.getByRole('heading', { name: '多阶段已交卷答卷' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '考试房间' })).toBeVisible()
   await expect(page).toHaveURL(/\/admin\/r2$/)
 })
 
@@ -84,7 +84,7 @@ test('examiner sees ungraded values, saves a justified score, and restores it', 
     if (path.endsWith('/submissions')) return route.fulfill({ json: { items: [row], total: 1, page: 1, page_size: 20 } })
     return route.fulfill({ status: 204 })
   })
-  await page.goto('/admin/r2')
+  await page.goto('/admin/r2/submissions')
   await page.getByRole('button', { name: '查看与评分' }).click()
   await expect(page.getByText('未评 / 70', { exact: true })).toBeVisible()
   await expect(page.getByText('未评 / 30', { exact: true })).toBeVisible()

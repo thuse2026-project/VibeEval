@@ -80,7 +80,7 @@ export default function StageReview({ submissionId, search, onNavigate, onExpire
   return <section className="r2-review">
     {!submissionId && <a href="/admin/r2/rooms">考试房间与入场凭证</a>}
     <div className="records-title"><div><p className="eyebrow">考官评阅 · 多阶段答卷</p><h1>{detail ? detail.title : '多阶段已交卷答卷'}</h1></div>
-      <button className="secondary" onClick={() => onNavigate(submissionId ? '/admin/r2' : '/admin')}>{submissionId ? '返回多阶段列表' : '返回一期管理'}</button>
+      <button className="secondary" onClick={() => onNavigate(submissionId ? '/admin/r2/submissions' : '/admin')}>{submissionId ? '返回多阶段列表' : '返回一期管理'}</button>
     </div>
     {error && <p role="alert" className="error">{error} <button className="secondary" onClick={() => setRefresh(value => value + 1)}>重新读取</button></p>}
     {!list && !detail && !error && <p role="status">正在读取固定答卷…</p>}

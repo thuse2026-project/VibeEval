@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "../../shared/api";
+import { AnswerLayout } from "../../shared/components/AnswerLayout";
+import { renderMarkdown } from "../../shared/markdown";
+import "../../candidate/multistage/multistage.css";
+import "../../candidate/multistage/candidateAppearance.css";
 import "./four-stage-review.css";
 
 type Criterion = {
@@ -112,7 +116,7 @@ function EvidenceCard({ event }: { event: Evidence }) {
   return <article id={event.id} className="review-event" data-actor={event.actor} tabIndex={-1}>
     <header><strong>{actorLabels[event.actor] ?? event.actor}</strong> · {eventLabels[event.kind] ?? event.kind}
       {status && <span> · {status}</span>}{event.at != null && <time>{new Date(event.at * 1000).toLocaleTimeString("zh-CN")}</time>}</header>
-    {typeof d.text === "string" && <p>{d.text}</p>}
+    {typeof d.text === "string" && <div className="agent-markdown" dangerouslySetInnerHTML={renderMarkdown(d.text, true)} />}
     {command && <pre>{command}</pre>}
     {typeof d.exit_code === "number" && <small>退出码 {d.exit_code}</small>}
     {output && <details><summary>查看输出</summary><pre>{output}</pre></details>}
@@ -147,6 +151,8 @@ export default function FourStageReview({
   const [items, setItems] = useState<Evidence[]>([]),
     [cursor, setCursor] = useState<number | null>(0),
     [file, setFile] = useState("");
+  const [reference, setReference] = useState<"evidence" | "files">("evidence");
+  const [focusedSlice, setFocusedSlice] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [dirty, setDirty] = useState(false);
   const path = sid + "/four-stage";
@@ -200,17 +206,19 @@ export default function FourStageReview({
       setBusy(false);
     }
   }
-  async function more() {
-    if (cursor === null) return;
+  async function more(fromStart = false) {
+    const after = fromStart ? 0 : cursor;
+    if (after === null) return;
     setBusy(true);
     try {
       const v = await api<EvidencePage>(
-        path + "/evidence?after=" + cursor,
+        path + "/evidence?after=" + after,
         undefined,
         base,
       );
-      setItems((old) => [...old, ...v.items]);
+      setItems((old) => fromStart ? v.items : [...old, ...v.items]);
       setCursor(v.next_cursor);
+      if (fromStart) setFocusedSlice(false);
     } catch (e) {
       fail(e);
     } finally {
@@ -218,12 +226,14 @@ export default function FourStageReview({
     }
   }
   async function jumpToEvidence(id: string) {
+    setReference("evidence");
     setBusy(true);
     try {
       if (!items.some(item => item.id === id)) {
         const result = await api<EvidencePage>(path + "/evidence?event_id=" + encodeURIComponent(id), undefined, base);
         setItems(result.items);
         setCursor(result.next_cursor);
+        setFocusedSlice(true);
       }
       requestAnimationFrame(() => document.getElementById(id)?.focus());
     } catch (e) { fail(e); }
@@ -246,30 +256,56 @@ export default function FourStageReview({
     ? [{ key: "process.total", label: "过程分", maximum: 10, answer_id: "", group: "process", evidence_required: true }]
     : data?.rubric ?? [];
   const process = data?.components.process?.suggestion;
-  return (
-    <div className="r2-review four-stage-review">
-      <a className="review-back" href={roomQuery ? `/admin/r2/rooms/${room}?submission=${encodeURIComponent(sid)}` : "/admin/r2/submissions"}>← {roomQuery ? "返回本场考试" : "返回答卷列表"}</a>
-      {error && <p role="alert">{error}</p>}
-      {!data ? (
-        <p>正在读取封存材料…</p>
-      ) : (
-        <>
-          <h1>
-            {data.metadata.candidate_name} · {data.metadata.title}
-          </h1>
-          <div className="review-layout">
-          <nav className="review-stages" aria-label="切换题目">
-            {data.exam.stages.map((s) =>
-              s.submission_id ? (
-                <a key={s.title} aria-current={s.submission_id === sid ? "page" : undefined} href={"/admin/r2/four/" + s.submission_id + roomQuery}>
-                  {s.title} · {s.score ?? "待评"}
-                </a>
-              ) : (
-                <span key={s.title}>{s.title} · 待交卷</span>
-              ),
-            )}
-          </nav>
-          <div className="review-main">
+  const back = roomQuery ? `/admin/r2/rooms/${room}?submission=${encodeURIComponent(sid)}` : "/admin/r2/submissions";
+  if (!data) return <div className="examiner-review-message">
+    <a href={back}>← 返回</a>
+    {error ? <p className="flow-error" role="alert">{error}</p> : <p role="status">正在读取封存材料…</p>}
+  </div>;
+  const evidence = data.basis.evidence;
+  const showFiles = !evidence || reference === "files";
+  return <div className="answer-studio four-stage-review">
+    <AnswerLayout navigationLabel="切换题目" referenceLabel="阅卷材料" navigation={<>
+      <a className="review-back" href={back}>← {roomQuery ? "返回本场考试" : "返回答卷列表"}</a>
+      <h2>本场考试</h2>
+      <p>{data.exam.stages.filter(stage => stage.score != null).length} / {data.exam.stages.length} 已评</p>
+      <ol className="review-stages">
+        {data.exam.stages.map((stage, index) => <li key={stage.title}>
+          {stage.submission_id
+            ? <a aria-current={stage.submission_id === sid ? "page" : undefined} href={"/admin/r2/four/" + stage.submission_id + roomQuery}>
+                <b>{String(index + 1).padStart(2, "0")}</b><span>{stage.title}</span><small>{stage.score ?? "待评"}</small>
+              </a>
+            : <span>{stage.title} · 待交卷</span>}
+        </li>)}
+      </ol>
+    </>} reference={<>
+      <div className="reference-tabs" aria-label="阅卷材料类型">
+        {evidence && <button type="button" aria-pressed={!showFiles} onClick={() => setReference("evidence")}>作答过程</button>}
+        <button type="button" aria-pressed={showFiles} onClick={() => setReference("files")}>冻结代码</button>
+      </div>
+      <div hidden={showFiles} className="review-reference">
+        {evidence?.completeness === "partial" && <p className="flow-note">过程记录有采集缺口{evidence.reason ? " · " + evidence.reason : ""}</p>}
+        {focusedSlice && <button type="button" disabled={busy} onClick={() => void more(true)}>从头查看完整过程</button>}
+        {items.map(item => <EvidenceCard key={item.id} event={item} />)}
+        {evidence && cursor !== null && <button type="button" disabled={busy} onClick={() => void more()}>{items.length ? "加载更多记录" : "读取作答过程"}</button>}
+        {cursor === null && items.length === 0 && <p className="flow-note">本题没有已保存的操作记录。</p>}
+      </div>
+      <div hidden={!showFiles} className="review-reference">
+        {data.files.length ? <label className="reference-file">查看冻结文件
+          <select value={file} onChange={event => setFile(event.target.value)}>
+            <option value="">选择文件</option>
+            {data.files.map(item => <option key={item.path}>{item.path}</option>)}
+          </select>
+        </label> : <p className="flow-note">本题未提交代码文件。</p>}
+        {file && <pre className="review-code">{data.files.find(item => item.path === file)?.content}</pre>}
+        {data.basis.code_sha256 && <details className="review-hash"><summary>代码摘要</summary><code>{data.basis.code_sha256}</code></details>}
+      </div>
+    </>}>
+      <header className="review-paper-heading">
+        <p>{data.metadata.candidate_name}</p>
+        <h1>{data.metadata.title}</h1>
+      </header>
+      {error && <p className="flow-error" role="alert">{error}</p>}
+      <div className="review-main">
           <section>
             <h2>封存答卷</h2>
             {data.questions.map((q) => (
@@ -280,37 +316,6 @@ export default function FourStageReview({
               </details>
             ))}
           </section>
-          {data.basis.evidence && (
-            <section className="review-evidence">
-              <h2>编程证据</h2>
-              <p>
-                代码摘要 <code>{data.basis.code_sha256}</code>
-              </p>
-              <p>
-                {data.basis.evidence.completeness === "complete"
-                  ? "已采集"
-                  : "采集不完整 · " + data.basis.evidence.reason}
-              </p>
-              <label>
-                查看冻结文件{" "}
-                <select value={file} onChange={(e) => setFile(e.target.value)}>
-                  <option value="">选择文件</option>
-                  {data.files.map((f) => (
-                    <option key={f.path}>{f.path}</option>
-                  ))}
-                </select>
-              </label>
-              {file && (
-                <pre>{data.files.find((f) => f.path === file)?.content}</pre>
-              )}
-              {items.map((e) => <EvidenceCard key={e.id} event={e} />)}
-              {cursor !== null && (
-                <button disabled={busy} onClick={() => void more()}>
-                  {items.length ? "下一页操作记录" : "读取操作记录"}
-                </button>
-              )}
-            </section>
-          )}
           <section>
             <h2>评分依据</h2>
             {data.components.objective && (
@@ -593,10 +598,7 @@ export default function FourStageReview({
               </button>
             )}
           </section>
-          </div>
-          </div>
-        </>
-      )}
-    </div>
-  );
+      </div>
+    </AnswerLayout>
+  </div>;
 }

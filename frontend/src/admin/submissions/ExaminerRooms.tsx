@@ -197,7 +197,7 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
     </> : <>
       <div className="examiner-heading">
         <div><h1>考试房间</h1><p>查看入场状态、各题成绩与作答过程。</p></div>
-        <button className="primary" disabled={busy || !list?.meta.current_template?.can_create} onClick={() => { setCreating(true); setCreateKey(crypto.randomUUID()); }}>＋ 创建房间</button>
+        <button className="flow-primary" aria-expanded={creating} disabled={busy || !list?.meta.current_template?.can_create} onClick={() => { setCreating(true); setCreateKey(crypto.randomUUID()); }}>创建房间</button>
       </div>
       <section className="examiner-card examiner-list">
       <div className="examiner-toolbar examiner-filters">
@@ -206,7 +206,7 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
         <a href="/admin/r2/submissions">历史答卷与评分</a>
       </div>
       {list && !list.meta.current_template?.can_create && <p>房间创建需要启用试卷与凭证配置。</p>}
-      {creating && <form onSubmit={e => { e.preventDefault(); void run(async () => {
+      {creating && <form className="examiner-create-form" aria-label="创建考试房间" onSubmit={e => { e.preventDefault(); void run(async () => {
         const created = await request<{ room: Room; token: string | null; entry_url: string }>(rooms, {
           candidate_name: name, admission_expires_at: Math.floor(new Date(expiry).getTime() / 1000),
           template_version: list?.meta.current_template?.version, request_key: createKey,
@@ -214,11 +214,11 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
         setCredential(created.token ? { id: created.room.id, token: created.token, entry_url: created.entry_url } : null);
         setCreating(false); setFilter(''); setQuery(''); setName(''); setExpiry(''); refresh(v => v + 1);
       }); }}>
-        <p>{list?.meta.current_template?.title}</p>
+        <p className="flow-note">{list?.meta.current_template?.title}</p>
         <label>考生姓名 <input required maxLength={80} value={name} onChange={e => { setName(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
         <label>入场截止（本地时间） <input required type="datetime-local" value={expiry} onChange={e => { setExpiry(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
-        <p>截止时间用于首次入场，作答时间另计。</p>
-        <button disabled={busy}>生成凭证</button><button type="button" disabled={busy} onClick={() => setCreating(false)}>取消</button>
+        <p className="flow-note">截止时间用于首次入场，作答时间另计。</p>
+        <div className="flow-actions"><button className="flow-primary" disabled={busy}>{busy ? '正在创建…' : '生成凭证'}</button><button className="flow-link" type="button" disabled={busy} onClick={() => setCreating(false)}>取消</button></div>
       </form>}
       <div className="examiner-scroll"><table><thead><tr><th>考生</th><th>试卷</th><th>状态</th><th>入场截止</th><th>操作</th></tr></thead>
         <tbody>{list?.items.flatMap(item => [
@@ -235,12 +235,13 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
               else void run(async () => setCredential({ id: item.id, ...await request<{ token: string; entry_url: string }>(`${rooms}/${item.id}/token`, {}) }));
             }}>入场凭证</button>}
           </td></tr>,
-          ...(credential?.id === item.id ? [<tr key={item.id + ':token'}><td colSpan={5}><code>{credential.token}</code>
+          ...(credential?.id === item.id ? [<tr className="examiner-token" key={item.id + ':token'}><td colSpan={5}><code>{credential.token}</code>
             <button onClick={() => void run(async () => { await navigator.clipboard.writeText(credential.token); setMessage('已复制凭证'); })}>复制凭证</button>
             <button onClick={() => void run(async () => { await navigator.clipboard.writeText(`${new URL(credential.entry_url, location.origin)}\n入场凭证：${credential.token}\n截止：${time(item.admission_expires_at)}`); setMessage('已复制入场信息'); })}>复制入场信息</button>
           </td></tr>] : []),
         ])}</tbody></table></div>
-      {list && !list.items.length && <p>没有符合条件的房间。</p>}
+      {!list && !error && <p className="flow-note" role="status">正在读取房间…</p>}
+      {list && !list.items.length && <p className="flow-note">没有符合条件的房间。</p>}
       {list?.next_cursor && <button disabled={busy} onClick={() => void run(async () => {
         const next = await request<Listing>(`${rooms}?${new URLSearchParams({ status: filter, q: query, cursor: list.next_cursor! })}`);
         setList({ ...next, items: [...list.items, ...next.items] });

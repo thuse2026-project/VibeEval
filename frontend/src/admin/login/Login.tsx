@@ -19,26 +19,25 @@ export default function Login({ onLogin, notice }: { onLogin: (user: Examiner) =
     finally { setBusy(false); }
   }
 
-  return <section className="login-panel" aria-labelledby="login-title">
-    <div className="section-label">考官工作台</div>
-    <h1 id="login-title">登录 VibeEval</h1>
-    <p className="description">使用预先分配的账号，进入考核管理空间。</p>
-    {notice && <p className="notice" role="status">{notice}</p>}
+  return <section className="entry-form examiner-login" aria-labelledby="login-title">
+    <h1 id="login-title">考官登录</h1>
+    <p className="flow-intro">使用分配的账号进入考试房间与阅卷工作台。</p>
+    {notice && <p className="flow-note" role="status">{notice}</p>}
     <form onSubmit={submit}>
       <label htmlFor="username">账号</label>
       <input id="username" name="username" autoComplete="username" required maxLength={64}
         value={username} onChange={event => setUsername(event.target.value)} placeholder="请输入考官账号" disabled={busy} />
       <label htmlFor="password">密码</label>
-      <div className="password-field">
+      <div className="examiner-password">
         <input id="password" name="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password"
           required maxLength={128} value={password} onChange={event => setPassword(event.target.value)}
           placeholder="请输入密码" disabled={busy} aria-describedby={error ? 'login-error' : undefined} />
-        <button type="button" className="password-toggle" onClick={() => setShowPassword(!showPassword)}
+        <button type="button" className="flow-link" onClick={() => setShowPassword(!showPassword)}
           aria-label={showPassword ? '隐藏密码' : '显示密码'} aria-pressed={showPassword}>{showPassword ? '隐藏' : '显示'}</button>
       </div>
-      {error && <p id="login-error" className="error" role="alert">{error}</p>}
-      <button className="primary" disabled={busy}>{busy ? '正在登录…' : '登录'}</button>
+      {error && <p id="login-error" className="flow-error" role="alert">{error}</p>}
+      <button className="flow-primary" disabled={busy}>{busy ? '正在登录…' : '登录'}</button>
     </form>
-    <p className="login-note">登录有效期为 3 小时。没有账号？请联系项目维护者。</p>
+    <aside className="entry-help"><h2>关于考官账号</h2><p>登录有效期为 3 小时。需要账号时请联系项目维护者。</p></aside>
   </section>;
 }
