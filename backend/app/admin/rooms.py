@@ -196,6 +196,26 @@ def list_rooms(
                 rows.append(item)
             if len(rows) > limit:
                 break
+        from app.admin.four_stage import exam_state
+
+        for item in rows[:limit]:
+            if item["exam_status"] != "completed":
+                continue
+            _, _, session, attempt = room_row(db, item["id"])
+            if attempt.state_json["definition"]["key"] != "r2-four-stage":
+                continue
+            grading_state = exam_state(db, session.session_id)
+            stages = grading_state["stages"]
+            target = next((s for s in stages if s["score"] is None), stages[0])
+            item["grading"] = {
+                "graded": sum(s["score"] is not None for s in stages),
+                "total": len(stages),
+                "published": grading_state["publication"] is not None,
+                "needs_review": any(
+                    s["needs_review"] and s["score"] is None for s in stages
+                ),
+                "review_submission_id": target["submission_id"],
+            }
     return {
         "items": rows[:limit],
         "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,

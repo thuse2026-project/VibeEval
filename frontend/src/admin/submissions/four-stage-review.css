@@ -1,0 +1,29 @@
+.four-stage-review { color: #222b38; max-width: 1440px; margin: auto; }
+.four-stage-review .review-back { display: inline-block; margin-bottom: 10px; }
+.review-layout { display: grid; grid-template-columns: minmax(145px, 190px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.review-stages { display: grid; gap: 8px; position: sticky; top: 12px; }
+.review-stages > * { display: block; padding: 10px 12px; border-radius: 8px; background: #fff; border: 1px solid #dce5ef; }
+.review-stages [aria-current="page"] { background: #dfebfb; color: #214d89; border-color: #9ab8da; }
+.review-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+.review-main > * { min-width: 0; padding: 16px; border: 1px solid #dce5ef; border-radius: 12px; background: #fff; }
+.review-main h2 { margin-top: 0; color: #263750; font-size: 18px; }
+.review-main pre { max-height: 340px; overflow: auto; }
+.review-main .review-process { padding: 10px 12px; border-radius: 8px; background: #f0f5fc; }
+.review-event { margin: 10px 0; padding: 10px 12px; border: 1px solid #dee8f3; border-radius: 9px; scroll-margin: 16px; }
+.review-event[data-actor="candidate"] { background: #f1f6fd; }
+.review-event:focus { outline: 2px solid #265bab; outline-offset: 2px; }
+.review-event time { float: right; color: #556477; font-size: 12px; }
+.review-event p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-event .review-diff { display: block; white-space: pre; }
+.review-diff span { display: inline-block; min-width: 100%; }
+.review-diff .diff-add { background: #e0f3e7; color: #164d33; }
+.review-diff .diff-remove { background: #fbe7e8; color: #742834; }
+@media (min-width: 1120px) {
+  .review-main:has(> .review-evidence) { grid-template-columns: minmax(0, 1fr) minmax(290px, .85fr); }
+  .review-main > .review-evidence { grid-column: 2; grid-row: 1 / span 4; }
+  .review-main:has(> .review-evidence) > :not(.review-evidence) { grid-column: 1; }
+}
+@media (max-width: 640px) {
+  .review-layout { grid-template-columns: minmax(0, 1fr); }
+  .review-stages { position: static; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

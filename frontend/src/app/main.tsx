@@ -42,7 +42,7 @@ function App() {
   const stagedAdmin = pathname === '/admin/r2' || pathname.startsWith('/admin/r2/');
   const fourId = pathname.match(/^\/admin\/r2\/four\/([^/]+)$/)?.[1] ?? null;
   const roomId = pathname.match(/^\/admin\/r2\/rooms\/([^/]+)$/)?.[1] ?? null;
-  const roomAdmin = pathname === '/admin/r2/rooms' || roomId !== null;
+  const roomAdmin = pathname === '/admin/r2' || pathname === '/admin/r2/rooms' || roomId !== null;
   const stagedId = pathname.match(/^\/admin\/r2\/submissions\/([^/]+)$/)?.[1] ?? null;
   const source = new URLSearchParams(search).get('source') === 'demo' ? 'demo' : 'live';
   const expireSession = useCallback(() => {

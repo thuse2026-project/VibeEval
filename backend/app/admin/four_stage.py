@@ -10,11 +10,16 @@ from sqlalchemy import select
 from app.admin.router import current_session
 from app.admin.stage_evaluation import context
 from app.core.security import require_browser_header
-from app.db.models import ExamFlowAttempt, ExamGradePublication, StageGradingJob
+from app.db.models import (
+    ExamFlowAttempt,
+    ExamGradePublication,
+    StageEvidence,
+    StageGradingJob,
+)
 from app.exam_flow.types import EvidenceCutoff, digest
 from app.grading import stage_jobs
 from app.grading.four_rules import material
-from app.grading.four_worker import propose
+from app.grading.four_worker import propose, propose_process
 from app.stage_resources.evidence import page
 
 router = APIRouter(
@@ -27,6 +32,32 @@ STAGES = [
     "column-statistics",
     "facet-pagination",
 ]
+
+PROCESS_TOTAL = {
+    "key": "process.total",
+    "label": "过程分",
+    "maximum": 10,
+    "answer_id": "",
+    "group": "process",
+    "evidence_required": True,
+}
+
+
+def fixed_answer_scores(component, rubric):
+    proposal = component.get("suggestion") or {}
+    if component.get("status") != "suggested" or proposal.get("review_note"):
+        return None
+    scores = {
+        f'{q["question_id"]}.{m["criterion_id"]}': m["score"]
+        for q in proposal.get("questions", [])
+        for m in q["marks"]
+    }
+    expected = {c["key"]: c["maximum"] for c in rubric if c["group"] == "answers"}
+    if scores.keys() != expected.keys() or any(
+        v is None or not 0 <= v <= expected[k] for k, v in scores.items()
+    ):
+        return None
+    return scores
 
 
 def load(request, sid):
@@ -76,11 +107,31 @@ def exam_state(db, session_id):
             and job.basis.get("evidence", {}).get("completeness") == "partial"
             and "evidence_refs" not in review
         )
+        needs_new_review = (
+            review
+            and not published
+            and stage["definition"]["key"] in STAGES[2:]
+            and review.get("policy") != "fixed-answers-process-v1"
+        )
         rows.append(
             dict(
                 title=stage["definition"]["title"],
                 submission_id=sid,
-                score=review["final"] if review and not needs_gap_review else None,
+                score=(
+                    review["final"]
+                    if review and not needs_gap_review and not needs_new_review
+                    else None
+                ),
+                needs_review=bool(
+                    needs_gap_review
+                    or needs_new_review
+                    or (review and review["final"] is None)
+                    or (
+                        job
+                        and job.components.get("answers", {}).get("status")
+                        == "needs_review"
+                    )
+                ),
                 review_hash=digest(review) if review else None,
             )
         )
@@ -113,13 +164,23 @@ def materials(request: Request, sid: str):
             files=exported.get("files", []),
             basis=job.basis,
             components=job.components,
+            fixed_answers=(
+                fixed_answer_scores(job.components["answers"], rubric)
+                if interview
+                else None
+            ),
             revision=revision(job, rubric),
             exam=exam_state(db, meta["session_id"]),
         )
 
 
 @router.get("/evidence")
-def events(request: Request, sid: str, after: int = Query(0, ge=0)):
+def events(
+    request: Request,
+    sid: str,
+    after: int = Query(0, ge=0),
+    event_id: str | None = Query(None, max_length=128),
+):
     _, exported, resources = context(request, sid, answer_sheet_only=True)
     cutoff = (exported["content"].get("artifact") or {}).get("evidence")
     if not cutoff:
@@ -128,6 +189,17 @@ def events(request: Request, sid: str, after: int = Query(0, ge=0)):
     if after > cutoff.sequence:
         raise HTTPException(422, "操作记录页码超出截止点")
     with resources.factory() as db:
+        if event_id:
+            sequence = db.scalar(
+                select(StageEvidence.sequence).where(
+                    StageEvidence.phase_id == cutoff.coding_phase_id,
+                    StageEvidence.event_id == event_id,
+                    StageEvidence.sequence <= cutoff.sequence,
+                )
+            )
+            if sequence is None:
+                raise HTTPException(404, "该事件不在本题冻结记录中")
+            after = max(0, sequence - 6)
         items, cursor = page(db, cutoff, after=after)
         return dict(
             items=items,
@@ -201,6 +273,14 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
             raise HTTPException(409, "这场成绩已发布")
         if revision(row, rubric) != body.revision:
             raise HTTPException(409, "分项或依据已更新，请刷新后核对")
+        base_scores = {}
+        if interview:
+            base_scores = fixed_answer_scores(row.components["answers"], rubric)
+            if base_scores is None:
+                raise HTTPException(409, "AI 问答分尚未通过校验")
+            rubric_to_edit = [PROCESS_TOTAL]
+        else:
+            rubric_to_edit = rubric
         gap = row.basis.get("evidence", {}).get("completeness") == "partial"
         sources = {"file:" + f["path"] for f in exported.get("files", [])}
         if gap and any(ref.startswith("event:") for ref in body.evidence_refs.values()):
@@ -215,19 +295,23 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
                     break
         if set(body.evidence_refs.values()) - sources:
             raise HTTPException(422, "所选依据不在本题冻结材料中")
-        validate_scores(body, rubric, answers, gap, sources)
+        validate_scores(body, rubric_to_edit, answers, gap, sources)
         objective = row.components.get("objective")
-        if objective is not None and (
-            objective.get("status") != "completed" or objective.get("score") is None
+        if (interview and objective is None) or (
+            objective is not None
+            and (
+                objective.get("status") != "completed" or objective.get("score") is None
+            )
         ):
             raise HTTPException(409, "可信客观评测尚未完成")
-        values = list(body.scores.values())
+        all_scores = {**base_scores, **body.scores}
+        values = list(all_scores.values())
         raw = None
         if None not in values:
             raw = round(sum(values) + (objective["score"] if objective else 0), 2)
         cap = objective.get("cap") if objective else None
         result = dict(
-            scores=body.scores,
+            scores=all_scores,
             reason=body.reason,
             examiner=examiner.username,
             at=int(time.time()),
@@ -241,6 +325,8 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
             cap=cap,
             final=min(raw, cap) if raw is not None and cap is not None else raw,
         )
+        if interview:
+            result["policy"] = "fixed-answers-process-v1"
         previous = row.components.get("examiner_review")
         history = row.components.get("review_history", [])
         row.components = {
@@ -295,3 +381,8 @@ def publish(
 @router.post("/suggest")
 def suggest(request: Request, sid: str):
     return propose(load(request, sid))
+
+
+@router.post("/suggest-process")
+def suggest_process(request: Request, sid: str):
+    return propose_process(load(request, sid))

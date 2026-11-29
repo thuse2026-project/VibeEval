@@ -6,7 +6,7 @@ const request = <T,>(path: string, body?: unknown) => api<T>(path, body, '/api/v
 const rooms = 'rooms';
 const states: Record<string, string> = { invited: '待入场', expired: '已过期', admitted: '已入场', in_progress: '考试中', completed: '已完成' };
 const time = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-CN');
-type Room = { id: string; candidate_name: string; exam_title: string; exam_status: string; admission_expires_at: number; token_available: boolean; stage_count: number };
+type Room = { id: string; candidate_name: string; exam_title: string; exam_status: string; admission_expires_at: number; token_available: boolean; stage_count: number; grading?: { graded: number; total: number; published: boolean; needs_review: boolean; review_submission_id: string } };
 type Stage = { id: string; title: string; receipt: { id: string } | null; decision: Decision | null };
 type Quote = { objective: number; original_subjective: number; subjective: number; raw: number; cap: number | null; final: number };
 type Decision = { score: Quote; delta: number; reason: string; examiner: string; at: number; action: string };
@@ -64,7 +64,8 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
       if (!active) return;
       if ('stages' in value) {
         setRoom(value);
-        setStage(previous => value.exam_status !== 'completed' ? '' : value.stages.some(item => item.id === previous) ? previous : value.stages[0]?.id ?? '');
+        const submission = new URLSearchParams(location.search).get('submission');
+        setStage(previous => value.exam_status !== 'completed' ? '' : value.stages.some(item => item.id === previous) ? previous : value.stages.find(item => item.receipt?.id === submission)?.id ?? value.stages[0]?.id ?? '');
       } else setList(value);
     }).catch(value => {
       if (!active) return;
@@ -146,7 +147,7 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
         {detail.grading.objective && <dl className="examiner-points">{detail.grading.objective.groups.map(part => <div key={part.key}><dt>{part.name ?? part.key}</dt><dd>{part.score} / {part.max}</dd></div>)}</dl>}
         {detail.grading.review && <dl className="examiner-points">{detail.grading.manual_criteria?.map(part => <div key={part.key}><dt>{part.name ?? part.key}{detail.grading.review?.evidence?.[part.key] && <small>{detail.grading.review.evidence[part.key]}</small>}</dt><dd>{detail.grading.review?.scores[part.key]} / {part.max}</dd></div>)}</dl>}
         {detail.grading.state !== 'scored' && <p>{detail.grading.message ?? '评分尚未齐全'}</p>}
-        {detail.grading.state === 'four_stage' ? <a href={`/admin/r2/four/${detail.receipt.id}`}>进入四题评定与发布</a> : detail.receipt.kind === 'code' && <a href={`/admin/r2/submissions/${detail.receipt.id}`}>查看评测与评分来源</a>}
+        {detail.grading.state === 'four_stage' ? <a href={`/admin/r2/four/${detail.receipt.id}?room=${encodeURIComponent(roomId)}`}>进入四题评定与发布</a> : detail.receipt.kind === 'code' && <a href={`/admin/r2/submissions/${detail.receipt.id}`}>查看评测与评分来源</a>}
         {detail.grading.changes?.map(change => <details key={change.path}><summary>最终差异 · {change.path}</summary><pre>{change.diff}</pre>{change.truncated && <p>差异已截断</p>}</details>)}
         </section>
         </> : <section className="examiner-card">
@@ -222,7 +223,13 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
       <div className="examiner-scroll"><table><thead><tr><th>考生</th><th>试卷</th><th>状态</th><th>入场截止</th><th>操作</th></tr></thead>
         <tbody>{list?.items.flatMap(item => [
           <tr key={item.id}><td><strong>{item.candidate_name}</strong></td><td>{item.exam_title}</td><td><span className="examiner-badge" data-status={item.exam_status}>{states[item.exam_status]}</span></td><td>{time(item.admission_expires_at)}</td><td>
-            {item.exam_status === 'completed' && <button onClick={() => { setCredential(null); onNavigate(`/admin/r2/rooms/${item.id}`); }}>查看结果</button>}
+            {item.grading && <small>{item.grading.published ? '已发布' : `已评 ${item.grading.graded}/${item.grading.total} · ${item.grading.graded === item.grading.total ? '待发布' : item.grading.needs_review ? '有待复核' : '待评定'}`}</small>}
+            {item.exam_status === 'completed' && <button onClick={() => {
+              setCredential(null);
+              onNavigate(item.grading
+                ? `/admin/r2/four/${item.grading.review_submission_id}?room=${encodeURIComponent(item.id)}`
+                : `/admin/r2/rooms/${item.id}`);
+            }}>{item.grading ? '阅卷' : '查看结果'}</button>}
             {item.token_available && <button disabled={busy} aria-expanded={credential?.id === item.id} onClick={() => {
               if (credential?.id === item.id) setCredential(null);
               else void run(async () => setCredential({ id: item.id, ...await request<{ token: string; entry_url: string }>(`${rooms}/${item.id}/token`, {}) }));

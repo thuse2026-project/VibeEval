@@ -1,6 +1,7 @@
 """Project candidate-visible Agent facts and echoed terminal output at the coding fence."""
 
 import hashlib
+import json
 import re
 
 from sqlalchemy import select
@@ -126,9 +127,26 @@ def freeze(db, phase_id):
             )
             add(op.operation_id, "edit", "agent", op.updated_at, **data)
         else:
+            output = {}
+            try:
+                captured = json.loads((op.result_json or {}).get("content", "{}"))
+                if isinstance(captured, dict):
+                    output = {
+                        key: captured[key]
+                        for key in (
+                            "stdout",
+                            "stderr",
+                            "stdout_preview_has_more",
+                            "stderr_preview_has_more",
+                        )
+                        if key in captured
+                    }
+            except (ValueError, TypeError):
+                pass
             data.update(
                 argv=op.args_json.get("argv"),
                 exit_code=(op.receipt_json or {}).get("exit_code"),
+                **output,
             )
             add(op.operation_id, "command", "agent", op.updated_at, **data)
     for session in db.scalars(
