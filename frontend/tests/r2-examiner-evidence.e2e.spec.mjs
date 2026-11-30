@@ -62,3 +62,52 @@ test('examiner opens the event cited by a process claim and can return to the fu
   await expect(page.getByText('历史整体评价')).toBeVisible();
   await expect(page.getByText('整段参考依据')).toContainText('1');
 });
+
+test('examiner can retry unavailable answer grading and save after it passes', async ({ page }) => {
+  const attempts = [{ failure: 'MODEL_UNAVAILABLE' }, { failure: 'MODEL_UNAVAILABLE' }];
+  let recovered = false;
+  let review = null;
+  const now = Math.floor(Date.now() / 1000);
+  await page.route('**/api/v1/admin/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/me')) return route.fulfill({ json: {
+      username: 'reviewer', name: '考官', expires_at: now + 500, server_time: now,
+    } });
+    if (path.endsWith('/materials')) return route.fulfill({ json: {
+      metadata: { title: '业务拓展', candidate_name: '考生', kind: 'code' },
+      revision: recovered ? 'recovered' : 'failed',
+      questions: [], answers: {}, rubric: [], files: [], basis: {},
+      fixed_answers: recovered ? { 'q1.check': 7, 'q2.check': 7 } : null,
+      retry_unavailable_after: recovered ? null : 2,
+      components: {
+        answers: { status: recovered ? 'suggested' : 'needs_review', attempts },
+        examiner_review: review,
+      },
+      exam: { stages: [], revision: 'exam', ready: false, publication: null },
+    } });
+    if (path.endsWith('/suggest')) {
+      expect(route.request().postDataJSON()).toEqual({ retry_unavailable_after: 2 });
+      recovered = true;
+      attempts.push({ failure: null });
+      return route.fulfill({ json: {} });
+    }
+    if (path.endsWith('/review')) {
+      expect(route.request().postDataJSON()).toMatchObject({ revision: 'recovered', scores: { 'process.total': 6 }, reason: '核对依据' });
+      review = { scores: { 'process.total': 6 }, reason: '核对依据', gap_reviewed: false, raw: 90, final: 90 };
+      return route.fulfill({ json: review });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto('/admin/r2/four/submission_test');
+  const save = page.getByRole('button', { name: '保存本题评定' });
+  await expect(save).toBeDisabled();
+  await page.getByRole('button', { name: '重新运行 AI 问答评分' }).click();
+  await expect(page.getByText(/AI 问答评分（只读） · 14 \/ 20/)).toBeVisible();
+  await expect(page.getByText('模型评分记录（3 次）')).toBeVisible();
+  await expect(save).toBeEnabled();
+  await page.getByRole('spinbutton', { name: 'process.total' }).fill('6');
+  await page.getByLabel('评定依据及调整原因').fill('核对依据');
+  await save.click();
+  await expect(page.getByText(/本题最终 90 分/)).toBeVisible();
+});

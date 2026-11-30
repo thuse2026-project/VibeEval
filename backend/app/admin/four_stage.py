@@ -18,7 +18,7 @@ from app.db.models import (
 from app.exam_flow.types import EvidenceCutoff, digest
 from app.grading import stage_jobs
 from app.grading.four_rules import material
-from app.grading.four_worker import propose, propose_process
+from app.grading.four_worker import propose, propose_process, unavailable_retry_after
 from app.stage_resources.evidence import (
     page,
     related_approvals_and_operations,
@@ -159,6 +159,7 @@ def materials(request: Request, sid: str, examiner=Depends(current_session)):
     rubric = review_criteria(rubric, interview)
     with resources.factory() as db:
         job = db.get(StageGradingJob, sid)
+        exam = exam_state(db, meta["session_id"])
         return dict(
             metadata=meta,
             questions=questions,
@@ -173,7 +174,14 @@ def materials(request: Request, sid: str, examiner=Depends(current_session)):
                 else None
             ),
             revision=revision(job, rubric),
-            exam=exam_state(db, meta["session_id"]),
+            exam=exam,
+            retry_unavailable_after=(
+                unavailable_retry_after(job.components["answers"])
+                if interview
+                and not exam["publication"]
+                and "examiner_review" not in job.components
+                else None
+            ),
         )
 
 
@@ -374,9 +382,22 @@ def publish(
         return record
 
 
+class SuggestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    retry_unavailable_after: int | None = Field(default=None, ge=2)
+
+
 @router.post("/suggest")
-def suggest(request: Request, sid: str, examiner=Depends(current_session)):
-    return propose(load(request, sid, examiner))
+def suggest(
+    request: Request,
+    sid: str,
+    examiner=Depends(current_session),
+    body: SuggestRequest | None = None,
+):
+    return propose(
+        load(request, sid, examiner),
+        retry_unavailable_after=body.retry_unavailable_after if body else None,
+    )
 
 
 @router.post("/suggest-process")

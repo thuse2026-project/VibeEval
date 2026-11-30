@@ -118,7 +118,19 @@ def interview_suggestion(flat, rule, answers, event_ids, file_lines):
     return {**verified, "review_note": flat["review_note"]}
 
 
-def propose(loaded, client=None):
+def unavailable_retry_after(component):
+    attempts = component.get("attempts", [])
+    if (
+        component["status"] == "needs_review"
+        and component.get("reason") != "GRADING_BINDING_CHANGED"
+        and len(attempts) >= 2
+        and attempts[-1].get("failure") == "MODEL_UNAVAILABLE"
+    ):
+        return len(attempts)
+    return None
+
+
+def propose(loaded, client=None, *, retry_unavailable_after=None):
     meta, exported, resources, _, questions, answers, rubric, interview = loaded
     sid = meta["submission_id"]
     settings = replace(load_settings(), max_output_tokens=8192, timeout_seconds=120)
@@ -128,12 +140,15 @@ def propose(loaded, client=None):
         current = row.components["answers"]
         if meta.get("session_id") and db.get(ExamGradePublication, meta["session_id"]):
             return current
-        if (not interview and "examiner_review" in row.components) or current[
-            "status"
-        ] not in {
-            "pending",
-            "retryable",
-        }:
+        if "examiner_review" in row.components:
+            return current
+        if retry_unavailable_after is not None:
+            if (
+                not interview
+                or unavailable_retry_after(current) != retry_unavailable_after
+            ):
+                return current
+        elif current["status"] not in {"pending", "retryable"}:
             return current
         criteria = [c for c in rubric if c["group"] == "answers"]
         context = dict(questions=questions, answers=answers, criteria=criteria)

@@ -55,6 +55,7 @@ type Material = {
   metadata: { title: string; candidate_name: string; kind: string };
   revision: string;
   fixed_answers?: Record<string, number> | null;
+  retry_unavailable_after?: number | null;
   questions: { id: string; title: string; body: string }[];
   answers: Record<string, unknown>;
   rubric: Criterion[];
@@ -394,7 +395,10 @@ export default function FourStageReview({
                 } as Record<string, string>
               )[data.components.answers.status] ??
                 data.components.answers.status}
-              <button
+              {data.retry_unavailable_after != null ? <button type="button" disabled={locked}
+                onClick={() => void action(path + "/suggest", { retry_unavailable_after: data.retry_unavailable_after })}>
+                重新运行 AI 问答评分
+              </button> : <button
                 disabled={
                   locked ||
                   (!controlled && !!data.components.examiner_review) ||
@@ -405,8 +409,10 @@ export default function FourStageReview({
                 onClick={() => void action(path + "/suggest", {})}
               >
                 {controlled ? "运行 AI 问答评分" : "生成评分建议"}
-              </button>
+              </button>}
             </p>
+            {data.retry_unavailable_after != null &&
+              <p>模型服务不可用，自动尝试已停止。服务恢复后可对本题封存答案重新评分。</p>}
             {!!data.components.answers.attempts?.length && (
               <details open={data.components.answers.status === "needs_review"}>
                 <summary>
