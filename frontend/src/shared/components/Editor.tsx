@@ -1,9 +1,10 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as monaco from 'monaco-editor/editor/editor.api.js'
 import 'monaco-editor/languages/definitions/python/register.js'
 import 'monaco-editor/languages/definitions/markdown/register.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
-import { palettes, useCandidateTheme } from '../candidateTheme'
+import { fontSizes, palettes, useCandidateTheme } from '../candidateTheme'
+import { readingPosition, type ReadingPosition } from './readingPosition'
 import { MarkdownViewSwitch } from './MarkdownViewSwitch'
 import { WorkspaceIcon } from './WorkspaceIcon'
 import { renderMarkdown } from '../markdown'
@@ -22,18 +23,22 @@ type Props = {
   value: string
   readOnly: boolean
   wrapLines?: boolean
+  onPinMarkdown?: (path: string, position: ReadingPosition) => void
+  onCursorChange?: (position: { lineNumber: number; column: number } | null) => void
   onChange: (path: string, value: string) => void
 }
 
 export function CodeEditor(props: Props) {
   const appearance = useCandidateTheme()
   const theme = appearance?.theme
+  const fontSize = 14 + fontSizes[appearance?.fontSize ?? 'standard'].offset
   const [markdownModes, setMarkdownModes] = useState<Record<string, 'source' | 'preview'>>({})
   const path = props.path
   const markdown = Boolean(theme && path && /\.(md|markdown)$/i.test(path))
   const mode = (path && markdownModes[path]) || 'source'
   const preview = markdown && mode === 'preview'
   const rendered = useMemo(() => preview ? renderMarkdown(props.value, true) : null, [preview, props.value])
+  const reader = useRef<HTMLDivElement>(null)
   const latest = useRef(props)
   latest.current = props
   const host = useRef<HTMLDivElement>(null)
@@ -107,7 +112,7 @@ export function CodeEditor(props: Props) {
     if (!theme) return
     const palette = palettes[theme]
     const name = 'candidate-' + theme
-    editor.current?.updateOptions({ fontSize: 14, lineHeight: 22, padding: { top: 9, bottom: 10 },
+    editor.current?.updateOptions({ fontSize, lineHeight: Math.round(fontSize * 1.57), padding: { top: 9, bottom: 10 },
       fontFamily: '"Cascadia Code", Consolas, "Noto Sans SC", monospace' })
     monaco.editor.defineTheme(name, {
       base: theme === 'graphite' ? 'vs-dark' : 'vs', inherit: true,
@@ -121,7 +126,17 @@ export function CodeEditor(props: Props) {
         'editor.lineHighlightBorder': '#00000000' },
     })
     monaco.editor.setTheme(name)
-  }, [theme])
+  }, [theme, fontSize])
+
+  const { onCursorChange } = props
+  useEffect(() => {
+    const instance = editor.current
+    if (!onCursorChange || !instance) return
+    if (!path || preview) { onCursorChange(null); return }
+    onCursorChange(instance.getPosition())
+    const subscription = instance.onDidChangeCursorPosition(event => onCursorChange(event.position))
+    return () => subscription.dispose()
+  }, [path, preview, onCursorChange])
 
   async function closeTab(tabPath: string) {
     if (await props.onClose(tabPath)) {
@@ -149,11 +164,15 @@ export function CodeEditor(props: Props) {
     </nav>
     {theme && path && <div className="editor-path">
       <span title={path}>{path}</span>
+      {preview && props.onPinMarkdown && <button className="pin-document" onClick={() => {
+        props.onPinMarkdown?.(path, readingPosition(reader.current))
+        setMarkdownModes(previous => ({ ...previous, [path]: 'source' }))
+      }}><WorkspaceIcon name="pin" />固定到右侧</button>}
       {markdown && <MarkdownViewSwitch preview={preview} change={show =>
         setMarkdownModes(previous => ({ ...previous, [path]: show ? 'preview' : 'source' }))} />}
     </div>}
     <div className="editor-host" ref={host} hidden={!props.path || preview} />
-    {rendered && <div key={path} className="markdown-reader" role="region" aria-label={path + ' 预览'} tabIndex={0}>
+    {rendered && <div ref={reader} key={path} className="markdown-reader" role="region" aria-label={path + ' 预览'} tabIndex={0}>
       <article dangerouslySetInnerHTML={rendered} />
     </div>}
     {!props.path && <div className="editor-empty">从文件列表打开文件</div>}

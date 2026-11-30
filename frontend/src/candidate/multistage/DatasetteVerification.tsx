@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon'
 import { examRequest, RequestError } from './api'
+import { TestRunRecord } from './TestRunRecord'
 import { isReviewTestSample, testUnavailable } from './testRun'
 
 const fixture = `import asyncio
@@ -98,6 +99,7 @@ export function DatasetteVerification({ task, phaseId, disabled, flush, openTerm
   const [status, setStatus] = useState('')
   const [copying, setCopying] = useState(false)
   const [running, setRunning] = useState(false)
+  const [receivedAt, setReceivedAt] = useState(0)
   const [result, setResult] = useState<{
     run_id?: string; status: string; exit_code: number | null; output: string; output_truncated: boolean;
     code_version: string; evidence_recorded: boolean; error_code: string | null
@@ -140,6 +142,7 @@ export function DatasetteVerification({ task, phaseId, disabled, flush, openTerm
       } else if (!value.run_id) {
         setStatus('无法确认测试结果。服务端未返回运行编号。')
       } else {
+        setReceivedAt(Date.now())
         setResult(value)
         setStatus('')
       }
@@ -185,14 +188,16 @@ PY`
       <section className="problem-pane r2-verification verification-guide" hidden={!panel.open}>
         <h2>测试与验证</h2>
         {result && <section className="r2-test-run-result" aria-live="polite">
-          <header data-passed={passed}>
-            <strong>{passed && <WorkspaceIcon name="check" />}{outcome}</strong>
-            <span>退出码 {result.exit_code ?? '不可用'}</span>
-          </header>
-          <pre tabIndex={0}>{result.output || '无输出'}{result.output_truncated && '\n（输出已截断）'}</pre>
-          <small>代码版本 <code title={result.code_version}>{result.code_version.slice(0, 12)}</code></small>
-          {result.error_code && <p>{result.error_code}</p>}
-          {!result.evidence_recorded && <p>阶段已关闭，结果未进入冻结证据。</p>}
+          {task === 'column-statistics' ? <TestRunRecord key={result.run_id} data={result} at={receivedAt} received /> : <>
+            <header data-passed={passed}>
+              <strong>{passed && <WorkspaceIcon name="check" />}{outcome}</strong>
+              <span>退出码 {result.exit_code ?? '不可用'}</span>
+            </header>
+            <pre tabIndex={0}>{result.output || '无输出'}{result.output_truncated && '\n（输出已截断）'}</pre>
+            <small>代码版本 <code title={result.code_version}>{result.code_version.slice(0, 12)}</code></small>
+            {result.error_code && <p>{result.error_code}</p>}
+            {!result.evidence_recorded && <p>阶段已关闭，结果未进入冻结证据。</p>}
+          </>}
         </section>}
         {status && <p role="status">{status}</p>}
         <section className="guide-section">

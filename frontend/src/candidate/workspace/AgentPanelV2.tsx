@@ -18,6 +18,8 @@ export type AgentFileChange = {
   version: number | null
 }
 
+export type AgentDockStatus = { label: string; detail: string; needsInput: boolean }
+
 type Props = {
   sessionId: string
   prefix?: string
@@ -26,6 +28,8 @@ type Props = {
   hidden: boolean
   beforeRun?: () => Promise<void>
   onBusy?: (busy: boolean) => void
+  docked?: boolean
+  onDockStatus?: (status: AgentDockStatus | null) => void
   onClose: () => void
   onWorkspaceChange?: (change: AgentFileChange) => void
 }
@@ -89,7 +93,7 @@ function operationTarget(item: AgentOperation) {
   return Array.isArray(argv) ? argv.map(String).join(' ') : String(item.arguments.command ?? '命令')
 }
 
-export function AgentPanel({ sessionId, prefix, modelReady, canExecute = true, hidden, beforeRun, onBusy, onClose, onWorkspaceChange }: Props) {
+export function AgentPanel({ sessionId, prefix, modelReady, canExecute = true, hidden, beforeRun, onBusy, docked, onDockStatus, onClose, onWorkspaceChange }: Props) {
   const themed = useCandidateTheme() !== null
   const transcript = useRef<HTMLDivElement>(null)
   const followLatest = useRef(true)
@@ -377,6 +381,10 @@ export function AgentPanel({ sessionId, prefix, modelReady, canExecute = true, h
 
   const stateLabel = run ? statusLabel[run.status] ?? run.status : busy ? '正在处理…' : '就绪'
   const stateText = stateLabel + (run?.error_code ? ' · ' + (runErrorLabel[run.error_code] ?? run.error_code) : '')
+  const needsInput = run?.status === 'waiting_approval' || run?.status === 'waiting_user_input'
+  useEffect(() => {
+    onDockStatus?.(modelReady && !previewEntry ? { label: stateLabel, detail: stateText, needsInput } : null)
+  }, [onDockStatus, modelReady, previewEntry, stateLabel, stateText, needsInput])
   const modeSelector = staged && canExecute && <select aria-label="Agent 模式" title="Agent 模式" value={intent} disabled={interactionBusy}
     onChange={event => setIntent(event.target.value === 'default' ? 'default' : 'plan')}>
     <option value="plan">只读计划</option>
@@ -384,13 +392,13 @@ export function AgentPanel({ sessionId, prefix, modelReady, canExecute = true, h
   </select>
 
   return <aside hidden={hidden} className="agent-panel" aria-label="Agent 助手">
-    <header className="agent-panel-head">
+    {!docked && <header className="agent-panel-head">
       <h2>{themed && <WorkspaceIcon name="agent" />}{themed ? 'Agent' : 'Agent 助手'}</h2>
       {themed && modelReady && !previewEntry && <div className="agent-run-state" data-state={run?.status ?? 'idle'}>
         <span role="status" title={run?.error_code ?? streamState}>{stateText}</span>
       </div>}
       <button className="agent-close" aria-label="关闭 Agent 面板" title="关闭面板" onClick={onClose}>{themed ? <WorkspaceIcon name="close" /> : '×'}</button>
-    </header>
+    </header>}
     {previewEntry ? <p className="agent-empty">此页用于评审界面。要与只读 Agent 对话，请使用入场凭证进入
       <a href={previewEntry} target="_blank" rel="noreferrer">真实联测工作台</a>。</p>
       : !modelReady ? <p className="agent-empty">当前工作台未连接模型服务。</p> : <>

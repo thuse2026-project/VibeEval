@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { WorkspaceIcon } from './WorkspaceIcon'
-import { palettes, useCandidateTheme } from '../candidateTheme'
+import { fontSizes, palettes, useCandidateTheme } from '../candidateTheme'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 
@@ -11,6 +11,8 @@ export function TerminalPane({ sessionId, inputEnabled, apiPrefix = '/api/v1/ses
   const appearance = useCandidateTheme()
   const theme = appearance?.theme
   const polished = Boolean(theme)
+  const fontSize = polished ? 14 + fontSizes[appearance?.fontSize ?? 'standard'].offset : 13
+  const refit = useRef<(() => void) | null>(null)
   const menu = useRef<HTMLDivElement>(null)
   const [hasSelection, setHasSelection] = useState(false)
   const container = useRef<HTMLDivElement>(null)
@@ -65,6 +67,7 @@ export function TerminalPane({ sessionId, inputEnabled, apiPrefix = '/api/v1/ses
         type: 'resize', cols: Math.min(300, Math.max(1, term.cols)), rows: Math.min(150, Math.max(1, term.rows)),
       }))
     }
+    refit.current = resize
     const input = term.onData(data => {
       if (!allowInput.current||socket?.readyState !== WebSocket.OPEN) return
       let chunk = ''
@@ -107,6 +110,7 @@ export function TerminalPane({ sessionId, inputEnabled, apiPrefix = '/api/v1/ses
     }
     return () => {
       terminal.current = null
+      refit.current = null
       disposed = true
       focusTerminal.current = null
       socket?.close()
@@ -131,6 +135,14 @@ export function TerminalPane({ sessionId, inputEnabled, apiPrefix = '/api/v1/ses
         cursor: palette.accent, selectionBackground: palette.selection }
     }
   }, [theme, sessionId, attempt, apiPrefix])
+
+  useEffect(() => {
+    const term = terminal.current
+    if (!term || term.options.fontSize === fontSize) return
+    term.options.fontSize = fontSize
+    const frame = requestAnimationFrame(() => refit.current?.())
+    return () => cancelAnimationFrame(frame)
+  }, [fontSize, sessionId, attempt, apiPrefix])
 
   async function copySelection() {
     const text = terminal.current?.getSelection()
