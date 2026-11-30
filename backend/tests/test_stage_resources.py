@@ -420,6 +420,52 @@ class StageResourceTests(unittest.TestCase):
             artifact["sha256"],
         )
 
+    def test_timeline_pages_by_event_time_and_links_across_pages(self):
+        from app.exam_flow.types import EvidenceCutoff
+        from app.stage_resources.evidence import (
+            related_approvals_and_operations,
+            timeline_page,
+        )
+
+        phase = self.coding()["current_phase"]["id"]
+        command = dict(
+            id="command",
+            kind="command",
+            actor="agent",
+            at=self.now,
+            data={"operation_id": "operation", "status": "succeeded"},
+        )
+        approval = dict(
+            id="approval",
+            kind="approval",
+            actor="candidate",
+            at=self.now - 1,
+            data={"operation_id": "operation", "status": "approved"},
+        )
+        self.gateway.append_evidence(self.sid, phase, command)
+        self.gateway.append_evidence(self.sid, phase, approval)
+        cutoff = EvidenceCutoff(
+            coding_phase_id=phase, sequence=2, completeness="complete"
+        )
+        with self.factory() as db:
+            first, cursor = timeline_page(db, cutoff, limit=1)
+            self.assertEqual((first, cursor), ([approval], 1))
+            second, cursor = timeline_page(db, cutoff, after=cursor, limit=1)
+            self.assertEqual((second, cursor), ([command], None))
+            self.assertEqual(
+                related_approvals_and_operations(db, cutoff, second),
+                {
+                    "command": [
+                        {"id": "approval", "kind": "approval", "status": "approved"}
+                    ]
+                },
+            )
+            self.assertEqual(
+                timeline_page(db, cutoff, event_id="command")[0], [approval, command]
+            )
+            with self.assertRaisesRegex(FlowError, "EVIDENCE_EVENT_NOT_FOUND"):
+                timeline_page(db, cutoff, event_id="other")
+
     def test_interview_and_export_share_frozen_evidence_after_retry(self):
         # Extend only this fresh fixture's third stage before its first start.
         from copy import deepcopy

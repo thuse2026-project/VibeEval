@@ -46,7 +46,7 @@ def sweep(app):
     for sid, objective, subjective in pending:
         if objective:
             try:
-                stage_evaluation.grade(request, sid)
+                stage_evaluation.grade(request, sid, None)
             except Exception as exc:
                 logging.warning(
                     "Objective component unavailable for %s (%s)",
@@ -55,7 +55,7 @@ def sweep(app):
                 )
         if subjective:
             try:
-                four_stage.suggest(request, sid)
+                four_stage.suggest(request, sid, None)
             except Exception as exc:
                 logging.warning(
                     "Subjective component unavailable for %s (%s)",

@@ -62,8 +62,12 @@ class FourStageMarkTests(unittest.TestCase):
                                 "content": json.dumps(
                                     {
                                         "score": 7,
-                                        "reason": "有边界检查",
-                                        "evidence": [{"event_id": ref}],
+                                        "claims": [
+                                            {
+                                                "text": "有边界检查",
+                                                "evidence": [{"event_id": ref}],
+                                            }
+                                        ],
                                     }
                                 )
                             }
@@ -77,6 +81,10 @@ class FourStageMarkTests(unittest.TestCase):
                 else:
                     result = propose_process(loaded, client)
                     self.assertEqual(result["suggestion"]["score"], 7)
+                    self.assertEqual(
+                        result["suggestion"]["claims"][0]["evidence"],
+                        [{"event_id": "kept"}],
+                    )
 
     def test_fixed_answer_scores_are_taken_only_from_verified_model_scores(self):
         rubric = [

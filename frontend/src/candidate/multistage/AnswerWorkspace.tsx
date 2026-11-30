@@ -40,7 +40,7 @@ export function AnswerWorkspace({ state, remaining, busy, submit, questions, act
       </>}>
       {children}
       {questions.length > 1 && <footer><button disabled={index <= 0} onClick={() => select(questions[index-1].id)}>上一问</button>
-        <button disabled={index < 0 || index+1 >= questions.length} onClick={() => select(questions[index+1].id)}>下一问</button></footer>}
+        {index >= 0 && index + 1 < questions.length && <button onClick={() => select(questions[index + 1].id)}>下一问</button>}</footer>}
     </AnswerLayout>
   </div>
 }

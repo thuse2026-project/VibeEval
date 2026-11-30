@@ -13,14 +13,17 @@ from app.core.security import require_browser_header
 from app.db.models import (
     ExamFlowAttempt,
     ExamGradePublication,
-    StageEvidence,
     StageGradingJob,
 )
 from app.exam_flow.types import EvidenceCutoff, digest
 from app.grading import stage_jobs
 from app.grading.four_rules import material
 from app.grading.four_worker import propose, propose_process
-from app.stage_resources.evidence import page
+from app.stage_resources.evidence import (
+    page,
+    related_approvals_and_operations,
+    timeline_page,
+)
 
 router = APIRouter(
     prefix="/api/v1/admin/r2/submissions/{sid}/four-stage",
@@ -60,8 +63,8 @@ def fixed_answer_scores(component, rubric):
     return scores
 
 
-def load(request, sid):
-    metadata, exported, resources = context(request, sid, allow_text=True)
+def load(request, sid, examiner):
+    metadata, exported, resources = context(request, sid, examiner, allow_text=True)
     if metadata["definition"] != "r2-four-stage":
         raise HTTPException(409, "此入口仅适用于四题考试")
     job = stage_jobs.create_job(metadata, exported, resources)
@@ -149,9 +152,9 @@ def exam_state(db, session_id):
 
 
 @router.post("/materials")
-def materials(request: Request, sid: str):
+def materials(request: Request, sid: str, examiner=Depends(current_session)):
     meta, exported, resources, _, questions, answers, rubric, interview = load(
-        request, sid
+        request, sid, examiner
     )
     rubric = review_criteria(rubric, interview)
     with resources.factory() as db:
@@ -180,8 +183,9 @@ def events(
     sid: str,
     after: int = Query(0, ge=0),
     event_id: str | None = Query(None, max_length=128),
+    examiner=Depends(current_session),
 ):
-    _, exported, resources = context(request, sid, answer_sheet_only=True)
+    _, exported, resources = context(request, sid, examiner, answer_sheet_only=True)
     cutoff = (exported["content"].get("artifact") or {}).get("evidence")
     if not cutoff:
         raise HTTPException(404, "本题没有冻结编程记录")
@@ -189,21 +193,11 @@ def events(
     if after > cutoff.sequence:
         raise HTTPException(422, "操作记录页码超出截止点")
     with resources.factory() as db:
-        if event_id:
-            sequence = db.scalar(
-                select(StageEvidence.sequence).where(
-                    StageEvidence.phase_id == cutoff.coding_phase_id,
-                    StageEvidence.event_id == event_id,
-                    StageEvidence.sequence <= cutoff.sequence,
-                )
-            )
-            if sequence is None:
-                raise HTTPException(404, "该事件不在本题冻结记录中")
-            after = max(0, sequence - 6)
-        items, cursor = page(db, cutoff, after=after)
+        items, cursor = timeline_page(db, cutoff, after=after, event_id=event_id)
         return dict(
             items=items,
             next_cursor=cursor,
+            related=related_approvals_and_operations(db, cutoff, items),
             cutoff=cutoff,
             sha256=exported["content"]["artifact"]["sha256"],
         )
@@ -265,7 +259,9 @@ def validate_scores(body, rubric, answers, gap, sources):
 
 @router.post("/review")
 def review(request: Request, sid: str, body: Review, examiner=Depends(current_session)):
-    meta, exported, resources, _, _, answers, rubric, interview = load(request, sid)
+    meta, exported, resources, _, _, answers, rubric, interview = load(
+        request, sid, examiner
+    )
     rubric = review_criteria(rubric, interview)
     with resources.factory.begin() as db:
         row = db.get(StageGradingJob, sid, with_for_update=True)
@@ -347,7 +343,7 @@ class Confirm(BaseModel):
 def publish(
     request: Request, sid: str, body: Confirm, examiner=Depends(current_session)
 ):
-    meta, _, resources = context(request, sid, answer_sheet_only=True)
+    meta, _, resources = context(request, sid, examiner, answer_sheet_only=True)
     with resources.factory.begin() as db:
         attempt = db.scalar(
             select(ExamFlowAttempt)
@@ -379,10 +375,10 @@ def publish(
 
 
 @router.post("/suggest")
-def suggest(request: Request, sid: str):
-    return propose(load(request, sid))
+def suggest(request: Request, sid: str, examiner=Depends(current_session)):
+    return propose(load(request, sid, examiner))
 
 
 @router.post("/suggest-process")
-def suggest_process(request: Request, sid: str):
-    return propose_process(load(request, sid))
+def suggest_process(request: Request, sid: str, examiner=Depends(current_session)):
+    return propose_process(load(request, sid, examiner))

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "../../shared/api";
+import { EvidenceDiff } from "../../shared/components/EvidenceDiff";
 import { AnswerLayout } from "../../shared/components/AnswerLayout";
 import { renderMarkdown } from "../../shared/markdown";
 import "../../candidate/multistage/multistage.css";
@@ -19,12 +20,14 @@ type Stage = {
   title: string;
   score: number | null;
 };
+type RelatedEvent = { id: string; kind: string; status?: string | null };
 type Evidence = {
   id: string;
   kind: string;
   actor: string;
   at?: number;
   data: Record<string, unknown>;
+  related?: RelatedEvent[];
 };
 type SuggestedMark = {
   key?: string;
@@ -38,6 +41,14 @@ type SuggestedMark = {
 type Proposal = {
   marks?: SuggestedMark[];
   questions?: { question_id: string; marks: SuggestedMark[] }[];
+  review_note?: string;
+};
+type EventRef = { event_id: string };
+type ProcessSuggestion = {
+  score: number | null;
+  reason?: string;
+  evidence?: EventRef[];
+  claims?: { text: string; evidence: EventRef[] }[];
   review_note?: string;
 };
 type Material = {
@@ -54,7 +65,7 @@ type Material = {
   };
   files: { path: string; content: string }[];
   components: {
-    process?: { status: string; suggestion?: { score: number | null; reason: string; evidence: { event_id: string }[] } };
+    process?: { status: string; suggestion?: ProcessSuggestion };
     objective?: {
       score: number | null;
       status: string;
@@ -84,7 +95,8 @@ type Material = {
     publication: { examiner: string; published_at: number } | null;
   };
 };
-type EvidencePage = { items: Evidence[]; next_cursor: number | null };
+type EvidencePage = { items: Evidence[]; next_cursor: number | null; related?: Record<string, RelatedEvent[]> };
+const withRelations = (page: EvidencePage) => page.items.map(item => ({ ...item, related: page.related?.[item.id] }));
 const pretty = (v: unknown) =>
   typeof v === "string" ? v : JSON.stringify(v, null, 2);
 const base = "/api/v1/admin/r2/submissions";
@@ -105,31 +117,36 @@ const eventLabels: Record<string, string> = {
 };
 const actorLabels: Record<string, string> = { candidate: "考生", agent: "Agent", system: "系统" };
 
-function EvidenceCard({ event }: { event: Evidence }) {
+function EvidenceCard({ event, busy, jump }: { event: Evidence; busy: boolean; jump: (id: string) => void }) {
   const d = event.data;
   const output = [d.output, d.stdout, d.stderr].filter(v => typeof v === "string" && v).join("\n");
   const command = Array.isArray(d.argv) ? d.argv.map(String).join(" ") : typeof d.command === "string" ? d.command : "";
-  const status = typeof d.status === "string" ? ({
+  const labels: Record<string, string> = {
     approved: "已批准", rejected: "已拒绝", succeeded: "成功", failed: "失败",
     denied: "未执行", cancelled: "已取消", expired: "已过期",
-  } as Record<string,string>)[d.status] ?? d.status : "";
-  return <article id={event.id} className="review-event" data-actor={event.actor} tabIndex={-1}>
-    <header><strong>{actorLabels[event.actor] ?? event.actor}</strong> · {eventLabels[event.kind] ?? event.kind}
-      {status && <span> · {status}</span>}{event.at != null && <time>{new Date(event.at * 1000).toLocaleTimeString("zh-CN")}</time>}</header>
+  };
+  const status = typeof d.status === "string" ? labels[d.status] ?? d.status : "";
+  const preview = [d.path, d.text, command, output].find(v => typeof v === "string" && v.trim());
+  return <details id={event.id} className="review-event" data-actor={event.actor} tabIndex={-1}>
+    <summary><strong>{actorLabels[event.actor] ?? event.actor}</strong> · {eventLabels[event.kind] ?? event.kind}
+      {status && <span> · {status}</span>}{event.at != null && <time>{new Date(event.at * 1000).toLocaleTimeString("zh-CN")}</time>}
+      {typeof preview === "string" && <span className="review-event-preview">{preview.trim().replace(/\s+/g, " ").slice(0, 110)}</span>}
+    </summary>
+    {!!event.related?.length && <div className="review-event-related">
+      {event.related.map(ref => <button type="button" key={ref.id} disabled={busy} onClick={() => jump(ref.id)}>
+        关联{eventLabels[ref.kind] ?? ref.kind}{ref.status && " · " + (labels[ref.status] ?? ref.status)}
+      </button>)}
+    </div>}
     {typeof d.text === "string" && <div className="agent-markdown" dangerouslySetInnerHTML={renderMarkdown(d.text, true)} />}
     {command && <pre>{command}</pre>}
     {typeof d.exit_code === "number" && <small>退出码 {d.exit_code}</small>}
-    {output && <details><summary>查看输出</summary><pre>{output}</pre></details>}
+    {output && <pre>{output}</pre>}
     {(d.truncated === true || d.output_truncated === true || d.stdout_preview_has_more === true || d.stderr_preview_has_more === true) && <small>已保存输出的预览</small>}
     {typeof d.path === "string" && typeof d.diff !== "string" && <p>{d.path}</p>}
-    {typeof d.diff === "string" && <details open>
-      <summary>{d.status === "succeeded" || event.actor === "candidate" ? "代码差异" : "拟议差异"}{typeof d.path === "string" && ` · ${d.path}`}</summary>
-      <pre className="review-diff">{d.diff.split("\n").map((line, index) => (
-        <span key={index} className={line.startsWith("+") ? "diff-add" : line.startsWith("-") ? "diff-remove" : undefined}>{line}{"\n"}</span>
-      ))}</pre>
-      {d.diff_truncated === true && <small>仅展示冻结时保存的差异预览</small>}
-    </details>}
-  </article>;
+    {typeof d.diff === "string" && <EvidenceDiff diff={d.diff}
+      label={d.status === "succeeded" || event.actor === "candidate" ? "代码差异" : "拟议差异"}
+      path={typeof d.path === "string" ? d.path : undefined} truncated={d.diff_truncated === true} />}
+  </details>;
 }
 
 export default function FourStageReview({
@@ -153,6 +170,16 @@ export default function FourStageReview({
     [file, setFile] = useState("");
   const [reference, setReference] = useState<"evidence" | "files">("evidence");
   const [focusedSlice, setFocusedSlice] = useState(false);
+  const [evidenceTarget, setEvidenceTarget] = useState<{ id: string } | null>(null);
+  useEffect(() => {
+    if (!evidenceTarget) return;
+    const target = document.getElementById(evidenceTarget.id);
+    if (target instanceof HTMLDetailsElement) {
+      target.open = true;
+      target.scrollIntoView({ block: "nearest" });
+      target.focus({ preventScroll: true });
+    }
+  }, [evidenceTarget]);
   const [confirm, setConfirm] = useState(false);
   const [dirty, setDirty] = useState(false);
   const path = sid + "/four-stage";
@@ -216,7 +243,7 @@ export default function FourStageReview({
         undefined,
         base,
       );
-      setItems((old) => fromStart ? v.items : [...old, ...v.items]);
+      setItems((old) => fromStart ? withRelations(v) : [...old, ...withRelations(v)]);
       setCursor(v.next_cursor);
       if (fromStart) setFocusedSlice(false);
     } catch (e) {
@@ -231,11 +258,11 @@ export default function FourStageReview({
     try {
       if (!items.some(item => item.id === id)) {
         const result = await api<EvidencePage>(path + "/evidence?event_id=" + encodeURIComponent(id), undefined, base);
-        setItems(result.items);
+        setItems(withRelations(result));
         setCursor(result.next_cursor);
         setFocusedSlice(true);
       }
-      requestAnimationFrame(() => document.getElementById(id)?.focus());
+      setEvidenceTarget({ id });
     } catch (e) { fail(e); }
     finally { setBusy(false); }
   }
@@ -256,6 +283,12 @@ export default function FourStageReview({
     ? [{ key: "process.total", label: "过程分", maximum: 10, answer_id: "", group: "process", evidence_required: true }]
     : data?.rubric ?? [];
   const process = data?.components.process?.suggestion;
+  const footnotes = [...new Set((process?.claims?.flatMap(claim => claim.evidence) ?? process?.evidence ?? []).map(ref => ref.event_id))];
+  const evidenceLinks = (refs: EventRef[]) => [...new Set(refs.map(ref => ref.event_id))].map(id => {
+    const number = footnotes.indexOf(id) + 1;
+    return <sup key={id}><button type="button" className="evidence-footnote" disabled={busy}
+      aria-label={'查看依据 ' + number} onClick={() => void jumpToEvidence(id)}>{number}</button></sup>;
+  });
   const back = roomQuery ? `/admin/r2/rooms/${room}?submission=${encodeURIComponent(sid)}` : "/admin/r2/submissions";
   if (!data) return <div className="examiner-review-message">
     <a href={back}>← 返回</a>
@@ -285,7 +318,7 @@ export default function FourStageReview({
       <div hidden={showFiles} className="review-reference">
         {evidence?.completeness === "partial" && <p className="flow-note">过程记录有采集缺口{evidence.reason ? " · " + evidence.reason : ""}</p>}
         {focusedSlice && <button type="button" disabled={busy} onClick={() => void more(true)}>从头查看完整过程</button>}
-        {items.map(item => <EvidenceCard key={item.id} event={item} />)}
+        {items.map(item => <EvidenceCard key={item.id} event={item} busy={busy} jump={id => void jumpToEvidence(id)} />)}
         {evidence && cursor !== null && <button type="button" disabled={busy} onClick={() => void more()}>{items.length ? "加载更多记录" : "读取作答过程"}</button>}
         {cursor === null && items.length === 0 && <p className="flow-note">本题没有已保存的操作记录。</p>}
       </div>
@@ -462,8 +495,13 @@ export default function FourStageReview({
             {controlled && <div className="review-process">
               <p>客观分由测试给出，问答分由 AI 给出。考官确认本题过程分（0–10 分）。</p>
               {!data.fixed_answers && <p>AI 问答分通过校验后才能保存最终评定。</p>}
-              {process ? <><p>AI 过程建议：{process.score ?? "证据不足"}{process.score != null && " / 10"} · {process.reason}</p>
-                {process.evidence.map(ref => <button type="button" key={ref.event_id} disabled={busy} onClick={() => void jumpToEvidence(ref.event_id)}>查看依据</button>)}
+              {process ? <><p>AI 过程建议：{process.score ?? "证据不足"}{process.score != null && " / 10"}</p>
+                {!!process.claims?.length && <ul>{process.claims.map((claim, index) =>
+                  <li key={index}>{claim.text}{evidenceLinks(claim.evidence)}</li>
+                )}</ul>}
+                {process.review_note && <p>{process.review_note}</p>}
+                {process.reason && <p>{process.reason}</p>}
+                {!!process.evidence?.length && <p>整段参考依据{evidenceLinks(process.evidence)}</p>}
                 {process.score != null && <button type="button" disabled={locked} onClick={() => { setScores({ "process.total": String(process.score) }); setPending({}); setDirty(true); setConfirm(false); }}>采用过程建议</button>}
               </> : <button type="button" disabled={locked || partial} onClick={() => void action(path + "/suggest-process", {})}>生成 AI 过程建议</button>}
             </div>}

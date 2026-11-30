@@ -107,7 +107,7 @@ def attach_room(entry, flow, admitted):
     return True
 
 
-def room_query():
+def room_query(examiner):
     return (
         select(ExaminerRoom, Invitation, ExamSession, ExamFlowAttempt)
         .join(Invitation, ExaminerRoom.invitation_hash == Invitation.token_hash)
@@ -116,11 +116,14 @@ def room_query():
             ExamFlowAttempt,
             ExamFlowAttempt.session_id == ExamSession.session_id,
         )
+        .where(ExaminerRoom.creator == examiner.username)
     )
 
 
-def room_row(db, room_id):
-    row = db.execute(room_query().where(ExaminerRoom.room_id == room_id)).one_or_none()
+def room_row(db, room_id, examiner):
+    row = db.execute(
+        room_query(examiner).where(ExaminerRoom.room_id == room_id)
+    ).one_or_none()
     if row is None:
         raise HTTPException(404, "未找到考试房间")
     return row
@@ -169,18 +172,19 @@ def list_rooms(
     q: str = Query("", max_length=80),
     cursor: str = Query("", max_length=120),
     limit: int = Query(20, ge=1, le=100),
+    examiner=Depends(current_session),
 ):
     from sqlalchemy import tuple_
 
     now = int(time.time())
     config = definition(request)
     with factory(request)() as db:
-        query = room_query()
+        query = room_query(examiner)
         if q:
             query = query.where(Invitation.candidate_name.icontains(q, autoescape=True))
         if cursor:
             previous = db.get(ExaminerRoom, cursor)
-            if previous is None:
+            if previous is None or previous.creator != examiner.username:
                 raise HTTPException(422, "房间分页位置已失效")
             query = query.where(
                 tuple_(ExaminerRoom.created_at, ExaminerRoom.room_id)
@@ -201,7 +205,7 @@ def list_rooms(
         for item in rows[:limit]:
             if item["exam_status"] != "completed":
                 continue
-            _, _, session, attempt = room_row(db, item["id"])
+            _, _, session, attempt = room_row(db, item["id"], examiner)
             if attempt.state_json["definition"]["key"] != "r2-four-stage":
                 continue
             grading_state = exam_state(db, session.session_id)
@@ -288,7 +292,7 @@ def create_room(
             db.flush()
         else:
             room_id = previous.room_id
-        row = room_row(db, room_id)
+        row = room_row(db, room_id, examiner)
         room, invite, _, _ = row
         if (invite.candidate_name, invite.expires_at, digest(room.definition)) != (
             body.candidate_name,
@@ -316,9 +320,14 @@ def visible_token(row):
 
 
 @router.post("/{room_id}/token")
-def get_token(room_id: str, request: Request, response: Response):
+def get_token(
+    room_id: str,
+    request: Request,
+    response: Response,
+    examiner=Depends(current_session),
+):
     with factory(request)() as db:
-        value = visible_token(room_row(db, room_id))
+        value = visible_token(room_row(db, room_id, examiner))
     response.headers["Cache-Control"] = "no-store"
     return {"token": value, "entry_url": "/entry?mode=r2"}
 
@@ -334,9 +343,9 @@ def find_stage(row, stage_id):
 
 
 @router.get("/{room_id}")
-def detail(room_id: str, request: Request):
+def detail(room_id: str, request: Request, examiner=Depends(current_session)):
     with factory(request)() as db:
-        row = room_row(db, room_id)
+        row = room_row(db, room_id, examiner)
         item = summary(row, int(time.time()))
         attempt = row[3]
         stages = attempt.state_json["stages"] if attempt else []
@@ -416,9 +425,11 @@ def scores(request, stage):
 
 
 @router.get("/{room_id}/stages/{stage_id}")
-def stage_detail(room_id: str, stage_id: str, request: Request):
+def stage_detail(
+    room_id: str, stage_id: str, request: Request, examiner=Depends(current_session)
+):
     with factory(request)() as db:
-        stage = find_stage(room_row(db, room_id), stage_id)
+        stage = find_stage(room_row(db, room_id, examiner), stage_id)
         saved = db.get(ExaminerRoomReview, stage["receipt"]["id"])
         return {
             "title": stage["definition"]["title"],
@@ -455,9 +466,15 @@ def quote(report, body):
 
 
 @router.post("/{room_id}/stages/{stage_id}/review-preview")
-def preview_review(room_id: str, stage_id: str, body: Preview, request: Request):
+def preview_review(
+    room_id: str,
+    stage_id: str,
+    body: Preview,
+    request: Request,
+    examiner=Depends(current_session),
+):
     with factory(request)() as db:
-        stage = find_stage(room_row(db, room_id), stage_id)
+        stage = find_stage(room_row(db, room_id, examiner), stage_id)
         if db.get(ExaminerRoomReview, stage["receipt"]["id"]):
             raise HTTPException(409, "该题复核已锁定")
     return quote(scores(request, stage), body)
@@ -485,7 +502,7 @@ def lock_review(
     ):
         raise HTTPException(422, "确认原分的差值须为零，调分须填写理由")
     with factory(request).begin() as db:
-        stage = find_stage(room_row(db, room_id), stage_id)
+        stage = find_stage(room_row(db, room_id, examiner), stage_id)
         sid = stage["receipt"]["id"]
         advisory_lock(db, sid)
         saved = db.get(ExaminerRoomReview, sid)
@@ -532,9 +549,10 @@ def timeline(
     limit: int = Query(50, ge=1, le=100),
     conversation_id: str | None = None,
     around_event_id: str | None = Query(None, max_length=300),
+    examiner=Depends(current_session),
 ):
     with factory(request)() as db:
-        stage = find_stage(room_row(db, room_id), stage_id)
+        stage = find_stage(room_row(db, room_id, examiner), stage_id)
         conversations = db.scalars(scoped_conversations(stage)).all()
         entries = []
         for conv in conversations:
@@ -721,9 +739,10 @@ def operation_diff(
     diff_id: str,
     request: Request,
     cursor: int = Query(0, ge=0, le=8_388_608),
+    examiner=Depends(current_session),
 ):
     with factory(request)() as db:
-        stage = find_stage(room_row(db, room_id), stage_id)
+        stage = find_stage(room_row(db, room_id, examiner), stage_id)
         op = db.scalar(
             select(AgentOperation).where(
                 AgentOperation.operation_id == diff_id,

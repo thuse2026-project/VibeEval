@@ -1,6 +1,7 @@
 import os
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -55,12 +56,17 @@ class ExaminerRoomTests(unittest.TestCase):
                 "examiner": {
                     "name": "Examiner",
                     "password_hash": hash_password("fixture-password"),
-                }
+                },
+                "other": {
+                    "name": "Other",
+                    "password_hash": hash_password("other-password"),
+                },
             },
             entry_store=PostgresEntryStore(factory),
             exam_flow=flow,
             agent_enabled=False,
         )
+        app.state.stage_resources = SimpleNamespace(factory=factory)
         app.state.examiner_exam_definition = ExamDefinition.model_validate(
             {
                 "key": "fixture",
@@ -118,6 +124,29 @@ class ExaminerRoomTests(unittest.TestCase):
                     admin.post(path + "/token").json()["token"], created["token"]
                 )
                 self.assertNotIn(created["token"], admin.get(endpoint).text)
+                self.assertEqual(
+                    candidate.post(
+                        "/api/v1/admin/login",
+                        json={"username": "other", "password": "other-password"},
+                    ).status_code,
+                    200,
+                )
+                self.assertEqual(candidate.get(endpoint).json()["items"], [])
+                self.assertEqual(candidate.get(path).status_code, 404)
+                for examiner in (admin, candidate):
+                    overview = examiner.get(
+                        "/api/v1/admin/overview",
+                        params={"exam_id": created["room"]["id"]},
+                    )
+                    self.assertEqual(overview.status_code, 200)
+                    self.assertEqual(overview.json()["total"], 0)
+                self.assertEqual(candidate.post(path + "/token").status_code, 404)
+                self.assertEqual(
+                    candidate.get(
+                        endpoint, params={"cursor": created["room"]["id"]}
+                    ).status_code,
+                    422,
+                )
                 candidate.get(entry + "/current")
                 app.state.examiner_exam_definition = (
                     app.state.examiner_exam_definition.model_copy(
@@ -140,6 +169,23 @@ class ExaminerRoomTests(unittest.TestCase):
                 self.assertEqual(admin.get(review_path).status_code, 409)
                 receipt = flow.submit(sid, stage, state["state_version"], "submit")
                 self.assertEqual(admin.get(path).json()["exam_status"], "completed")
+                self.assertEqual(
+                    candidate.get(review_path + "/timeline").status_code, 404
+                )
+                submissions = "/api/v1/admin/r2/submissions"
+                params = {"exam_id": created["room"]["id"]}
+                self.assertEqual(
+                    candidate.get(submissions, params=params).json()["total"], 0
+                )
+                self.assertEqual(
+                    admin.get(submissions, params=params).json()["total"], 1
+                )
+                sheet_path = f"{submissions}/{receipt['id']}/answer-sheet"
+                self.assertEqual(candidate.get(sheet_path).status_code, 404)
+                self.assertEqual(admin.get(sheet_path).status_code, 409)
+                materials_path = f"{submissions}/{receipt['id']}/four-stage/materials"
+                self.assertEqual(candidate.post(materials_path).status_code, 404)
+                self.assertEqual(admin.post(materials_path).status_code, 409)
                 self.assertEqual(
                     admin.get(review_path + "/timeline").json()["items"], []
                 )
