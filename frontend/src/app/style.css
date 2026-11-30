@@ -22,9 +22,6 @@ button:focus-visible, a:focus-visible { outline: 3px solid #438b99; outline-offs
 .r2-review select, .r2-review input, .r2-review textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 8px; padding: 10px; border: 1px solid #cbd5df; border-radius: 5px; font: inherit; }
 .r2-review pre { max-height: 420px; max-width: 100%; overflow: auto; padding: 16px; white-space: pre; background: #f7f9fb; border: 1px solid #e4e9ee; border-radius: 5px; font-size: 12px; }
 .r2-review-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
-.four-stage-review { max-width: 960px; }
-.four-stage-review > section, .four-stage-review > form { margin: 20px 0; padding: clamp(16px, 3vw, 30px); background: white; border: 1px solid #dfe5e9; border-radius: 8px; }
-.four-stage-review h2 { margin-top: 0; }
 .four-stage-review fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .four-stage-review .review-criterion { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 18px; align-items: center; padding: 12px 0; border-bottom: 1px solid #e4e9ee; }
 .four-stage-review .review-criterion label { margin: 0; }

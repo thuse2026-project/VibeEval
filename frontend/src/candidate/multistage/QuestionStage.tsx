@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { EvidenceDiff } from '../../shared/components/EvidenceDiff'
 import { renderMarkdown } from '../../shared/markdown'
 import { useCandidateTheme } from '../../shared/candidateTheme'
 import { AnswerWorkspace } from './AnswerWorkspace'
@@ -59,13 +60,17 @@ function EvidenceView({ phase, frozen }: { phase: string; frozen: FrozenCode }) 
       const unfinished = page && !page.next_cursor && item.kind === 'test_run' && item.data.status === 'started' && !completedRuns.has(item.data.run_id)
       const showSummary = themed && (item.kind === 'edit' || item.kind === 'test_run')
       return <li key={item.id}><header><strong>{actorName[item.actor]} · {kindName[item.kind]}</strong><time>{new Date(item.at * 1000).toLocaleString()}</time></header>
+        {item.kind === 'message' && typeof item.data.text === 'string' && <div className="agent-markdown" dangerouslySetInnerHTML={renderMarkdown(item.data.text, true)} />}
+        {typeof item.data.diff === 'string' && <EvidenceDiff diff={item.data.diff}
+          label={item.data.status === 'succeeded' || item.actor === 'candidate' ? '代码差异' : '拟议差异'}
+          path={typeof item.data.path === 'string' ? item.data.path : undefined} truncated={item.data.diff_truncated === true} />}
         {unfinished && <p className="r2-unfinished">截止时未完成</p>}
         {showSummary && <div className="evidence-summary">
           {['path', 'command', 'output'].map(key => item.data[key] != null && <pre key={key}>{display(item.data[key])}</pre>)}
         </div>}
         {showSummary
-          ? <details><summary>记录详情</summary><EvidenceFields data={item.data} /></details>
-          : <EvidenceFields data={item.data} />}
+          ? <details><summary>记录详情</summary><EvidenceFields data={Object.fromEntries(Object.entries(item.data).filter(([key]) => key !== 'diff' && (item.kind !== 'message' || key !== 'text')))} /></details>
+          : <EvidenceFields data={Object.fromEntries(Object.entries(item.data).filter(([key]) => key !== 'diff' && (item.kind !== 'message' || key !== 'text')))} />}
       </li>
     })}</ol>
     {page?.next_cursor && <button disabled={loading} onClick={() => void load(page.next_cursor ?? undefined)}>{loading ? '正在读取…' : '加载更多记录'}</button>}

@@ -216,3 +216,15 @@
  .answer-layout > .resize-column { display:none; }
  .answer-paper > fieldset > section > label textarea,.answer-paper .r2-answer-panel textarea { min-height:clamp(10rem,35dvh,21rem); }
 }
+
+.answer-reference > .reference-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface, #f8fafc);
+}
+
+.evidence-diff pre span { display: inline-block; min-width: 100%; }
+.evidence-diff .diff-add { background: color-mix(in srgb, var(--success, #1a7344) 16%, transparent); color: var(--success, #1a7344); }
+.evidence-diff .diff-remove { background: color-mix(in srgb, var(--danger, #ad3030) 16%, transparent); color: var(--danger, #ad3030); }
+.answer-reference { scroll-padding-top: 48px; }

@@ -41,6 +41,8 @@ def read_live_records(
     rows = store.list_entries()
     records = []
     for row in rows:
+        if row["exam_id"].startswith("room_"):
+            continue
         if row["session_id"]:
             status = row.get("status") or "admitted"
             if status != "submitted" and row["admitted_at"] + RECOVERY_SECONDS <= now:
@@ -64,6 +66,8 @@ def read_live_records(
     if reader is not None:
         by_candidate = {(row["exam_id"], row["candidate_id"]): row for row in records}
         for committed in list_committed(reader):
+            if committed.exam_id.startswith("room_"):
+                continue
             key = (committed.exam_id, committed.candidate_id)
             existing = by_candidate.get(key, {})
             by_candidate[key] = {

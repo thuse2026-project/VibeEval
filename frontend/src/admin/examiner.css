@@ -1,0 +1,24 @@
+.examiner-frame .candidate-frame-bar > span { min-width: 0; }
+.examiner-frame .examiner-account { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
+.examiner-frame .examiner-account button { width: auto; padding: 0 8px; white-space: nowrap; }
+.examiner-frame .examiner-frame-alert { padding: 0 18px; }
+.examiner-frame .status-panel { background: var(--surface); color: var(--ink); border-color: var(--line); }
+.examiner-frame p[role="alert"] { color: var(--danger); }
+.examiner-frame :is(.examiner-rooms,.four-stage-review) a { color: var(--accent); }
+.examiner-frame .r2-review { color: var(--ink); }
+.examiner-frame .r2-review :is(.r2-review-table,select,input,textarea) { background: var(--surface); color: var(--ink); border-color: var(--line); }
+.examiner-frame .r2-review :is(th,td) { border-color: var(--line); }
+.examiner-frame .r2-review :is(small,.section-label) { color: var(--muted); }
+.examiner-frame .r2-review pre { background: var(--chrome); color: var(--ink); border-color: var(--line); }
+.examiner-list-frame .candidate-frame-main { padding-top: clamp(24px,5vh,60px); }
+.examiner-workspace-frame .candidate-frame-main { padding: 0; }
+.examiner-login label:not(:first-child) { margin-top: 16px; }
+.examiner-login .examiner-password { position: relative; }
+.examiner-password input { padding-right: 62px; }
+.examiner-password button { position: absolute; inset: 3px 10px 3px auto; padding-inline: 6px; }
+.examiner-frame button.flow-primary:disabled { opacity: .55; }
+@media(max-width:550px) {
+  .examiner-frame .candidate-frame-bar { gap: 9px; padding-inline: 12px; }
+  .examiner-frame .candidate-frame-bar > span { padding-left: 9px; white-space: nowrap; }
+  .examiner-frame .examiner-account > span { display: none; }
+}

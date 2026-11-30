@@ -71,7 +71,7 @@ test('independent answers preserve conflicts and show frozen paged evidence', as
       const cursor = url.searchParams.get('cursor');
       return route.fulfill({ json: {
         coding_phase_id: 'phase-coding', sha256: 'a'.repeat(64), completeness: 'partial', reason: 'CAPTURE_GAP',
-        items: cursor ? [{ id: 'message-1', kind: 'message', actor: 'agent', at: now - 7, data: { text: '已读取 solution.py' } }]
+        items: cursor ? [{ id: 'message-1', kind: 'message', actor: 'agent', at: now - 7, data: { text: '已读取 `solution.py`' } }, { id: 'edit-1', kind: 'edit', actor: 'agent', at: now - 6, data: { path: 'solution.py', diff: '--- before\n+++ after\n@@ -1 +1 @@\n-old\n+new', status: 'succeeded' } }]
           : [{ id: 'run-start', kind: 'test_run', actor: 'candidate', at: now - 10, data: { run_id: 'run-1', status: 'started', command: 'pytest', code_version: 'v2' } }],
         next_cursor: cursor ? null : 'phase-coding:1',
       } });
@@ -101,7 +101,15 @@ test('independent answers preserve conflicts and show frozen paged evidence', as
   expect(writes.map(item => item.expected_revision)).toEqual([0, 2]);
 
   await page.getByRole('button', { name: '加载更多记录' }).click();
-  await expect(page.getByText('已读取 solution.py')).toBeVisible();
+  await expect(page.locator('.r2-evidence-list code', { hasText: 'solution.py' })).toBeVisible();
+  const diff = page.locator('.evidence-diff');
+  await expect(diff.locator('summary')).toContainText('+1 −1');
+  await expect(diff.locator('pre')).toBeHidden();
+  await diff.locator('summary').click();
+  await expect(diff.locator('pre')).toContainText('+new');
+  await page.getByRole('button', { name: '下一问' }).click();
+  await expect(page.getByRole('button', { name: '下一问' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '上一问' })).toBeVisible();
   await expect(page.getByText('截止时未完成')).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);

@@ -13,13 +13,14 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.admin.evaluation import changes
 from app.admin.router import current_session
 from app.core.security import require_browser_header
 from app.db.models import (
     ExamFlowAttempt,
+    ExaminerRoom,
     ExamSession,
     Invitation,
     StageGradingJob,
@@ -35,7 +36,26 @@ GRADE_GATE = threading.Lock()
 REVIEW_GATE = threading.Lock()
 
 
-def context(request, submission_id, *, answer_sheet_only=False, allow_text=False):
+def submission_query(examiner):
+    query = (
+        select(ExamFlowAttempt, Invitation)
+        .join(ExamSession, ExamSession.session_id == ExamFlowAttempt.session_id)
+        .join(Invitation, Invitation.token_hash == ExamSession.invitation_hash)
+        .outerjoin(ExaminerRoom, ExaminerRoom.invitation_hash == Invitation.token_hash)
+    )
+    if examiner is None:
+        return query
+    return query.where(
+        or_(
+            ExaminerRoom.room_id.is_(None),
+            ExaminerRoom.creator == examiner.username,
+        )
+    )
+
+
+def context(
+    request, submission_id, examiner, *, answer_sheet_only=False, allow_text=False
+):
     if not re.fullmatch(r"submission_[a-f0-9]{32}", submission_id):
         raise HTTPException(404, "未找到多阶段答卷")
     flow = request.app.state.exam_flow
@@ -45,10 +65,7 @@ def context(request, submission_id, *, answer_sheet_only=False, allow_text=False
     try:
         with resources.factory() as db:
             row = db.execute(
-                select(ExamFlowAttempt, Invitation)
-                .join(ExamSession, ExamSession.session_id == ExamFlowAttempt.session_id)
-                .join(Invitation, Invitation.token_hash == ExamSession.invitation_hash)
-                .where(
+                submission_query(examiner).where(
                     ExamFlowAttempt.state_json["stages"].contains(
                         [{"receipt": {"id": submission_id}}]
                     )
@@ -296,17 +313,14 @@ def submissions(
     page: int = Query(default=1, ge=1),
     exam_id: str = "",
     kind: Literal["all", "text", "code"] = "code",
+    examiner=Depends(current_session),
 ):
     resources = request.app.state.stage_resources
     if resources is None:
         raise HTTPException(503, "多阶段答卷服务尚未配置")
     try:
         with resources.factory() as db:
-            query = (
-                select(ExamFlowAttempt, Invitation)
-                .join(ExamSession, ExamSession.session_id == ExamFlowAttempt.session_id)
-                .join(Invitation, Invitation.token_hash == ExamSession.invitation_hash)
-            )
+            query = submission_query(examiner)
             if exam_id:
                 query = query.where(Invitation.exam_id == exam_id)
             # ponytail: bounded course roster; move pagination into JSONB SQL for >1000 attempts.
@@ -350,14 +364,20 @@ def submissions(
     "/submissions/{submission_id}/grading-job",
     dependencies=[Depends(require_browser_header)],
 )
-def create_grading_job(request: Request, submission_id: str):
-    metadata, exported, resources = context(request, submission_id, allow_text=True)
+def create_grading_job(
+    request: Request, submission_id: str, examiner=Depends(current_session)
+):
+    metadata, exported, resources = context(
+        request, submission_id, examiner, allow_text=True
+    )
     return stage_jobs.create_job(metadata, exported, resources)
 
 
 @router.get("/submissions/{submission_id}/grading-job")
-def grading_job(request: Request, submission_id: str):
-    _, _, resources = context(request, submission_id, answer_sheet_only=True)
+def grading_job(
+    request: Request, submission_id: str, examiner=Depends(current_session)
+):
+    _, _, resources = context(request, submission_id, examiner, answer_sheet_only=True)
     with resources.factory() as db:
         row = db.get(StageGradingJob, submission_id)
         if row is None:
@@ -366,14 +386,18 @@ def grading_job(request: Request, submission_id: str):
 
 
 @router.get("/submissions/{submission_id}/answer-sheet")
-def answer_sheet(request: Request, submission_id: str):
-    metadata, exported, _ = context(request, submission_id, answer_sheet_only=True)
+def answer_sheet(
+    request: Request, submission_id: str, examiner=Depends(current_session)
+):
+    metadata, exported, _ = context(
+        request, submission_id, examiner, answer_sheet_only=True
+    )
     return {"metadata": metadata, **exported}
 
 
 @router.get("/submissions/{submission_id}")
-def detail(request: Request, submission_id: str):
-    metadata, exported, resources = context(request, submission_id)
+def detail(request: Request, submission_id: str, examiner=Depends(current_session)):
+    metadata, exported, resources = context(request, submission_id, examiner)
     rule = rule_for(metadata)
     root = location(resources, metadata, rule)
     objective, review = records(root, exported, metadata, rule)
@@ -454,8 +478,8 @@ def evaluate_and_record(exported, metadata, rule, root):
     "/submissions/{submission_id}/evaluate",
     dependencies=[Depends(require_browser_header)],
 )
-def grade(request: Request, submission_id: str):
-    metadata, exported, resources = context(request, submission_id)
+def grade(request: Request, submission_id: str, examiner=Depends(current_session)):
+    metadata, exported, resources = context(request, submission_id, examiner)
     rule = rule_for(metadata)
     root = location(resources, metadata, rule)
     if not GRADE_GATE.acquire(blocking=False):
@@ -492,7 +516,7 @@ def save_review(
     body: Review,
     examiner=Depends(current_session),
 ):
-    metadata, exported, resources = context(request, submission_id)
+    metadata, exported, resources = context(request, submission_id, examiner)
     if metadata.get("definition") == "r2-four-stage":
         raise HTTPException(409, "四题考试须按独立问答及过程分项评分")
     rule = rule_for(metadata)
@@ -554,8 +578,10 @@ def save_review(
     "/submissions/{submission_id}/candidate-tests",
     dependencies=[Depends(require_browser_header)],
 )
-def inspect_candidate_tests(request: Request, submission_id: str):
-    metadata, exported, resources = context(request, submission_id)
+def inspect_candidate_tests(
+    request: Request, submission_id: str, examiner=Depends(current_session)
+):
+    metadata, exported, resources = context(request, submission_id, examiner)
     rule = rule_for(metadata)
     root = location(resources, metadata, rule)
     if not GRADE_GATE.acquire(blocking=False):

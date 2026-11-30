@@ -10,12 +10,20 @@ from sqlalchemy import select
 from app.admin.router import current_session
 from app.admin.stage_evaluation import context
 from app.core.security import require_browser_header
-from app.db.models import ExamFlowAttempt, ExamGradePublication, StageGradingJob
+from app.db.models import (
+    ExamFlowAttempt,
+    ExamGradePublication,
+    StageGradingJob,
+)
 from app.exam_flow.types import EvidenceCutoff, digest
 from app.grading import stage_jobs
 from app.grading.four_rules import material
-from app.grading.four_worker import propose
-from app.stage_resources.evidence import page
+from app.grading.four_worker import propose, propose_process, unavailable_retry_after
+from app.stage_resources.evidence import (
+    page,
+    related_approvals_and_operations,
+    timeline_page,
+)
 
 router = APIRouter(
     prefix="/api/v1/admin/r2/submissions/{sid}/four-stage",
@@ -28,9 +36,35 @@ STAGES = [
     "facet-pagination",
 ]
 
+PROCESS_TOTAL = {
+    "key": "process.total",
+    "label": "过程分",
+    "maximum": 10,
+    "answer_id": "",
+    "group": "process",
+    "evidence_required": True,
+}
 
-def load(request, sid):
-    metadata, exported, resources = context(request, sid, allow_text=True)
+
+def fixed_answer_scores(component, rubric):
+    proposal = component.get("suggestion") or {}
+    if component.get("status") != "suggested" or proposal.get("review_note"):
+        return None
+    scores = {
+        f'{q["question_id"]}.{m["criterion_id"]}': m["score"]
+        for q in proposal.get("questions", [])
+        for m in q["marks"]
+    }
+    expected = {c["key"]: c["maximum"] for c in rubric if c["group"] == "answers"}
+    if scores.keys() != expected.keys() or any(
+        v is None or not 0 <= v <= expected[k] for k, v in scores.items()
+    ):
+        return None
+    return scores
+
+
+def load(request, sid, examiner):
+    metadata, exported, resources = context(request, sid, examiner, allow_text=True)
     if metadata["definition"] != "r2-four-stage":
         raise HTTPException(409, "此入口仅适用于四题考试")
     job = stage_jobs.create_job(metadata, exported, resources)
@@ -76,11 +110,31 @@ def exam_state(db, session_id):
             and job.basis.get("evidence", {}).get("completeness") == "partial"
             and "evidence_refs" not in review
         )
+        needs_new_review = (
+            review
+            and not published
+            and stage["definition"]["key"] in STAGES[2:]
+            and review.get("policy") != "fixed-answers-process-v1"
+        )
         rows.append(
             dict(
                 title=stage["definition"]["title"],
                 submission_id=sid,
-                score=review["final"] if review and not needs_gap_review else None,
+                score=(
+                    review["final"]
+                    if review and not needs_gap_review and not needs_new_review
+                    else None
+                ),
+                needs_review=bool(
+                    needs_gap_review
+                    or needs_new_review
+                    or (review and review["final"] is None)
+                    or (
+                        job
+                        and job.components.get("answers", {}).get("status")
+                        == "needs_review"
+                    )
+                ),
                 review_hash=digest(review) if review else None,
             )
         )
@@ -98,13 +152,14 @@ def exam_state(db, session_id):
 
 
 @router.post("/materials")
-def materials(request: Request, sid: str):
+def materials(request: Request, sid: str, examiner=Depends(current_session)):
     meta, exported, resources, _, questions, answers, rubric, interview = load(
-        request, sid
+        request, sid, examiner
     )
     rubric = review_criteria(rubric, interview)
     with resources.factory() as db:
         job = db.get(StageGradingJob, sid)
+        exam = exam_state(db, meta["session_id"])
         return dict(
             metadata=meta,
             questions=questions,
@@ -113,14 +168,32 @@ def materials(request: Request, sid: str):
             files=exported.get("files", []),
             basis=job.basis,
             components=job.components,
+            fixed_answers=(
+                fixed_answer_scores(job.components["answers"], rubric)
+                if interview
+                else None
+            ),
             revision=revision(job, rubric),
-            exam=exam_state(db, meta["session_id"]),
+            exam=exam,
+            retry_unavailable_after=(
+                unavailable_retry_after(job.components["answers"])
+                if interview
+                and not exam["publication"]
+                and "examiner_review" not in job.components
+                else None
+            ),
         )
 
 
 @router.get("/evidence")
-def events(request: Request, sid: str, after: int = Query(0, ge=0)):
-    _, exported, resources = context(request, sid, answer_sheet_only=True)
+def events(
+    request: Request,
+    sid: str,
+    after: int = Query(0, ge=0),
+    event_id: str | None = Query(None, max_length=128),
+    examiner=Depends(current_session),
+):
+    _, exported, resources = context(request, sid, examiner, answer_sheet_only=True)
     cutoff = (exported["content"].get("artifact") or {}).get("evidence")
     if not cutoff:
         raise HTTPException(404, "本题没有冻结编程记录")
@@ -128,10 +201,11 @@ def events(request: Request, sid: str, after: int = Query(0, ge=0)):
     if after > cutoff.sequence:
         raise HTTPException(422, "操作记录页码超出截止点")
     with resources.factory() as db:
-        items, cursor = page(db, cutoff, after=after)
+        items, cursor = timeline_page(db, cutoff, after=after, event_id=event_id)
         return dict(
             items=items,
             next_cursor=cursor,
+            related=related_approvals_and_operations(db, cutoff, items),
             cutoff=cutoff,
             sha256=exported["content"]["artifact"]["sha256"],
         )
@@ -193,7 +267,9 @@ def validate_scores(body, rubric, answers, gap, sources):
 
 @router.post("/review")
 def review(request: Request, sid: str, body: Review, examiner=Depends(current_session)):
-    meta, exported, resources, _, _, answers, rubric, interview = load(request, sid)
+    meta, exported, resources, _, _, answers, rubric, interview = load(
+        request, sid, examiner
+    )
     rubric = review_criteria(rubric, interview)
     with resources.factory.begin() as db:
         row = db.get(StageGradingJob, sid, with_for_update=True)
@@ -201,6 +277,14 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
             raise HTTPException(409, "这场成绩已发布")
         if revision(row, rubric) != body.revision:
             raise HTTPException(409, "分项或依据已更新，请刷新后核对")
+        base_scores = {}
+        if interview:
+            base_scores = fixed_answer_scores(row.components["answers"], rubric)
+            if base_scores is None:
+                raise HTTPException(409, "AI 问答分尚未通过校验")
+            rubric_to_edit = [PROCESS_TOTAL]
+        else:
+            rubric_to_edit = rubric
         gap = row.basis.get("evidence", {}).get("completeness") == "partial"
         sources = {"file:" + f["path"] for f in exported.get("files", [])}
         if gap and any(ref.startswith("event:") for ref in body.evidence_refs.values()):
@@ -215,19 +299,23 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
                     break
         if set(body.evidence_refs.values()) - sources:
             raise HTTPException(422, "所选依据不在本题冻结材料中")
-        validate_scores(body, rubric, answers, gap, sources)
+        validate_scores(body, rubric_to_edit, answers, gap, sources)
         objective = row.components.get("objective")
-        if objective is not None and (
-            objective.get("status") != "completed" or objective.get("score") is None
+        if (interview and objective is None) or (
+            objective is not None
+            and (
+                objective.get("status") != "completed" or objective.get("score") is None
+            )
         ):
             raise HTTPException(409, "可信客观评测尚未完成")
-        values = list(body.scores.values())
+        all_scores = {**base_scores, **body.scores}
+        values = list(all_scores.values())
         raw = None
         if None not in values:
             raw = round(sum(values) + (objective["score"] if objective else 0), 2)
         cap = objective.get("cap") if objective else None
         result = dict(
-            scores=body.scores,
+            scores=all_scores,
             reason=body.reason,
             examiner=examiner.username,
             at=int(time.time()),
@@ -241,6 +329,8 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
             cap=cap,
             final=min(raw, cap) if raw is not None and cap is not None else raw,
         )
+        if interview:
+            result["policy"] = "fixed-answers-process-v1"
         previous = row.components.get("examiner_review")
         history = row.components.get("review_history", [])
         row.components = {
@@ -261,7 +351,7 @@ class Confirm(BaseModel):
 def publish(
     request: Request, sid: str, body: Confirm, examiner=Depends(current_session)
 ):
-    meta, _, resources = context(request, sid, answer_sheet_only=True)
+    meta, _, resources = context(request, sid, examiner, answer_sheet_only=True)
     with resources.factory.begin() as db:
         attempt = db.scalar(
             select(ExamFlowAttempt)
@@ -292,6 +382,24 @@ def publish(
         return record
 
 
+class SuggestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    retry_unavailable_after: int | None = Field(default=None, ge=2)
+
+
 @router.post("/suggest")
-def suggest(request: Request, sid: str):
-    return propose(load(request, sid))
+def suggest(
+    request: Request,
+    sid: str,
+    examiner=Depends(current_session),
+    body: SuggestRequest | None = None,
+):
+    return propose(
+        load(request, sid, examiner),
+        retry_unavailable_after=body.retry_unavailable_after if body else None,
+    )
+
+
+@router.post("/suggest-process")
+def suggest_process(request: Request, sid: str, examiner=Depends(current_session)):
+    return propose_process(load(request, sid, examiner))

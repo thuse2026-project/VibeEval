@@ -392,7 +392,9 @@ class StageResources:
                 ):
                     raise FlowError("EVIDENCE_CURSOR_INVALID", 422)
                 after = int(position)
-            items, following = evidence.page(db, cutoff, after=after, limit=limit)
+            items, following = evidence.timeline_page(
+                db, cutoff, after=after, limit=limit
+            )
             return {
                 "sha256": stored["sha256"],
                 "coding_phase_id": cutoff.coding_phase_id,
