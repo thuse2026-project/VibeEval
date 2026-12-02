@@ -6,5 +6,17 @@ export const palettes = {
   warm: { label: '暖白', surface: '#fcf9f3', ink: '#302c29', muted: '#696057', accent: '#514a92', selection: '#eae5f4' },
 } as const
 export type CandidateTheme = keyof typeof palettes
-export const CandidateThemeContext = createContext<{ theme: CandidateTheme; select: (theme: CandidateTheme) => void } | null>(null)
+export const fontSizes = {
+  small: { label: '小', offset: -1 },
+  standard: { label: '标准', offset: 0 },
+  large: { label: '大', offset: 2 },
+  largest: { label: '特大', offset: 4 },
+} as const
+export type CandidateFontSize = keyof typeof fontSizes
+export const CandidateThemeContext = createContext<{
+  theme: CandidateTheme
+  select: (theme: CandidateTheme) => void
+  fontSize: CandidateFontSize
+  selectFontSize: (size: CandidateFontSize) => void
+} | null>(null)
 export const useCandidateTheme = () => useContext(CandidateThemeContext)

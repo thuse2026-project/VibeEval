@@ -2,12 +2,14 @@ import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon'
 import { AppearanceSettings } from '../../shared/components/CandidateAppearance'
 import { useCandidateTheme } from '../../shared/candidateTheme'
 import { PaneResize } from '../../shared/components/PaneResize'
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { PinnedReader, type PinnedDocument } from './PinnedReader'
+import { readingPosition, type ReadingPosition } from '../../shared/components/readingPosition'
 import { CodeEditor } from '../../shared/components/Editor'
 import { FileTree } from '../../shared/components/FileTree'
 import { TerminalPane } from '../../shared/components/TerminalGateway'
 import { formatRemaining } from '../../shared/format'
-import { AgentPanel, type AgentFileChange } from './AgentPanelV2'
+import { AgentPanel, type AgentDockStatus, type AgentFileChange } from './AgentPanelV2'
 import type { FileEntry, SaveState } from '../../shared/types'
 
 type SelectFile = (path: string) => void
@@ -28,6 +30,7 @@ type Props = {
   showTerminal?: boolean
   terminalPrefix?: string
   resizable?: boolean
+  referenceSources?: { task: string; markdown: (path: string) => string | undefined }
   problem?: (selectFile: SelectFile) => ReactNode
   verification?: (openTerminal: () => void, selectFile: SelectFile, panel?: { open: boolean; show: () => void }) => ReactNode
   filesPane?: (selectFile: SelectFile, activePath: string | null) => ReactNode
@@ -81,7 +84,7 @@ export function WorkspaceScreen({
   terminalPrefix,
   showTerminal = true,
   resizable = false,
-  problem,
+  problem, referenceSources,
   verification,
   filesPane,
   agentScope = sessionId,
@@ -107,7 +110,19 @@ export function WorkspaceScreen({
   const [leftTab, setLeftTab] = useState<'files' | 'problem' | 'verification'>(initialProblem ? 'problem' : 'files')
   const [agentOpened, setAgentOpened] = useState(initialAgentOpen)
   const [agentVisible, setAgentVisible] = useState(initialAgentOpen)
-  const agentOpen = Boolean(agentScope && agentVisible)
+  const [pinned, setPinned] = useState<PinnedDocument | null>(null)
+  const [sideView, setSideView] = useState<'agent' | 'reference'>('agent')
+  const [agentStatus, setAgentStatus] = useState<AgentDockStatus | null>(null)
+  const fileTab = useRef<HTMLButtonElement>(null)
+  const agentToggle = useRef<HTMLButtonElement>(null)
+  const taskPane = useRef<HTMLDivElement>(null)
+  const cursorLabel = useRef<HTMLSpanElement>(null)
+  const lastCodePath = useRef<string | null>(null)
+  const pinnedSource = pinned?.path ? referenceSources?.markdown(pinned.path) : referenceSources?.task
+  const hasPin = pinned !== null && pinnedSource !== undefined
+  const reading = hasPin && sideView === 'reference'
+  const agentOpen = Boolean(agentScope && agentVisible && !reading)
+  const sideOpen = reading || agentOpen
   const main = useRef<HTMLDivElement>(null)
   const [fileWidth, setFileWidth] = useState(themed ? 22 : 19)
   const [agentWidth, setAgentWidth] = useState(27)
@@ -118,6 +133,24 @@ export function WorkspaceScreen({
   const [closedPaths, setClosedPaths] = useState<Set<string>>(() => new Set())
   const tabs = openFiles.filter(file => !closedPaths.has(file.path))
   const editorPath = activePath && !closedPaths.has(activePath) ? activePath : null
+
+  useEffect(() => {
+    if (editorPath && !/\.(md|markdown)$/i.test(editorPath)) lastCodePath.current = editorPath
+  }, [editorPath])
+
+  const showCursor = useCallback((position: { lineNumber: number; column: number } | null) => {
+    // Cursor navigation only changes this readout, without rerendering the IDE or the Agent transcript.
+    if (cursorLabel.current) cursorLabel.current.textContent = position ? `行 ${position.lineNumber}，列 ${position.column}` : ''
+  }, [])
+
+  function pinDocument(path: string | null, position: ReadingPosition) {
+    setPinned({ path, position })
+    setSideView('reference')
+    if (agentScope) setAgentOpened(true)
+    setLeftTab('files')
+    const last = lastCodePath.current
+    if (path && !tabSelectionDisabled && last && tabs.some(tab => tab.path === last)) selectFile(last)
+  }
 
   function selectFile(path: string) {
     setClosedPaths(previous => {
@@ -145,6 +178,7 @@ export function WorkspaceScreen({
   async function closeFile(path: string) {
     if (discardFile && tabs.find(tab => tab.path === path)?.dirty) {
       if (!window.confirm('当前修改尚未保存。放弃未保存的修改并关闭文件？') || !await discardFile(path)) return false
+      if (pinned?.path === path) setPinned(null)
     }
     setClosedPaths(previous => new Set(previous).add(path))
     if (path === editorPath) {
@@ -162,7 +196,7 @@ export function WorkspaceScreen({
     const setWidth = filesDivider ? setFileWidth : setAgentWidth
     const direction = filesDivider ? 1 : -1
     const resize = (width: number) => setWidth(Math.max(min, Math.min(max, Math.round(width))))
-    const label = filesDivider ? '调整文件区宽度' : '调整 Agent 区宽度'
+    const label = filesDivider ? '调整文件区宽度' : hasPin ? '调整右侧面板宽度' : '调整 Agent 区宽度'
     return <div className="pane-divider" role="separator" tabIndex={0} aria-orientation="vertical"
       aria-label={label} title={label} aria-valuemin={min} aria-valuemax={max}
       aria-valuenow={value} aria-valuetext={`${value}%`}
@@ -197,6 +231,12 @@ export function WorkspaceScreen({
     }
   }
 
+  const agentPanel = agentScope && agentOpened && <AgentPanel key={agentScope} sessionId={agentScope}
+          prefix={agentPrefix} modelReady={agentModelReady} canExecute={agentCanExecute} hidden={!agentOpen}
+          docked={hasPin} onDockStatus={hasPin ? setAgentStatus : undefined}
+          beforeRun={beforeAgentRun} onBusy={onAgentBusy}
+          onClose={() => { setAgentVisible(false); if (hasPin) setSideView('reference') }} onWorkspaceChange={onAgentWorkspaceChange} />
+
   return (
     <div className="ide">
       <div className="ide-topbar">
@@ -212,9 +252,10 @@ export function WorkspaceScreen({
         {!themed && <span className="spacer" />}
         <AppearanceSettings />
         {saveFile && <button className="agent-open" title="保存当前文件 (Ctrl+S)" disabled={busy || activeReadonly || !editorPath} onClick={saveFile}>保存</button>}
-        {agentScope && <button className="agent-open" aria-expanded={agentOpen} onClick={() => {
+        {agentScope && <button ref={agentToggle} className="agent-open" aria-expanded={agentOpen} onClick={() => {
           setAgentOpened(true)
           setAgentVisible(!agentOpen)
+          setSideView(agentOpen && hasPin ? 'reference' : 'agent')
         }}>Agent</button>}
         <button className="submit" aria-label={submitLabel} title={submitLabel} disabled={busy || remaining<=0} onClick={() => {
           if (directSubmit) { void onSubmit(); return }
@@ -224,11 +265,11 @@ export function WorkspaceScreen({
         </button>
       </div>
 
-      <div ref={main} className={`ide-main ${agentOpen ? 'has-ai' : 'has-no-ai'}`}
+      <div ref={main} className={`ide-main ${sideOpen ? 'has-ai' : 'has-no-ai'}`}
         style={resizable ? { '--file-width': `${fileWidth}%`, '--agent-width': `${agentWidth}%` } as CSSProperties : undefined}>
         <aside className="sidebar">
           <div className="tabs">
-            <button aria-pressed={leftTab === 'files'} className={`tab ${leftTab === 'files' ? 'active' : ''}`} onClick={() => setLeftTab('files')}>
+            <button ref={fileTab} aria-pressed={leftTab === 'files'} className={`tab ${leftTab === 'files' ? 'active' : ''}`} onClick={() => setLeftTab('files')}>
               {themed && <WorkspaceIcon name="files" />}文件
             </button>
             <button aria-pressed={leftTab === 'problem'} className={`tab ${leftTab === 'problem' ? 'active' : ''}`} onClick={() => setLeftTab('problem')}>
@@ -243,7 +284,15 @@ export function WorkspaceScreen({
             requestAnimationFrame(() => main.current?.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea')?.focus())
           }, selectFile, themed ? { open: leftTab === 'verification', show: () => setLeftTab('verification') } : undefined)}
           <div hidden={leftTab !== 'files'} className="tree-container">{filesPane?.(selectFile, editorPath) ?? <FileTree files={files} activePath={editorPath} onSelect={selectFile} />}</div>
-          {leftTab === 'problem' && (
+          {referenceSources ? <div className="task-pane" ref={taskPane} hidden={leftTab !== 'problem'}>
+            <div className="task-pane-tools"><span>编程任务</span>
+              <button className="pin-document" disabled={!referenceSources.task} onClick={() =>
+                pinDocument(null, readingPosition(taskPane.current?.querySelector('.r2-problem') ?? null))}>
+                <WorkspaceIcon name="pin" />固定到右侧
+              </button>
+            </div>
+            {problem?.(selectFile)}
+          </div> : leftTab === 'problem' && (
             problem?.(selectFile) ?? <div className="problem-pane">
               <span className="pane-caption">任务说明</span>
               <h2>会议室预约缺陷修复</h2>
@@ -268,7 +317,8 @@ export function WorkspaceScreen({
             wrapLines={resizable}
             onSelect={selectFile}
             onClose={closeFile}
-            onChange={onEdit}
+            onChange={onEdit} onPinMarkdown={referenceSources ? pinDocument : undefined}
+            onCursorChange={referenceSources ? showCursor : undefined}
           />
           {showTerminal && <>
             {resizable && termOpen && <PaneResize horizontal label="调整终端高度" min={14} max={65} value={terminalHeight} change={setTerminalHeight} />}
@@ -283,18 +333,35 @@ export function WorkspaceScreen({
             )}
           </>}
         </div>
-        {resizable && agentOpen && divider('agent')}
-        {agentScope && agentOpened && <AgentPanel key={agentScope} sessionId={agentScope}
-          prefix={agentPrefix} modelReady={agentModelReady} canExecute={agentCanExecute} hidden={!agentOpen}
-          beforeRun={beforeAgentRun} onBusy={onAgentBusy}
-          onClose={() => setAgentVisible(false)} onWorkspaceChange={onAgentWorkspaceChange} />}
+        {resizable && sideOpen && divider('agent')}
+        {referenceSources ? <div className="reading-dock" hidden={!sideOpen}>
+          {hasPin && <div className="reading-dock-tabs" role="group" aria-label="右侧面板">
+            <button aria-pressed={reading} onClick={() => setSideView('reference')}><WorkspaceIcon name="book" />参考文档</button>
+            {agentScope && <button aria-pressed={agentOpen} onClick={() => {
+              setAgentOpened(true); setAgentVisible(true); setSideView('agent')
+            }}><WorkspaceIcon name="agent" />Agent
+              {agentStatus && (agentOpen || agentStatus.needsInput) && <small role="status"
+                data-attention={agentStatus.needsInput} title={agentStatus.detail}>{agentStatus.label}</small>}
+            </button>}
+            <button className="release-pin" aria-label="取消固定" title="取消固定" onClick={() => {
+              setPinned(null)
+              setSideView('agent')
+              const control = agentToggle.current ?? fileTab.current
+              control?.focus()
+            }}><WorkspaceIcon name="close" /></button>
+          </div>}
+          {hasPin && <PinnedReader document={pinned} source={pinnedSource} hidden={!reading} />}
+          {agentPanel}
+        </div> : agentPanel}
       </div>
 
       <footer className="ide-statusbar">
         <span className="editor-file-status" role="status" title={loadingPath ?? editorPath ?? undefined}>
           {loadingPath ? `正在读取 ${loadingPath}…` : editorPath ? editorPath + (activeReadonly ? ' · 只读' : ' · 可编辑') : '请选择文件'}
         </span>
-        {actions}<span>{saveHint}</span>
+        {actions}
+        {referenceSources && <span className="cursor-location" ref={cursorLabel} />}
+        <span className={referenceSources ? 'secondary-save-hint' : undefined}>{saveHint}</span>
       </footer>
       {confirmSubmit && (
         <div className="modal-backdrop">

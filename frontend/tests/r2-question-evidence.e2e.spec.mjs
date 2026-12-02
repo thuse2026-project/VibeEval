@@ -118,3 +118,90 @@ test('independent answers preserve conflicts and show frozen paged evidence', as
   await expect(page.getByRole('heading', { name: '答卷已提交' })).toBeVisible();
   await expect(page.getByText('感谢作答，可以离场。')).toBeVisible();
 });
+
+test('第三题恢复分页记录、已选文件和小问，新考场使用自己的位置', async ({ page }) => {
+  let attempt = 'continuity-a'
+  const stage = { id: 'q3', key: 'column-statistics', title: '补齐列统计', status: 'active' }
+  const state = () => ({
+    attempt_id: attempt, state_version: 2, server_now: 100, status: 'running', current_stage: stage,
+    stages: [stage], current_phase: { id: 'answer', key: 'interview', title: '独立问答', status: 'active', deadline_at: 700 },
+    capabilities: ['edit_answers', 'read_frozen_code'], next_action: 'submit_stage',
+  })
+  const snapshot = { sha256: 'a'.repeat(64), coding_phase_id: 'coding' }
+  const paths = ['README.md', 'tests/test_candidate.py']
+  const source = 'def check_filtered_rows(rows):\n\n    return len(rows)\n'
+  const first = Array.from({ length: 20 }, (_, n) => ({
+    id: 'edit-' + n, kind: 'edit', actor: 'candidate', at: 100 + n, data: { path: n ? paths[1] : 'removed.py' },
+  }))
+  const run = { id: 'run', kind: 'test_run', actor: 'candidate', at: 150, data: { run_id: 'run-38', status: 'failed', exit_code: 1, output: 'Ran 2 tests\nFAILED (failures=1)' } }
+  const readPaths = []
+  await page.route('**/r2-preview/model', route => route.fulfill({ json: { configured: false } }))
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url())
+    const name = url.pathname.split('/').at(-1)
+    if (url.pathname === '/api/v1/sessions/current') return route.fulfill({ json: { session_id: 'candidate' } })
+    if (name === 'current' || name === 'exam-access') return route.fulfill({ json: state() })
+    if (name === 'questions') return route.fulfill({ json: { items: [{ id: 'a', title: '范围', body: '哪些行参与统计？' }, { id: 'b', title: '验证', body: '说明依据。' }] } })
+    if (name === 'answers') return route.fulfill({ json: { b: { revision: 2, value: '我核对了翻页前后的查询参数。' } } })
+    if (name === 'frozen-code') return route.fulfill({ json: snapshot })
+    if (name === 'files') return route.fulfill({ json: { files: paths.map(path => ({ path, readonly: true })) } })
+    if (name === 'file') {
+      const path = url.searchParams.get('path')
+      readPaths.push(path)
+      return route.fulfill({ json: { path, content: path === paths[1] ? source : path, version: 1 } })
+    }
+    if (name === 'evidence') {
+      const next = url.searchParams.has('cursor')
+      return route.fulfill({ json: { ...snapshot, completeness: 'complete', items: next ? [run] : first, next_cursor: next ? null : 'coding:20' } })
+    }
+    return route.fulfill({ status: 404 })
+  })
+  const button = name => page.getByRole('button', { name, exact: true })
+  await page.goto('/r2-workspace')
+  await button('下一问').click()
+  await button('操作记录').click()
+  await expect(button('查看冻结文件 removed.py')).toHaveCount(0)
+  await button('查看冻结文件 tests/test_candidate.py').first().click()
+  const picker = page.locator('.reference-file select')
+  await expect(picker).toBeFocused()
+  await expect(picker).toHaveValue(paths[1])
+  const wrap = page.getByRole('checkbox', { name: '自动换行' })
+  const code = page.getByLabel('冻结文件内容').locator('code')
+  await expect(code.locator('.source-line')).toHaveCount(4)
+  await wrap.check()
+  const selectedText = await code.evaluate(node => {
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    const selection = window.getSelection()
+    selection.removeAllRanges()
+    selection.addRange(range)
+    return selection.toString()
+  })
+  expect(selectedText).toBe(source)
+  await button('操作记录').click()
+  await button('加载更多记录').click()
+  const evidence = page.getByRole('region', { name: '本题操作记录' })
+  const item = evidence.locator('li').filter({ hasText: '测试未通过' })
+  await expect(item.locator('header')).toContainText('退出码 1')
+  await item.getByText('技术详情').click()
+  await expect(item.getByText('run-38')).toBeVisible()
+  await expect(item.getByText(run.data.output, { exact: true })).toHaveCount(1)
+  await item.locator('details').scrollIntoViewIfNeeded()
+  const scroll = await evidence.evaluate(node => node.scrollTop)
+  expect(scroll).toBeGreaterThan(0)
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '验证', exact: true })).toBeVisible()
+  await expect(page.getByLabel('你的回答')).toHaveValue('我核对了翻页前后的查询参数。')
+  await expect(item.locator('details')).toHaveAttribute('open', '')
+  await expect.poll(() => evidence.evaluate(node => node.scrollTop)).toBe(scroll)
+  await button('冻结代码').click()
+  await expect(picker).toHaveValue(paths[1])
+
+  await expect(wrap).toBeChecked()
+
+  attempt = 'continuity-b'
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '范围', exact: true })).toBeVisible()
+  await expect(picker).toHaveValue('README.md')
+  expect(readPaths).not.toContain('removed.py')
+})

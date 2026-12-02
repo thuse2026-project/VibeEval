@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-async function openCoding(page, { terminal = false, modelHintMissing = false } = {}) {
+async function openCoding(page, { terminal = false, modelHintMissing = false, task = '# 编程任务说明' } = {}) {
   const stage = { id: 'stage3', key: 'column-statistics', title: '列统计', status: 'active' }
   const now = Math.floor(Date.now() / 1000)
   const attempt = {
@@ -14,8 +14,8 @@ async function openCoding(page, { terminal = false, modelHintMissing = false } =
     ['/api/v1/sessions/candidate/exam-access', attempt],
     ['/api/v2/attempts/current', attempt],
     ['/api/v2/phases/coding3/files', { files: [{ path: 'README.md', readonly: true }] }],
-    ['/api/v2/phases/coding3/questions', { items: [{ body: '编程任务说明' }] }],
-    ['/api/v2/phases/coding3/file', { path: 'README.md', content: '# 编程任务说明', version: 1 }],
+    ['/api/v2/phases/coding3/questions', { items: [{ body: task }] }],
+    ['/api/v2/phases/coding3/file', { path: 'README.md', content: task, version: 1 }],
     ['/r2-preview/model', { configured: false }],
   ])
   if (terminal) await page.routeWebSocket('**/terminal', () => {})
@@ -77,4 +77,66 @@ test('recorded tests distinguish a review sample, unavailable runner, real failu
   await button.click()
   await expect(page.getByText('测试未执行。当前环境未连接测试沙箱。')).toBeVisible()
   await expect(result).toHaveCount(0)
+})
+
+test('the coding task and Markdown can be pinned without an Agent or a later phase', async ({ page }) => {
+  const paragraphs = Array.from({ length: 30 }, (_, i) => '第 ' + (i + 1) + ' 段。核对翻页前后的业务筛选与列统计范围。')
+  const task = ['# 核对列统计', ...paragraphs].join('\n\n')
+  await openCoding(page, { task })
+  const button = name => page.getByRole('button', { name, exact: true })
+  const source = page.locator('.task-pane .r2-problem')
+  const pinned = page.locator('.pinned-document .markdown-reader')
+  const cursor = page.locator('.cursor-location')
+  await expect(cursor).toHaveText('行 1，列 1')
+  await page.locator('.view-lines').click()
+  await page.keyboard.press('Control+Home')
+  await page.keyboard.press('ArrowRight')
+  await expect(cursor).toHaveText('行 1，列 2')
+
+  await button('题目').click()
+  await source.locator('p').nth(8).evaluate(el => el.scrollIntoView({ block: 'start' }))
+  const scroll = await source.evaluate(el => el.scrollTop)
+  expect(scroll).toBeGreaterThan(0)
+  await button('文件').click()
+  await button('验证').click()
+  await button('题目').click()
+  expect(await source.evaluate(el => el.scrollTop)).toBe(scroll)
+  await button('固定到右侧').click()
+  await expect(pinned).toBeFocused()
+  const visibleParagraph = await pinned.evaluate(el =>
+    [...el.querySelectorAll('p')].find(p => p.getBoundingClientRect().bottom > el.getBoundingClientRect().top)?.textContent)
+  expect(visibleParagraph).toBe(paragraphs[8])
+  await expect(page.getByRole('button', { name: 'Agent' })).toHaveCount(0)
+
+  await page.getByLabel('Markdown 视图').selectOption('preview')
+  await expect(cursor).toBeHidden()
+  await page.locator('.editor-path .pin-document').click()
+  await expect(page.locator('.pinned-document-path')).toHaveText('README.md')
+  await expect(cursor).toHaveText('行 1，列 2')
+  await button('取消固定').click()
+  await expect(pinned).toHaveCount(0)
+  await expect(button('文件')).toBeFocused()
+  await button('关闭 README.md').click()
+  await expect(cursor).toBeHidden()
+})
+
+test('字号独立于主题，刷新后仍应用到编辑器和终端', async ({ page }) => {
+  await openCoding(page, { terminal: true })
+  const settings = page.getByRole('button', { name: '设置' })
+  const size = page.getByLabel('字体大小')
+  await settings.click()
+  await expect(size).toHaveValue('standard')
+  await size.selectOption('largest')
+  await page.getByLabel('界面主题').selectOption('warm')
+  await expect(size).toHaveValue('largest')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.view-lines')).toHaveCSS('font-size', '18px')
+  await expect(page.locator('.xterm-rows')).toHaveCSS('font-size', '18px')
+  await page.reload()
+  await settings.click()
+  await expect(size).toHaveValue('largest')
+  await expect(page.getByLabel('界面主题')).toHaveValue('warm')
+  await size.selectOption('standard')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.view-lines')).toHaveCSS('font-size', '14px')
 })
