@@ -53,6 +53,8 @@ type ProcessSuggestion = {
   review_note?: string;
 };
 type SavedReview = {
+  reviewed_answers?: Record<string, number>;
+  confirm_answer_marks?: boolean;
   scores: Record<string, number | null>;
   evidence_notes?: Record<string, string>;
   evidence_refs?: Record<string, string>;
@@ -65,6 +67,7 @@ type Material = {
   metadata: { title: string; candidate_name: string; kind: string };
   revision: string;
   fixed_answers?: Record<string, number> | null;
+  answer_review_plan?: Record<string, number | null> | null;
   supports_process_review?: boolean;
   retry_unavailable_after?: number | null;
   questions: { id: string; title: string; body: string }[];
@@ -195,6 +198,8 @@ export default function FourStageReview({
   const [dirty, setDirty] = useState(false);
   const [draftMessage, setDraftMessage] = useState("");
   const [savingReview, setSavingReview] = useState(false);
+  const [answerReview, setAnswerReview] = useState<Record<string, string>>({});
+  const [confirmAnswerMarks, setConfirmAnswerMarks] = useState(false);
   const draftKey = JSON.stringify(["vibeeval.process-draft.v1", examiner, sid]);
   const path = sid + "/four-stage";
   const room = new URLSearchParams(window.location.search).get("room");
@@ -222,6 +227,11 @@ export default function FourStageReview({
     const m = await api<Material>(path + "/materials", {}, base, 90000);
     setData(m);
     const r = savedReview(m);
+    if (!draftBase || JSON.stringify(m.answer_review_plan) !== JSON.stringify(draftBase.answer_review_plan)
+        || JSON.stringify(savedReview(draftBase)) !== JSON.stringify(r) || m.exam.publication) {
+      setAnswerReview(Object.fromEntries(Object.entries(r?.reviewed_answers ?? {}).map(([k,v]) => [k, String(v)])));
+      setConfirmAnswerMarks(r?.confirm_answer_marks ?? false);
+    }
     if (draftBase && !m.exam.publication) {
       if (JSON.stringify(savedReview(draftBase)) === JSON.stringify(r)) return;
       setError("本题的已保存评定已更新，已载入最新评定，请重新核对。");
@@ -241,7 +251,8 @@ export default function FourStageReview({
           : m.rubric.map((c) => [c.key, r?.scores[c.key] === null]),
       ),
     );
-    const relevant = (values?: Record<string, string>) => Object.fromEntries(Object.entries(values ?? {}).filter(([k]) => m.metadata.kind !== "code" || k === "process.total"));
+    const relevant = (values?: Record<string, string>) => Object.fromEntries(Object.entries(values ?? {}).filter(([k]) =>
+      m.metadata.kind !== "code" || k === "process.total" || m.answer_review_plan?.[k] === null));
     setNotes(relevant(r?.evidence_notes));
     setRefs(relevant(r?.evidence_refs));
     setAck(r?.gap_reviewed ?? false);
@@ -326,7 +337,7 @@ export default function FourStageReview({
     finally { setBusy(false); }
   }
   const answers = data?.components.answers;
-  const suggestion = answers?.attempts?.at(-1)?.failure ? null : answers?.suggestion;
+  const suggestion = answers?.reason === "GRADING_BINDING_CHANGED" || answers?.attempts?.at(-1)?.failure ? null : answers?.suggestion;
   const marks =
     suggestion?.marks ??
     suggestion?.questions?.flatMap((q) =>
@@ -357,13 +368,34 @@ export default function FourStageReview({
   const showFiles = !evidence || reference === "files";
   const count = data.exam.stages.filter(stage => stage.score != null).length;
   const publication = data.exam.publication;
+  const manualCriteria = data.rubric.filter(c => data.answer_review_plan?.[c.key] === null);
+  const hasAnswerReview = !!data.answer_review_plan;
+  const noteOnly = hasAnswerReview && manualCriteria.length === 0;
+  const reviewedAnswers = Object.fromEntries(manualCriteria.filter(c => answerReview[c.key]?.trim())
+    .map(c => [c.key, Number(answerReview[c.key])]));
+  const savedAnswerMarks = Object.entries(data.answer_review_plan ?? {}).map(([k, v]) => v ?? review?.reviewed_answers?.[k]);
+  const savedAnswerPoints = savedAnswerMarks.length && (!noteOnly || review?.confirm_answer_marks) && savedAnswerMarks.every(v => v != null)
+    ? Number(savedAnswerMarks.reduce((sum, v) => sum + v, 0).toFixed(2)) : null;
   const missingGrades: string[] = [];
-  if (controlled && !data.fixed_answers) missingGrades.push("AI 问答评分通过校验");
+  if (controlled && !data.fixed_answers && !hasAnswerReview) missingGrades.push("AI 问答评分通过校验");
   if (controlled && (objective?.status !== "completed" || objective.score == null)) missingGrades.push("客观评测完成");
+  const evidenceSource = (key: string, label: string) => (
+    <label>{label}
+      <select required value={refs[key] ?? ""} onChange={event => setRefs({ ...refs, [key]: event.target.value })}>
+        <option value="">选择冻结文件或已读取的操作记录</option>
+        {refs[key]?.startsWith("event:") && !items.some(item => "event:" + item.id === refs[key]) &&
+          <option value={refs[key]}>{refs[key]}</option>}
+        {items.map(item => <option key={item.id} value={"event:" + item.id}>{item.kind} · {item.id}</option>)}
+        {data.files.map(file => <option key={file.path} value={"file:" + file.path}>{file.path}</option>)}
+      </select>
+    </label>
+  );
   const saveReview = (form: HTMLFormElement | null) => {
     if (locked || !form?.reportValidity()) return;
     void action(path + "/review", {
       revision: data.revision,
+      ...(data.answer_review_plan || review?.reviewed_answers ? { reviewed_answers: reviewedAnswers } : {}),
+      ...(noteOnly ? { confirm_answer_marks: confirmAnswerMarks } : {}),
       scores: Object.fromEntries(
         Object.entries(scores).map(([k, v]) => [
           k,
@@ -371,10 +403,10 @@ export default function FourStageReview({
         ]),
       ),
       evidence_notes: Object.fromEntries(
-        Object.entries(notes).filter(([, v]) => v.trim()),
+        Object.entries(notes).filter(([k, v]) => v.trim() && (!controlled || k === "process.total" || k in reviewedAnswers)),
       ),
       evidence_refs: Object.fromEntries(
-        Object.entries(refs).filter(([k, v]) => !pending[k] && v),
+        Object.entries(refs).filter(([k, v]) => !pending[k] && v && (!controlled || k === "process.total" || reviewedAnswers[k] > 0)),
       ),
       reason,
       gap_reviewed: ack,
@@ -449,7 +481,7 @@ export default function FourStageReview({
       {error && <p className="flow-error" role="alert">{error}</p>}
       {controlled && <dl className="review-score-strip">
         <div><dt>客观评测</dt><dd>{objective?.score ?? "—"} <small>/ 70</small></dd></div>
-        <div><dt>AI 问答分</dt><dd>{data.fixed_answers ? Number(Object.values(data.fixed_answers).reduce((sum, n) => sum + n, 0).toFixed(2)) : "—"} <small>/ 20</small></dd></div>
+        <div><dt>{hasAnswerReview ? "问答分（含人工复核）" : "AI 问答分"}</dt><dd>{data.fixed_answers ? Number(Object.values(data.fixed_answers).reduce((sum, n) => sum + n, 0).toFixed(2)) : savedAnswerPoints == null ? "—" : Number(savedAnswerPoints.toFixed(2))} <small>/ 20</small></dd></div>
         <div><dt>考官过程分</dt><dd>{review?.scores["process.total"] ?? "—"} <small>/ 10</small></dd></div>
       </dl>}
       <div className="review-main">
@@ -498,20 +530,23 @@ export default function FourStageReview({
               </p>
             )}
             <p>
-              {controlled ? `AI 问答评分（只读） · ${data.fixed_answers ? Object.values(data.fixed_answers).reduce((sum, value) => sum + value, 0).toFixed(2).replace(/\.?0+$/, "") + " / 20" : "待定"}` : "问答建议"} ·{" "}
+              {hasAnswerReview ? `问答评分 · ${savedAnswerPoints == null ? "待定" : savedAnswerPoints + " / 20"}`
+                : controlled ? `AI 问答评分（只读） · ${data.fixed_answers ? Number(Object.values(data.fixed_answers).reduce((sum, value) => sum + value, 0).toFixed(2)) + " / 20" : "待定"}` : "问答建议"} ·{" "}
               {(
                 {
                   pending: "待评分",
                   retryable: "可重试一次",
                   suggested: "已生成",
-                  needs_review: "需人工复核",
+                  needs_review: savedAnswerPoints == null ? "需人工复核" : "已人工复核",
                 } as Record<string, string>
               )[data.components.answers.status] ??
                 data.components.answers.status}
               {data.retry_unavailable_after != null ? <button type="button" disabled={locked}
                 onClick={() => void action(path + "/suggest", { retry_unavailable_after: data.retry_unavailable_after })}>
                 重新运行 AI 问答评分
-              </button> : <button
+              </button> : controlled && data.components.answers.status === "needs_review" ? (
+                hasAnswerReview ? <a href="#answer-review">查看问答复核</a> : <span>当前服务器尚未提供问答复核入口。</span>
+              ) : <button
                 disabled={
                   locked ||
                   (!controlled && !!data.components.examiner_review) ||
@@ -592,9 +627,9 @@ export default function FourStageReview({
             }}
             onSubmit={event => event.preventDefault()}
           >
-            <h2>{controlled ? "确认过程分" : "考官评定"}</h2>
+            <h2>{controlled && !hasAnswerReview ? "确认过程分" : "考官评定"}</h2>
             {controlled && <div className="review-process">
-              <p>客观分由测试给出，问答分由 AI 给出。考官确认本题过程分（0–10 分）。</p>
+              <p>{hasAnswerReview ? "请核对问答待复核分项，并确认本题过程分（0–10 分）。" : "客观分由测试给出，问答分由 AI 给出。考官确认本题过程分（0–10 分）。"}</p>
               {process ? <><p>AI 过程建议：{process.score ?? "证据不足"}{process.score != null && " / 10"}</p>
                 {!!process.claims?.length && <ul>{process.claims.map((claim, index) =>
                   <li key={index}>{claim.text}{evidenceLinks(claim.evidence)}</li>
@@ -612,6 +647,25 @@ export default function FourStageReview({
               </> : <button type="button" disabled={locked || partial} onClick={() => void action(path + "/suggest-process", {})}><WorkspaceIcon name="agent" />生成 AI 过程建议</button>}
             </div>}
             <fieldset disabled={locked}>
+              {hasAnswerReview && <section id="answer-review" aria-labelledby="answer-review-title">
+                <h3 id="answer-review-title">问答人工复核</h3>
+                {noteOnly ? <>
+                  <p>{suggestion?.review_note}</p>
+                  <label><input type="checkbox" checked={confirmAnswerMarks} onChange={e => setConfirmAnswerMarks(e.target.checked)} /> 已核对问答分项建议，确认采用这些分数</label>
+                </> : <p>对照封存答案填写以下分项，并在下方写明评定依据。留空的分项继续待复核。</p>}
+                {manualCriteria.map(c => <div className="review-criterion" key={c.key}>
+                  <label>
+                    <span>{c.answer_id.toUpperCase()} · {c.label}</span>
+                    <input aria-label={c.key} type="number" min="0" max={c.maximum} step="0.01"
+                      value={answerReview[c.key] ?? ""} onChange={e => setAnswerReview({ ...answerReview, [c.key]: e.target.value })} /> / {c.maximum}
+                  </label>
+                  {c.evidence_required && reviewedAnswers[c.key] > 0 && <>
+                    {evidenceSource(c.key, "复核依据来源")}
+                    {partial && <label>本项采用的依据<textarea required maxLength={2000} value={notes[c.key] ?? ""}
+                      onChange={e => setNotes({ ...notes, [c.key]: e.target.value })} /></label>}
+                  </>}
+                </div>)}
+              </section>}
               {editable.map((c) => (
                 <div key={c.key} className="review-criterion">
                   <label>
@@ -641,36 +695,7 @@ export default function FourStageReview({
                     />{" "}
                     待复核
                   </label>
-                  {partial && c.evidence_required && !pending[c.key] && (
-                    <label>
-                      依据来源
-                      <select
-                        required
-                        value={refs[c.key] ?? ""}
-                        onChange={(e) =>
-                          setRefs({ ...refs, [c.key]: e.target.value })
-                        }
-                      >
-                        <option value="">选择冻结文件或已读取的操作记录</option>
-                        {refs[c.key]?.startsWith("event:") &&
-                          !items.some(
-                            (i) => "event:" + i.id === refs[c.key],
-                          ) && (
-                            <option value={refs[c.key]}>{refs[c.key]}</option>
-                          )}
-                        {items.map((i) => (
-                          <option key={i.id} value={"event:" + i.id}>
-                            {i.kind} · {i.id}
-                          </option>
-                        ))}
-                        {data.files.map((f) => (
-                          <option key={f.path} value={"file:" + f.path}>
-                            {f.path}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
+                  {partial && c.evidence_required && !pending[c.key] && evidenceSource(c.key, "依据来源")}
                   {(pending[c.key] ||
                     (partial && c.evidence_required) ||
                     notes[c.key]) && (
@@ -721,7 +746,7 @@ export default function FourStageReview({
                 {savingReview ? "正在保存评定…" : "保存本题评定"}
               </button>
               <span className="review-save-state" role="status">{draftMessage || (dirty ? "有未提交的修改" : publication ? "已发布" : data.components.process_review
-                ? (missingGrades.length ? "过程评定已保存，本题总分待定。" : "过程评定已保存，评分依据已齐，请再次保存以核算总分。")
+                ? (hasAnswerReview && savedAnswerPoints == null ? "已保存，问答评分仍待复核。" : missingGrades.length ? "过程评定已保存，本题总分待定。" : "过程评定已保存，评分依据已齐，请再次保存以核算总分。")
                 : review ? "已保存，发布前可再次修改。" : "")}</span>
               {error && <p className="flow-error">{error}</p>}
             </fieldset>

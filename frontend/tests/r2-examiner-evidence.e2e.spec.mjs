@@ -180,3 +180,49 @@ test('examiner can retry unavailable answer grading and save after it passes', a
   await expect(processScore).toHaveValue('8');
   await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('补充核对操作记录');
 });
+
+test('examiner can resolve two missing AI marks without changing the other marks', async ({ page }) => {
+  const plan = { 'q1.goal': 0, 'q1.check': null, 'q2.coverage': null };
+  const writes = [];
+  let saved = null;
+  await page.route('**/api/v1/admin/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/me')) return route.fulfill({ json: {
+      username: 'examiner', name: '考官', server_time: 1, expires_at: 3601,
+    } });
+    if (path.endsWith('/materials')) return route.fulfill({ json: {
+      metadata: { title: '业务拓展', candidate_name: '样例', kind: 'code' },
+      revision: 'v' + writes.length, questions: [], answers: {}, files: [], basis: {},
+      rubric: Object.keys(plan).map(key => ({
+        key, answer_id: key.split('.')[0], group: 'answers', label: key, maximum: 4,
+      })),
+      answer_review_plan: plan, supports_process_review: true, fixed_answers: null,
+      components: {
+        answers: { status: 'needs_review' }, objective: { status: 'completed', score: 30 },
+        process: { status: 'suggested', suggestion: { score: 2 } }, examiner_review: saved,
+      },
+      exam: { stages: [], revision: 'exam', ready: !!saved, publication: null },
+    } });
+    if (path.endsWith('/review')) {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      saved = { ...body, scores: { ...plan, ...body.reviewed_answers, ...body.scores }, raw: 32, final: 32 };
+      return route.fulfill({ json: saved });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/admin/r2/four/submission_test');
+  const score = key => page.getByRole('spinbutton', { name: key, exact: true });
+  await expect(score('q1.goal')).toHaveCount(0);
+  await score('q1.check').fill('0');
+  await score('q2.coverage').fill('0');
+  await page.getByRole('button', { name: '采用过程建议' }).click();
+  await page.getByLabel('评定依据及调整原因').fill('核对两问的封存答案');
+  expect(writes).toHaveLength(0);
+  await page.getByRole('button', { name: '保存本题评定' }).click();
+  await expect(page.getByText(/本题最终 32 分/)).toBeVisible();
+  expect(writes[0].reviewed_answers).toEqual({ 'q1.check': 0, 'q2.coverage': 0 });
+  await page.reload();
+  await expect(score('q1.check')).toHaveValue('0');
+  await expect(page.getByText(/问答评分 · 0 \/ 20 · 已人工复核/)).toBeVisible();
+});
