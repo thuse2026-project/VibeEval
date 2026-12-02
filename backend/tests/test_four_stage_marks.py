@@ -267,7 +267,7 @@ class EvidenceReviewTests(unittest.TestCase):
         body = four_stage.Review(
             revision=four_stage.revision(self.row, self.rubric),
             scores={self.key: score},
-            reason="复核冻结测试",
+            reason=fields.pop("reason", "复核冻结测试"),
             gap_reviewed=True,
             **fields,
         )
@@ -518,6 +518,20 @@ class EvidenceReviewTests(unittest.TestCase):
         self.assertEqual(self.row.components["review_history"][-1], resolved)
         self.assertIsNone(self.save(4, reviewed_answers={})["final"])
         self.assertFalse(four_stage.exam_state(self.db, "test")["ready"])
+
+    def test_reason_only_for_a_new_score_different_from_the_reference(self):
+        self.row.basis["evidence"]["completeness"] = "complete"
+        self.row.components["process"] = {"suggestion": {"score": 2}}
+        self.assertEqual(self.save(2, reason="")["reason"], "")
+        with self.assertRaises(HTTPException) as error:
+            self.save(8, reason="  ")
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(self.row.components["examiner_review"]["scores"][self.key], 2)
+        self.assertEqual(self.save(8, reason="核对新增测试")["reason"], "核对新增测试")
+        self.assertEqual(self.save(8, reason="")["reason"], "核对新增测试")
+        with self.assertRaises(HTTPException):
+            self.save(0, reason="")
+        self.assertEqual(self.save(2, reason="")["reason"], "")
 
     def test_whole_answer_note_requires_confirmation_and_preserves_ai_marks(self):
         self.row.basis["evidence"]["completeness"] = "complete"

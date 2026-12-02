@@ -123,6 +123,41 @@ def review_criteria(rubric, interview):
     ]
 
 
+def suggested_scores(components, interview):
+    if interview:
+        score = (components.get("process", {}).get("suggestion") or {}).get("score")
+        return {} if score is None else {"process.total": score}
+    answers = components["answers"]
+    attempts = answers.get("attempts") or []
+    if answers.get("reason") == "GRADING_BINDING_CHANGED" or (
+        attempts and attempts[-1].get("failure")
+    ):
+        return {}
+    marks = (answers.get("suggestion") or {}).get("marks", [])
+    return {
+        mark["key"]: mark["score"] for mark in marks if mark.get("score") is not None
+    }
+
+
+def review_reason(reason, scores, previous, suggestions):
+    if reason:
+        return reason
+    old_scores = previous.get("scores", {})
+    default = previous.get("reason", "")
+    for key, score in scores.items():
+        old = old_scores.get(key)
+        suggested = suggestions.get(key)
+        if old is not None and score != old:
+            default = ""
+        if (
+            score is not None
+            and (old is not None or suggested is not None)
+            and score not in (old, suggested)
+        ):
+            raise HTTPException(422, "请填写本次调整分数的原因")
+    return default
+
+
 def exam_state(db, session_id):
     attempt = db.scalar(
         select(ExamFlowAttempt).where(ExamFlowAttempt.session_id == session_id)
@@ -207,6 +242,7 @@ def materials(request: Request, sid: str, examiner=Depends(current_session)):
             files=exported.get("files", []),
             basis=job.basis,
             components=job.components,
+            suggested_scores=suggested_scores(job.components, interview),
             supports_process_review=interview is not None,
             answer_review_plan=(
                 answer_review_plan(job.components["answers"], rubric)
@@ -268,7 +304,7 @@ class Review(BaseModel):
         Field(default_factory=dict)
     )
     evidence_refs: dict[str, str] = Field(default_factory=dict)
-    reason: str = Field(min_length=1, max_length=4000)
+    reason: str = Field(default="", max_length=4000)
     gap_reviewed: bool = False
 
 
@@ -399,7 +435,12 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
         cap = objective.get("cap") if objective else None
         result = dict(
             scores=all_scores,
-            reason=body.reason,
+            reason=review_reason(
+                body.reason,
+                submitted.scores,
+                previous,
+                suggested_scores(row.components, interview),
+            ),
             examiner=examiner.username,
             at=int(time.time()),
             gap_reviewed=body.gap_reviewed,

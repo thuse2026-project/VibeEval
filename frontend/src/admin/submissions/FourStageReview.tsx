@@ -64,6 +64,7 @@ type SavedReview = {
   final: number | null;
 };
 type Material = {
+  suggested_scores?: Record<string, number>;
   metadata: { title: string; candidate_name: string; kind: string };
   revision: string;
   fixed_answers?: Record<string, number> | null;
@@ -174,7 +175,7 @@ export default function FourStageReview({
     [pending, setPending] = useState<Record<string, boolean>>({}),
     [notes, setNotes] = useState<Record<string, string>>({}),
     [refs, setRefs] = useState<Record<string, string>>({}),
-    [reason, setReason] = useState(""),
+    [reasonDraft, setReason] = useState<string | null>(null),
     [ack, setAck] = useState(false);
   const [items, setItems] = useState<Evidence[]>([]),
     [cursor, setCursor] = useState<number | null>(0),
@@ -243,7 +244,7 @@ export default function FourStageReview({
           : m.rubric.map((c) => [c.key, r?.scores[c.key]?.toString() ?? ""]),
       ),
     );
-    setReason(r?.reason ?? "");
+    setReason(null);
     setPending(
       Object.fromEntries(
         m.metadata.kind === "code"
@@ -373,6 +374,18 @@ export default function FourStageReview({
   const noteOnly = hasAnswerReview && manualCriteria.length === 0;
   const reviewedAnswers = Object.fromEntries(manualCriteria.filter(c => answerReview[c.key]?.trim())
     .map(c => [c.key, Number(answerReview[c.key])]));
+  const enteredScores = Object.fromEntries(Object.entries(scores).map(([key, value]) =>
+    [key, pending[key] || !value.trim() ? null : Number(value)]));
+  const currentScores = Object.entries({ ...enteredScores, ...reviewedAnswers });
+  const suggestions = data.suggested_scores ?? (controlled ? { "process.total": process?.score }
+    : Object.fromEntries(marks.map(mark => [mark.key, mark.score])));
+  const needsReason = currentScores.some(([key, score]) => {
+    const old = review?.scores[key];
+    const suggested = suggestions[key];
+    return score != null && (old != null || suggested != null) && score !== old && score !== suggested;
+  });
+  const replacingScore = currentScores.some(([k, v]) => review?.scores[k] != null && v !== review.scores[k]);
+  const reason = reasonDraft ?? (needsReason || replacingScore ? "" : review?.reason ?? "");
   const savedAnswerMarks = Object.entries(data.answer_review_plan ?? {}).map(([k, v]) => v ?? review?.reviewed_answers?.[k]);
   const savedAnswerPoints = savedAnswerMarks.length && (!noteOnly || review?.confirm_answer_marks) && savedAnswerMarks.every(v => v != null)
     ? Number(savedAnswerMarks.reduce((sum, v) => sum + v, 0).toFixed(2)) : null;
@@ -392,23 +405,23 @@ export default function FourStageReview({
   );
   const saveReview = (form: HTMLFormElement | null) => {
     if (locked || !form?.reportValidity()) return;
+    if (needsReason && !reason.trim()) {
+      setError("请填写本次调整分数的原因");
+      return;
+    }
     void action(path + "/review", {
       revision: data.revision,
       ...(data.answer_review_plan || review?.reviewed_answers ? { reviewed_answers: reviewedAnswers } : {}),
       ...(noteOnly ? { confirm_answer_marks: confirmAnswerMarks } : {}),
-      scores: Object.fromEntries(
-        Object.entries(scores).map(([k, v]) => [
-          k,
-          pending[k] || !v.trim() ? null : Number(v),
-        ]),
-      ),
+      scores: enteredScores,
       evidence_notes: Object.fromEntries(
         Object.entries(notes).filter(([k, v]) => v.trim() && (!controlled || k === "process.total" || k in reviewedAnswers)),
       ),
       evidence_refs: Object.fromEntries(
         Object.entries(refs).filter(([k, v]) => !pending[k] && v && (!controlled || k === "process.total" || reviewedAnswers[k] > 0)),
       ),
-      reason,
+      // Older servers require a nonempty reason even for an unadjusted score.
+      reason: reason.trim() || (data.suggested_scores ? "" : "本次未填写调整原因。"),
       gap_reviewed: ack,
     });
   };
@@ -641,7 +654,7 @@ export default function FourStageReview({
                   setScores({ "process.total": String(process.score) });
                   setPending({});
                   setDirty(true);
-                  setDraftMessage("已填入建议分，可继续修改。点击保存后生效。");
+                  setDraftMessage("过程建议已采用。可继续编辑，或保存本题评定。");
                   setConfirm(false);
                 }}>采用过程建议</button>}
               </> : <button type="button" disabled={locked || partial} onClick={() => void action(path + "/suggest-process", {})}><WorkspaceIcon name="agent" />生成 AI 过程建议</button>}
@@ -652,7 +665,7 @@ export default function FourStageReview({
                 {noteOnly ? <>
                   <p>{suggestion?.review_note}</p>
                   <label><input type="checkbox" checked={confirmAnswerMarks} onChange={e => setConfirmAnswerMarks(e.target.checked)} /> 已核对问答分项建议，确认采用这些分数</label>
-                </> : <p>对照封存答案填写以下分项，并在下方写明评定依据。留空的分项继续待复核。</p>}
+                </> : <p>对照封存答案填写以下分项。留空的分项继续待复核。</p>}
                 {manualCriteria.map(c => <div className="review-criterion" key={c.key}>
                   <label>
                     <span>{c.answer_id.toUpperCase()} · {c.label}</span>
@@ -716,9 +729,10 @@ export default function FourStageReview({
                 </div>
               ))}
               <label>
-                评定依据及调整原因{" "}
+                调整原因{needsReason ? "（必填）" : "（选填）"}{" "}
                 <textarea
-                  required
+                  required={needsReason}
+                  placeholder={needsReason ? "说明为什么调整分数" : undefined}
                   maxLength={4000}
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
