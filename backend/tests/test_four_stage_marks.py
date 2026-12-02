@@ -391,6 +391,14 @@ class EvidenceReviewTests(unittest.TestCase):
                 "scores": {self.key: 6},
                 "reason": "核对依据",
             }
+            partial = post("/review", review)
+            self.assertEqual(partial.status_code, 200, partial.text)
+            self.assertIsNone(partial.json()["final"])
+            material = post("/materials").json()
+            self.assertEqual(material["components"]["process_review"], partial.json())
+            self.assertNotIn("examiner_review", material["components"])
+            self.assertFalse(material["exam"]["ready"])
+            self.assertEqual(material["retry_unavailable_after"], 2)
             self.assertEqual(post("/review", review).status_code, 409)
             self.assertEqual(post("/suggest").json(), failed)
             self.assertEqual(
@@ -412,6 +420,8 @@ class EvidenceReviewTests(unittest.TestCase):
             saved = post("/review", {**review, "revision": material["revision"]})
             self.assertEqual(saved.status_code, 200, saved.text)
             self.assertEqual(saved.json()["final"], 90)
+            self.assertNotIn("process_review", self.row.components)
+            self.assertEqual(self.row.components["review_history"][-1], partial.json())
             material = post("/materials").json()
             updated = post(
                 "/review",
@@ -430,6 +440,21 @@ class EvidenceReviewTests(unittest.TestCase):
             stale = post("/review", {**review, "revision": material["revision"]})
             self.assertEqual(stale.status_code, 409)
             self.assertEqual(self.row.components["examiner_review"], current)
+
+    def test_save_and_replace_hold_before_objective_finishes(self):
+        self.row.components["objective"] = {"status": "pending", "score": None}
+        held = self.save(None, evidence_notes={self.key: "需核对操作记录"})
+        self.assertIsNone(held["final"])
+        saved = self.save(
+            0,
+            evidence_notes={self.key: "已核对代码"},
+            evidence_refs={self.key: "file:tests/test_candidate.py"},
+        )
+        self.assertEqual(saved["scores"][self.key], 0)
+        self.assertIsNone(saved["raw"])
+        self.assertEqual(self.row.components["process_review"], saved)
+        self.assertEqual(self.row.components["review_history"], [held])
+        self.assertFalse(four_stage.exam_state(self.db, "test")["ready"])
 
     def test_hold_survives_reload_and_verified_manual_source_can_resolve_it(self):
         result = self.save(

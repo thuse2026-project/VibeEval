@@ -52,10 +52,20 @@ type ProcessSuggestion = {
   claims?: { text: string; evidence: EventRef[] }[];
   review_note?: string;
 };
+type SavedReview = {
+  scores: Record<string, number | null>;
+  evidence_notes?: Record<string, string>;
+  evidence_refs?: Record<string, string>;
+  reason: string;
+  gap_reviewed: boolean;
+  raw: number | null;
+  final: number | null;
+};
 type Material = {
   metadata: { title: string; candidate_name: string; kind: string };
   revision: string;
   fixed_answers?: Record<string, number> | null;
+  supports_process_review?: boolean;
   retry_unavailable_after?: number | null;
   questions: { id: string; title: string; body: string }[];
   answers: Record<string, unknown>;
@@ -80,15 +90,8 @@ type Material = {
       attempts?: { failure?: string | null }[];
       suggestion?: Proposal | null;
     };
-    examiner_review?: {
-      scores: Record<string, number | null>;
-      evidence_notes?: Record<string, string>;
-      evidence_refs?: Record<string, string>;
-      reason: string;
-      gap_reviewed: boolean;
-      raw: number | null;
-      final: number | null;
-    };
+    examiner_review?: SavedReview;
+    process_review?: SavedReview;
   };
   exam: {
     stages: Stage[];
@@ -98,6 +101,7 @@ type Material = {
   };
 };
 type EvidencePage = { items: Evidence[]; next_cursor: number | null; related?: Record<string, RelatedEvent[]> };
+const savedReview = (m: Material) => m.components.examiner_review ?? m.components.process_review;
 const withRelations = (page: EvidencePage) => page.items.map(item => ({ ...item, related: page.related?.[item.id] }));
 const pretty = (v: unknown) =>
   typeof v === "string" ? v : JSON.stringify(v, null, 2);
@@ -217,9 +221,9 @@ export default function FourStageReview({
   const reload = useCallback(async (draftBase?: Material) => {
     const m = await api<Material>(path + "/materials", {}, base, 90000);
     setData(m);
-    const r = m.components.examiner_review;
+    const r = savedReview(m);
     if (draftBase && !m.exam.publication) {
-      if (JSON.stringify(draftBase.components.examiner_review) === JSON.stringify(r)) return;
+      if (JSON.stringify(savedReview(draftBase)) === JSON.stringify(r)) return;
       setError("本题的已保存评定已更新，已载入最新评定，请重新核对。");
     }
     setScores(
@@ -331,7 +335,7 @@ export default function FourStageReview({
     [];
   const locked = !!data?.exam.publication || busy;
   const objective = data?.components.objective;
-  const review = data?.components.examiner_review;
+  const review = data && savedReview(data);
   const partial = data?.basis.evidence?.completeness === "partial";
   const controlled = data?.metadata.kind === "code";
   const editable: Criterion[] = controlled
@@ -357,7 +361,7 @@ export default function FourStageReview({
   if (controlled && !data.fixed_answers) missingGrades.push("AI 问答评分通过校验");
   if (controlled && (objective?.status !== "completed" || objective.score == null)) missingGrades.push("客观评测完成");
   const saveReview = (form: HTMLFormElement | null) => {
-    if (locked || missingGrades.length || !form?.reportValidity()) return;
+    if (locked || !form?.reportValidity()) return;
     void action(path + "/review", {
       revision: data.revision,
       scores: Object.fromEntries(
@@ -482,7 +486,7 @@ export default function FourStageReview({
                 。
               </p>
             )}
-            {review && (
+            {data.components.examiner_review && review && (
               <p>
                 {review.final === null ? (
                   "仍有分项待复核，整场暂不能发布。"
@@ -591,7 +595,6 @@ export default function FourStageReview({
             <h2>{controlled ? "确认过程分" : "考官评定"}</h2>
             {controlled && <div className="review-process">
               <p>客观分由测试给出，问答分由 AI 给出。考官确认本题过程分（0–10 分）。</p>
-              {!data.fixed_answers && <p>可先修改过程分或标记待复核。AI 问答分通过校验后，可保存本题评定。</p>}
               {process ? <><p>AI 过程建议：{process.score ?? "证据不足"}{process.score != null && " / 10"}</p>
                 {!!process.claims?.length && <ul>{process.claims.map((claim, index) =>
                   <li key={index}>{claim.text}{evidenceLinks(claim.evidence)}</li>
@@ -603,7 +606,7 @@ export default function FourStageReview({
                   setScores({ "process.total": String(process.score) });
                   setPending({});
                   setDirty(true);
-                  setDraftMessage("建议分已填入草稿，可继续改分或标记待复核。");
+                  setDraftMessage("已填入建议分，可继续修改。点击保存后生效。");
                   setConfirm(false);
                 }}>采用过程建议</button>}
               </> : <button type="button" disabled={locked || partial} onClick={() => void action(path + "/suggest-process", {})}><WorkspaceIcon name="agent" />生成 AI 过程建议</button>}
@@ -708,14 +711,18 @@ export default function FourStageReview({
                 </label>
               )}
               {missingGrades.length > 0 && !publication && <p className="review-prerequisites">
-                提交评定还需{missingGrades.join("、")}。{" "}
+                {data.supports_process_review
+                  ? `可先保存过程评定。待${missingGrades.join("、")}后，再次保存即可核算本题总分。`
+                  : `当前服务器尚未支持单独保存过程评定，需先等${missingGrades.join("、")}。`}{" "}
                 <a href="#grading-basis">查看评分依据</a>
               </p>}
-              <button type="button" className="flow-primary" disabled={missingGrades.length > 0} aria-busy={savingReview}
+              <button type="button" className="flow-primary" aria-busy={savingReview}
                 onClick={event => saveReview(event.currentTarget.form)}>
-                <WorkspaceIcon name="check" />{savingReview ? "正在保存评定…" : "保存本题评定"}
+                {savingReview ? "正在保存评定…" : "保存本题评定"}
               </button>
-              <span className="review-save-state" role="status">{draftMessage || (dirty ? "有未提交的修改" : review ? (publication ? "已发布" : "已保存，发布前可再次修改。") : "")}</span>
+              <span className="review-save-state" role="status">{draftMessage || (dirty ? "有未提交的修改" : publication ? "已发布" : data.components.process_review
+                ? (missingGrades.length ? "过程评定已保存，本题总分待定。" : "过程评定已保存，评分依据已齐，请再次保存以核算总分。")
+                : review ? "已保存，发布前可再次修改。" : "")}</span>
               {error && <p className="flow-error">{error}</p>}
             </fieldset>
           </form>

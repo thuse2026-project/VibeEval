@@ -128,6 +128,7 @@ def exam_state(db, session_id):
                 needs_review=bool(
                     needs_gap_review
                     or needs_new_review
+                    or (job and job.components.get("process_review"))
                     or (review and review["final"] is None)
                     or (
                         job
@@ -168,6 +169,7 @@ def materials(request: Request, sid: str, examiner=Depends(current_session)):
             files=exported.get("files", []),
             basis=job.basis,
             components=job.components,
+            supports_process_review=interview is not None,
             fixed_answers=(
                 fixed_answer_scores(job.components["answers"], rubric)
                 if interview
@@ -280,8 +282,6 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
         base_scores = {}
         if interview:
             base_scores = fixed_answer_scores(row.components["answers"], rubric)
-            if base_scores is None:
-                raise HTTPException(409, "AI 问答分尚未通过校验")
             rubric_to_edit = [PROCESS_TOTAL]
         else:
             rubric_to_edit = rubric
@@ -301,17 +301,20 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
             raise HTTPException(422, "所选依据不在本题冻结材料中")
         validate_scores(body, rubric_to_edit, answers, gap, sources)
         objective = row.components.get("objective")
-        if (interview and objective is None) or (
+        objective_ready = (
             objective is not None
-            and (
-                objective.get("status") != "completed" or objective.get("score") is None
-            )
-        ):
+            and objective.get("status") == "completed"
+            and objective.get("score") is not None
+        )
+        if not interview and objective is not None and not objective_ready:
             raise HTTPException(409, "可信客观评测尚未完成")
-        all_scores = {**base_scores, **body.scores}
+        process_only = interview is not None and (
+            base_scores is None or not objective_ready
+        )
+        all_scores = {**(base_scores or {}), **body.scores}
         values = list(all_scores.values())
         raw = None
-        if None not in values:
+        if not process_only and None not in values:
             raw = round(sum(values) + (objective["score"] if objective else 0), 2)
         cap = objective.get("cap") if objective else None
         result = dict(
@@ -324,20 +327,21 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
             evidence_refs=body.evidence_refs,
             basis=digest(row.basis),
             rubric=digest(rubric),
-            objective=objective["score"] if objective else None,
+            objective=objective["score"] if objective_ready else None,
             raw=raw,
             cap=cap,
             final=min(raw, cap) if raw is not None and cap is not None else raw,
         )
         if interview:
             result["policy"] = "fixed-answers-process-v1"
-        previous = row.components.get("examiner_review")
-        history = row.components.get("review_history", [])
-        row.components = {
-            **row.components,
-            "examiner_review": result,
-            "review_history": [*history, previous] if previous else history,
-        }
+        components = dict(row.components)
+        previous = components.pop("process_review", None) or components.pop(
+            "examiner_review", None
+        )
+        history = components.get("review_history", [])
+        components["review_history"] = [*history, previous] if previous else history
+        components["process_review" if process_only else "examiner_review"] = result
+        row.components = components
         return result
 
 
