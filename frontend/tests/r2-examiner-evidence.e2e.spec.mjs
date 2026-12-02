@@ -83,6 +83,7 @@ test('examiner can retry unavailable answer grading and save after it passes', a
       retry_unavailable_after: recovered ? null : 2,
       components: {
         answers: { status: recovered ? 'suggested' : 'needs_review', attempts },
+        process: { status: 'suggested', suggestion: { score: 2, claims: [] } },
         examiner_review: review,
       },
       exam: { stages: [], revision: 'exam', ready: false, publication: null },
@@ -104,12 +105,25 @@ test('examiner can retry unavailable answer grading and save after it passes', a
   await page.goto('/admin/r2/four/submission_test');
   const save = page.getByRole('button', { name: '保存本题评定' });
   await expect(save).toBeDisabled();
+  await page.getByRole('button', { name: '采用过程建议' }).click();
+  const processScore = page.getByRole('spinbutton', { name: 'process.total' });
+  const pending = page.getByRole('checkbox', { name: '待复核' });
+  await expect(processScore).toHaveValue('2');
+  await processScore.fill('6');
+  await pending.check();
+  await expect(processScore).toBeDisabled();
+  await page.getByLabel('缺少的依据').fill('需核对终端记录');
+  await page.getByLabel('评定依据及调整原因').fill('核对依据');
+  await expect(save).toBeDisabled();
   await page.getByRole('button', { name: '重新运行 AI 问答评分' }).click();
+  await expect(pending).toBeChecked();
+  await expect(page.getByLabel('缺少的依据')).toHaveValue('需核对终端记录');
+  await pending.uncheck();
+  await expect(processScore).toHaveValue('6');
   await expect(page.getByText(/AI 问答评分（只读） · 14 \/ 20/)).toBeVisible();
   await expect(page.getByText('模型评分记录（3 次）')).toBeVisible();
   await expect(save).toBeEnabled();
-  await page.getByRole('spinbutton', { name: 'process.total' }).fill('6');
-  await page.getByLabel('评定依据及调整原因').fill('核对依据');
+  await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('核对依据');
   await page.getByRole('button', { name: '整场成绩与发布' }).click();
   await expect(page.getByText('本题有未保存的修改，请返回本题保存。')).toBeVisible();
   await expect(page.getByRole('button', { name: '核对并发布' })).toBeDisabled();

@@ -209,10 +209,14 @@ export default function FourStageReview({
     }).catch(e => { if (active) fail(e); }).finally(() => { if (active) setLoadingEvidence(false); });
     return () => { active = false; };
   }, [hasEvidence, sid, fail]);
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (draftBase?: Material) => {
     const m = await api<Material>(path + "/materials", {}, base, 90000);
     setData(m);
     const r = m.components.examiner_review;
+    if (draftBase && !m.exam.publication) {
+      if (JSON.stringify(draftBase.components.examiner_review) === JSON.stringify(r)) return;
+      setError("本题的已保存评定已更新，已载入最新评定，请重新核对。");
+    }
     setScores(
       Object.fromEntries(
         m.metadata.kind === "code"
@@ -243,7 +247,8 @@ export default function FourStageReview({
     setError("");
     try {
       await api(url, body, base, 180000);
-      await reload();
+      const keepProcessDraft = dirty && data?.metadata.kind === "code" && url !== path + "/review";
+      await reload(keepProcessDraft ? data : undefined);
     } catch (e) {
       fail(e);
     } finally {
@@ -315,6 +320,7 @@ export default function FourStageReview({
   const showFiles = !evidence || reference === "files";
   const count = data.exam.stages.filter(stage => stage.score != null).length;
   const publication = data.exam.publication;
+  const awaitingAnswers = controlled && !data.fixed_answers;
   if (overview) return <section className="examiner-grade-overview">
     <button type="button" className="flow-link" onClick={() => { setOverview(false); setConfirm(false); }}>← 返回本题阅卷</button>
     <header className="examiner-masthead"><p>{data.metadata.candidate_name}</p><h1>整场成绩</h1>
@@ -526,6 +532,7 @@ export default function FourStageReview({
             }}
             onSubmit={(e) => {
               e.preventDefault();
+              if (locked || awaitingAnswers) return;
               void action(path + "/review", {
                 revision: data.revision,
                 scores: Object.fromEntries(
@@ -548,7 +555,7 @@ export default function FourStageReview({
             <h2>{controlled ? "确认过程分" : "考官评定"}</h2>
             {controlled && <div className="review-process">
               <p>客观分由测试给出，问答分由 AI 给出。考官确认本题过程分（0–10 分）。</p>
-              {!data.fixed_answers && <p>AI 问答分通过校验后才能保存最终评定。</p>}
+              {!data.fixed_answers && <p>可先修改过程分或标记待复核。AI 问答分通过校验后，可保存本题评定。</p>}
               {process ? <><p>AI 过程建议：{process.score ?? "证据不足"}{process.score != null && " / 10"}</p>
                 {!!process.claims?.length && <ul>{process.claims.map((claim, index) =>
                   <li key={index}>{claim.text}{evidenceLinks(claim.evidence)}</li>
@@ -559,7 +566,7 @@ export default function FourStageReview({
                 {process.score != null && <button type="button" disabled={locked} onClick={() => { setScores({ "process.total": String(process.score) }); setPending({}); setDirty(true); setConfirm(false); }}>采用过程建议</button>}
               </> : <button type="button" disabled={locked || partial} onClick={() => void action(path + "/suggest-process", {})}><WorkspaceIcon name="agent" />生成 AI 过程建议</button>}
             </div>}
-            <fieldset disabled={locked || (controlled && !data.fixed_answers)}>
+            <fieldset disabled={locked}>
               {editable.map((c) => (
                 <div key={c.key} className="review-criterion">
                   <label>
@@ -658,7 +665,7 @@ export default function FourStageReview({
                   已核实采集缺口及可替代依据
                 </label>
               )}
-              <button className="flow-primary"><WorkspaceIcon name="check" />保存本题评定</button>
+              <button className="flow-primary" disabled={awaitingAnswers}><WorkspaceIcon name="check" />保存本题评定</button>
               <span className="review-save-state" role="status">{dirty ? "有未保存的修改" : review ? "已保存" : ""}</span>
             </fieldset>
           </form>
