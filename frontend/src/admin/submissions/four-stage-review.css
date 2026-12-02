@@ -65,3 +65,78 @@
 .examiner-grade-overview li + li { border-top: 1px solid var(--line); }
 .examiner-grade-overview li span { font-variant-numeric: tabular-nums; }
 .examiner-grade-overview button + button { margin-inline-start: 12px; }
+
+.examiner-frame .four-stage-review .answer-index { background: var(--exam-canvas); border-color: var(--exam-line); }
+.examiner-frame .review-stages li { margin-block: 6px; }
+.examiner-frame .review-stages a {
+  color: var(--ink); border-radius: 9px; gap: 8px; text-decoration: none;
+}
+.examiner-frame .review-stages a[aria-current] {
+  color: var(--accent); background: var(--surface); box-shadow: var(--exam-shadow), inset 3px 0 var(--accent);
+}
+.examiner-frame .review-stages a b { font-size: 11px; color: var(--muted); }
+.examiner-frame .four-stage-review .examiner-grade-overview-link {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  background: var(--surface); border: 1px solid var(--exam-line); border-radius: 9px;
+}
+.examiner-frame .four-stage-review .review-score-strip { padding: 20px 4px; margin-block: 16px 24px; }
+.examiner-frame .review-score-strip div + div { border-color: #ffffff35; }
+.examiner-frame .review-score-strip :is(dt,small) { color: #dfedf1; }
+.examiner-frame .review-score-strip dd { color: white; font-size: clamp(24px,2.1vw,32px); line-height: 1.25; letter-spacing: -.025em; }
+.examiner-frame .review-main { line-height: 1.65; }
+.examiner-frame .review-main > * { border-color: var(--exam-line); }
+.examiner-frame .review-main .sealed-answer { border-bottom: 0; padding: 0; background: var(--chrome); border-radius: 9px; margin-top: 6px; }
+.examiner-frame .sealed-answer summary { padding: 10px 14px; color: var(--ink); }
+.examiner-frame .sealed-answer > :is(p,pre) { margin-inline: 14px; padding-bottom: 8px; }
+.examiner-frame .four-stage-review .reference-tabs { display: flex; gap: 4px; padding: 4px; margin-top: 14px; border: 0; border-radius: 10px; background: var(--chrome); }
+.examiner-frame .four-stage-review .reference-tabs button { display: flex; justify-content: center; align-items: center; gap: 7px; flex: 1; border: 0; border-radius: 7px; color: var(--muted); }
+.examiner-frame .four-stage-review .reference-tabs button[aria-pressed=true] { background: var(--surface); color: var(--accent); box-shadow: 0 1px 4px #15263b22; }
+.examiner-frame .review-event { border: 0; border-inline-start: 2px solid var(--line); margin-block: 8px; padding: 8px 12px; }
+.examiner-frame .review-event[data-actor="candidate"] { border-color: var(--accent); background: transparent; }
+.examiner-frame .review-event[open] { border-radius: 0 10px 10px 0; background: var(--chrome); }
+.examiner-frame .review-event:focus:not(:focus-visible) { outline: 0; }
+.examiner-frame .review-reference summary { color: var(--ink); }
+.examiner-frame .four-stage-review .review-process { padding: 15px 17px; border-radius: 10px; background: var(--soft); }
+.examiner-frame .four-stage-review .review-main button:not(.evidence-footnote) { border-radius: 8px; }
+.examiner-frame .review-main button .workspace-icon { margin-right: 5px; }
+.examiner-frame .review-main .flow-primary .workspace-icon { margin: 0; }
+.examiner-frame .examiner-grade-overview { width: min(760px,calc(100% - 32px)); }
+.examiner-frame .examiner-grade-overview header.examiner-masthead { margin-block: 18px 0; border-radius: 16px 16px 0 0; }
+.examiner-frame .examiner-grade-overview ol { background: var(--surface); margin: 0; padding: 4px clamp(14px,3vw,32px); border: 1px solid var(--exam-line); border-top: 0; border-radius: 0 0 16px 16px; box-shadow: var(--exam-shadow); }
+.examiner-frame .examiner-grade-overview li { display: grid; grid-template-columns: minmax(0,1fr) minmax(50px,22%) 72px; gap: 12px; align-items: center; border-color: var(--exam-line); }
+.examiner-frame .examiner-grade-overview li span { grid-column: 3; text-align: right; font-weight: 600; }
+.grade-meter { appearance: none; width: 100%; height: 5px; border: 0; border-radius: 4px; overflow: hidden; background: var(--chrome); color: var(--accent); }
+.grade-meter::-webkit-progress-bar { background: var(--chrome); }
+.grade-meter::-webkit-progress-value { background: var(--accent); border-radius: 4px; }
+.grade-meter::-moz-progress-bar { background: var(--accent); border-radius: 4px; }
+.examiner-grade-overview > section, .examiner-grade-overview > p { margin-block: 20px; }
+@media (max-width: 550px) {
+  .examiner-frame .examiner-rooms > .examiner-masthead { padding: 20px; gap: 16px; }
+  .examiner-frame .examiner-filters { padding: 12px; }
+  .examiner-frame .four-stage-review .review-score-strip { padding: 14px 0; }
+}
+
+.examiner-frame .review-main > section > p:has(> button) {
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 7px 16px;
+}
+.examiner-frame .review-main > section > p > button,
+.examiner-frame .examiner-grade-overview section .flow-link {
+  background: var(--chrome); border: 0; border-radius: 8px; color: var(--ink); padding: 7px 12px;
+}
+.examiner-frame .review-main > section > p > button:not(:disabled):hover,
+.examiner-frame .examiner-grade-overview section .flow-link:hover { background: var(--selection); }
+
+@media (max-width: 800px) {
+  .examiner-frame .four-stage-review .answer-index {
+    display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px;
+    padding: 12px 16px; align-items: center;
+  }
+  .examiner-frame .four-stage-review .review-back,
+  .examiner-frame .four-stage-review .examiner-grade-overview-link {
+    grid-row: 1; margin: 0; white-space: nowrap; font-size: 13px;
+  }
+  .examiner-frame .four-stage-review .examiner-grade-overview-link { grid-column: 2; }
+  .examiner-frame .review-stages { grid-column: 1 / -1; grid-row: 2; width: 100%; }
+  .examiner-frame .review-stages li { margin: 0; }
+  .examiner-frame .review-stages a { padding-block: 7px; }
+}

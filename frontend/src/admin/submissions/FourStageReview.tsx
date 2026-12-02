@@ -1,3 +1,4 @@
+import { WorkspaceIcon } from "../../shared/components/WorkspaceIcon";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "../../shared/api";
 import { EvidenceDiff } from "../../shared/components/EvidenceDiff";
@@ -316,10 +317,11 @@ export default function FourStageReview({
   const publication = data.exam.publication;
   if (overview) return <section className="examiner-grade-overview">
     <button type="button" className="flow-link" onClick={() => { setOverview(false); setConfirm(false); }}>← 返回本题阅卷</button>
-    <header><p>{data.metadata.candidate_name}</p><h1>整场成绩</h1>
+    <header className="examiner-masthead"><p>{data.metadata.candidate_name}</p><h1>整场成绩</h1>
       <span>{publication ? "已发布" : data.exam.ready ? "待发布" : "阅卷中"} · {count}/{data.exam.stages.length} 已评</span>
     </header>
     <ol>{data.exam.stages.map(stage => <li key={stage.title}><strong>{stage.title}</strong>
+      {stage.score != null && <progress className="grade-meter" aria-hidden="true" max={100} value={stage.score} />}
       <span>{stage.score == null ? "待评定" : stage.score + " 分"}</span>
     </li>)}</ol>
     {error && <p role="alert">{error}</p>}
@@ -350,11 +352,11 @@ export default function FourStageReview({
             : <span>{stage.title} · 待交卷</span>}
         </li>)}
       </ol>
-      <button className="examiner-grade-overview-link" onClick={() => setOverview(true)}>整场成绩与发布</button>
+      <button className="examiner-grade-overview-link" onClick={() => setOverview(true)}><WorkspaceIcon name="clipboard" />整场成绩与发布</button>
     </>} reference={<>
       <div className="reference-tabs" aria-label="阅卷材料类型">
-        {evidence && <button type="button" aria-pressed={!showFiles} onClick={() => setReference("evidence")}>作答过程</button>}
-        <button type="button" aria-pressed={showFiles} onClick={() => setReference("files")}>冻结代码</button>
+        {evidence && <button type="button" aria-pressed={!showFiles} onClick={() => setReference("evidence")}><WorkspaceIcon name="chat" />作答过程</button>}
+        <button type="button" aria-pressed={showFiles} onClick={() => setReference("files")}><WorkspaceIcon name="code" />冻结代码</button>
       </div>
       <div hidden={showFiles} className="review-reference">
         {evidence?.completeness === "partial" && <p className="flow-note">过程记录有采集缺口{evidence.reason ? " · " + evidence.reason : ""}</p>}
@@ -389,7 +391,7 @@ export default function FourStageReview({
           <section>
             <h2>封存答卷</h2>
             {data.questions.map((q) => (
-              <details key={q.id}>
+              <details className="sealed-answer" key={q.id}>
                 <summary>{q.title}</summary>
                 <p>{q.body}</p>
                 <pre>{pretty(data.answers[q.id]) || "未填写"}</pre>
@@ -555,7 +557,7 @@ export default function FourStageReview({
                 {process.reason && <p>{process.reason}</p>}
                 {!!process.evidence?.length && <p>整段参考依据{evidenceLinks(process.evidence)}</p>}
                 {process.score != null && <button type="button" disabled={locked} onClick={() => { setScores({ "process.total": String(process.score) }); setPending({}); setDirty(true); setConfirm(false); }}>采用过程建议</button>}
-              </> : <button type="button" disabled={locked || partial} onClick={() => void action(path + "/suggest-process", {})}>生成 AI 过程建议</button>}
+              </> : <button type="button" disabled={locked || partial} onClick={() => void action(path + "/suggest-process", {})}><WorkspaceIcon name="agent" />生成 AI 过程建议</button>}
             </div>}
             <fieldset disabled={locked || (controlled && !data.fixed_answers)}>
               {editable.map((c) => (
@@ -656,7 +658,7 @@ export default function FourStageReview({
                   已核实采集缺口及可替代依据
                 </label>
               )}
-              <button className="flow-primary">保存本题评定</button>
+              <button className="flow-primary"><WorkspaceIcon name="check" />保存本题评定</button>
               <span className="review-save-state" role="status">{dirty ? "有未保存的修改" : review ? "已保存" : ""}</span>
             </fieldset>
           </form>
