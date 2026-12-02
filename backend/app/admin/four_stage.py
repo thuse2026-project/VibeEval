@@ -191,12 +191,14 @@ def materials(request: Request, sid: str, examiner=Depends(current_session)):
             rubric=rubric,
             files=exported.get("files", []),
             basis=job.basis,
-            components={
-                **job.components,
-                "process": process_for_examiner(job.components["process"]),
-            }
-            if "process" in job.components
-            else job.components,
+            components=(
+                {
+                    **job.components,
+                    "process": process_for_examiner(job.components["process"]),
+                }
+                if "process" in job.components
+                else job.components
+            ),
             fixed_answers=(
                 fixed_answer_scores(job.components["answers"], rubric)
                 if interview
