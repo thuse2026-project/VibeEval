@@ -120,10 +120,7 @@ test('examiner can retry unavailable answer grading and save after it passes', a
   await page.getByLabel('缺少的依据').fill('需核对终端记录');
   await page.getByLabel('评定依据及调整原因').fill('核对依据');
   await expect(save).toBeDisabled();
-  await page.getByRole('button', { name: '保存本页草稿' }).click();
-  await expect(page.getByText('草稿已保存在本标签页，刷新后可恢复。')).toBeVisible();
-  await page.reload();
-  await expect(page.getByText('已恢复本页草稿，尚未提交评定。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '保存本页草稿' })).toHaveCount(0);
   await expect(pending).toBeChecked();
   await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('核对依据');
   await page.getByRole('button', { name: '重新运行 AI 问答评分' }).click();
@@ -153,9 +150,11 @@ test('examiner can retry unavailable answer grading and save after it passes', a
   await expect(processScore).toHaveValue('2');
   await page.getByLabel('评定依据及调整原因').fill('补充核对操作记录');
   await processScore.fill('8');
+  await processScore.press('Enter');
   await expect(page.getByText(/本题最终 90 分/)).toBeVisible();
   expect(writes).toHaveLength(1);
-  await page.getByRole('button', { name: '更新本题评定' }).click();
+  await save.focus();
+  await save.press('Enter');
   await expect(page.getByText(/本题最终 92 分/)).toBeVisible();
   expect(writes).toHaveLength(2);
   expect(writes[1]).toMatchObject({ scores: { 'process.total': 8 }, reason: '补充核对操作记录' });

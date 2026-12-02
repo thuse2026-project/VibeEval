@@ -356,17 +356,26 @@ export default function FourStageReview({
   const missingGrades: string[] = [];
   if (controlled && !data.fixed_answers) missingGrades.push("AI 问答评分通过校验");
   if (controlled && (objective?.status !== "completed" || objective.score == null)) missingGrades.push("客观评测完成");
-  function saveDraft() {
-    if (!data) return;
-    try {
-      sessionStorage.setItem(draftKey, JSON.stringify({
-        review: JSON.stringify(review ?? null), content: data.basis.content_sha256,
-        score: scores["process.total"] ?? "", pending: !!pending["process.total"],
-        note: notes["process.total"] ?? "", ref: refs["process.total"] ?? "", reason, ack,
-      }));
-      setDraftMessage("草稿已保存在本标签页，刷新后可恢复。");
-    } catch { setDraftMessage("浏览器未能保存草稿，请保留本页并复制评定内容。"); }
-  }
+  const saveReview = (form: HTMLFormElement | null) => {
+    if (locked || missingGrades.length || !form?.reportValidity()) return;
+    void action(path + "/review", {
+      revision: data.revision,
+      scores: Object.fromEntries(
+        Object.entries(scores).map(([k, v]) => [
+          k,
+          pending[k] || !v.trim() ? null : Number(v),
+        ]),
+      ),
+      evidence_notes: Object.fromEntries(
+        Object.entries(notes).filter(([, v]) => v.trim()),
+      ),
+      evidence_refs: Object.fromEntries(
+        Object.entries(refs).filter(([k, v]) => !pending[k] && v),
+      ),
+      reason,
+      gap_reviewed: ack,
+    });
+  };
   if (overview) return <section className="examiner-grade-overview">
     <button type="button" className="flow-link" onClick={() => { setOverview(false); setConfirm(false); }}>← 返回本题阅卷</button>
     <header className="examiner-masthead"><p>{data.metadata.candidate_name}</p><h1>整场成绩</h1>
@@ -577,27 +586,7 @@ export default function FourStageReview({
               setDirty(true);
               setConfirm(false);
             }}
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (locked || missingGrades.length) return;
-              void action(path + "/review", {
-                revision: data.revision,
-                scores: Object.fromEntries(
-                  Object.entries(scores).map(([k, v]) => [
-                    k,
-                    pending[k] || !v.trim() ? null : Number(v),
-                  ]),
-                ),
-                evidence_notes: Object.fromEntries(
-                  Object.entries(notes).filter(([, v]) => v.trim()),
-                ),
-                evidence_refs: Object.fromEntries(
-                  Object.entries(refs).filter(([k, v]) => !pending[k] && v),
-                ),
-                reason,
-                gap_reviewed: ack,
-              });
-            }}
+            onSubmit={event => event.preventDefault()}
           >
             <h2>{controlled ? "确认过程分" : "考官评定"}</h2>
             {controlled && <div className="review-process">
@@ -722,9 +711,9 @@ export default function FourStageReview({
                 提交评定还需{missingGrades.join("、")}。{" "}
                 <a href="#grading-basis">查看评分依据</a>
               </p>}
-              {controlled && !publication && <button type="button" disabled={!dirty} onClick={saveDraft}>保存本页草稿</button>}{" "}
-              <button type="submit" className="flow-primary" disabled={missingGrades.length > 0} aria-busy={savingReview}>
-                <WorkspaceIcon name="check" />{savingReview ? "正在保存评定…" : review && !publication ? "更新本题评定" : "保存本题评定"}
+              <button type="button" className="flow-primary" disabled={missingGrades.length > 0} aria-busy={savingReview}
+                onClick={event => saveReview(event.currentTarget.form)}>
+                <WorkspaceIcon name="check" />{savingReview ? "正在保存评定…" : "保存本题评定"}
               </button>
               <span className="review-save-state" role="status">{draftMessage || (dirty ? "有未提交的修改" : review ? (publication ? "已发布" : "已保存，发布前可再次修改。") : "")}</span>
               {error && <p className="flow-error">{error}</p>}
