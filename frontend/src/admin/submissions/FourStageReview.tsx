@@ -181,6 +181,9 @@ export default function FourStageReview({
       target.focus({ preventScroll: true });
     }
   }, [evidenceTarget]);
+  const [overview, setOverview] = useState(() => new URLSearchParams(window.location.search).get("view") === "exam");
+  const hasEvidence = !!data?.basis.evidence;
+  const [loadingEvidence, setLoadingEvidence] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [dirty, setDirty] = useState(false);
   const path = sid + "/four-stage";
@@ -193,6 +196,18 @@ export default function FourStageReview({
     },
     [onExpired],
   );
+  useEffect(() => {
+    if (!hasEvidence) return;
+    let active = true;
+    setLoadingEvidence(true);
+    api<EvidencePage>(sid + "/four-stage/evidence?after=0", undefined, base).then(page => {
+      if (active) {
+        setItems(withRelations(page));
+        setCursor(page.next_cursor);
+      }
+    }).catch(e => { if (active) fail(e); }).finally(() => { if (active) setLoadingEvidence(false); });
+    return () => { active = false; };
+  }, [hasEvidence, sid, fail]);
   const reload = useCallback(async () => {
     const m = await api<Material>(path + "/materials", {}, base, 90000);
     setData(m);
@@ -287,7 +302,7 @@ export default function FourStageReview({
   const footnotes = [...new Set((process?.claims?.flatMap(claim => claim.evidence) ?? process?.evidence ?? []).map(ref => ref.event_id))];
   const evidenceLinks = (refs: EventRef[]) => [...new Set(refs.map(ref => ref.event_id))].map(id => {
     const number = footnotes.indexOf(id) + 1;
-    return <sup key={id}><button type="button" className="evidence-footnote" disabled={busy}
+    return <sup key={id}><button type="button" className="evidence-footnote" disabled={busy || loadingEvidence}
       aria-label={'查看依据 ' + number} onClick={() => void jumpToEvidence(id)}>{number}</button></sup>;
   });
   const back = roomQuery ? `/admin/r2/rooms/${room}?submission=${encodeURIComponent(sid)}` : "/admin/r2/submissions";
@@ -297,11 +312,35 @@ export default function FourStageReview({
   </div>;
   const evidence = data.basis.evidence;
   const showFiles = !evidence || reference === "files";
+  const count = data.exam.stages.filter(stage => stage.score != null).length;
+  const publication = data.exam.publication;
+  if (overview) return <section className="examiner-grade-overview">
+    <button type="button" className="flow-link" onClick={() => { setOverview(false); setConfirm(false); }}>← 返回本题阅卷</button>
+    <header><p>{data.metadata.candidate_name}</p><h1>整场成绩</h1>
+      <span>{publication ? "已发布" : data.exam.ready ? "待发布" : "阅卷中"} · {count}/{data.exam.stages.length} 已评</span>
+    </header>
+    <ol>{data.exam.stages.map(stage => <li key={stage.title}><strong>{stage.title}</strong>
+      <span>{stage.score == null ? "待评定" : stage.score + " 分"}</span>
+    </li>)}</ol>
+    {error && <p role="alert">{error}</p>}
+    {dirty && <p>本题有未保存的修改，请返回本题保存。</p>}
+    {!publication && !data.exam.ready && <p>全部题目完成评定后可发布。</p>}
+    <section aria-label="发布成绩">
+      {publication ? <p>已由 {publication.examiner} 确认发布 · {new Date(publication.published_at * 1000).toLocaleString("zh-CN")}</p>
+        : confirm ? <>
+          <p>确认后将锁定以上四份评定。考生端继续显示离场页。</p>
+          <button className="flow-primary" disabled={busy} onClick={() => void action(path + "/publish", { revision: data.exam.revision, confirm: true })}>
+            确认发布四题成绩
+          </button>
+          <button className="flow-link" disabled={busy} onClick={() => setConfirm(false)}>返回核对</button>
+        </> : <button className="flow-primary" disabled={busy || dirty || !data.exam.ready} onClick={() => setConfirm(true)}>核对并发布</button>}
+    </section>
+  </section>;
   return <div className="answer-studio four-stage-review">
     <AnswerLayout navigationLabel="切换题目" referenceLabel="阅卷材料" navigation={<>
       <a className="review-back" href={back}>← {roomQuery ? "返回本场考试" : "返回答卷列表"}</a>
       <h2>本场考试</h2>
-      <p>{data.exam.stages.filter(stage => stage.score != null).length} / {data.exam.stages.length} 已评</p>
+      <p>{count} / {data.exam.stages.length} 已评</p>
       <ol className="review-stages">
         {data.exam.stages.map((stage, index) => <li key={stage.title}>
           {stage.submission_id
@@ -311,6 +350,7 @@ export default function FourStageReview({
             : <span>{stage.title} · 待交卷</span>}
         </li>)}
       </ol>
+      <button className="examiner-grade-overview-link" onClick={() => setOverview(true)}>整场成绩与发布</button>
     </>} reference={<>
       <div className="reference-tabs" aria-label="阅卷材料类型">
         {evidence && <button type="button" aria-pressed={!showFiles} onClick={() => setReference("evidence")}>作答过程</button>}
@@ -319,8 +359,9 @@ export default function FourStageReview({
       <div hidden={showFiles} className="review-reference">
         {evidence?.completeness === "partial" && <p className="flow-note">过程记录有采集缺口{evidence.reason ? " · " + evidence.reason : ""}</p>}
         {focusedSlice && <button type="button" disabled={busy} onClick={() => void more(true)}>从头查看完整过程</button>}
-        {items.map(item => <EvidenceCard key={item.id} event={item} busy={busy} jump={id => void jumpToEvidence(id)} />)}
-        {evidence && cursor !== null && <button type="button" disabled={busy} onClick={() => void more()}>{items.length ? "加载更多记录" : "读取作答过程"}</button>}
+        {items.map(item => <EvidenceCard key={item.id} event={item} busy={busy || loadingEvidence} jump={id => void jumpToEvidence(id)} />)}
+        {loadingEvidence && <p role="status">正在读取作答过程…</p>}
+        {evidence && !loadingEvidence && cursor !== null && <button type="button" disabled={busy} onClick={() => void more()}>{items.length ? "加载更多记录" : "读取作答过程"}</button>}
         {cursor === null && items.length === 0 && <p className="flow-note">本题没有已保存的操作记录。</p>}
       </div>
       <div hidden={!showFiles} className="review-reference">
@@ -335,10 +376,15 @@ export default function FourStageReview({
       </div>
     </>}>
       <header className="review-paper-heading">
-        <p>{data.metadata.candidate_name}</p>
+        <p>{data.metadata.candidate_name} · {publication ? "已发布，评定已锁定" : review?.final != null ? "本题已评定" : "本题待评定"}</p>
         <h1>{data.metadata.title}</h1>
       </header>
       {error && <p className="flow-error" role="alert">{error}</p>}
+      {controlled && <dl className="review-score-strip">
+        <div><dt>客观评测</dt><dd>{objective?.score ?? "—"} <small>/ 70</small></dd></div>
+        <div><dt>AI 问答分</dt><dd>{data.fixed_answers ? Number(Object.values(data.fixed_answers).reduce((sum, n) => sum + n, 0).toFixed(2)) : "—"} <small>/ 20</small></dd></div>
+        <div><dt>考官过程分</dt><dd>{review?.scores["process.total"] ?? "—"} <small>/ 10</small></dd></div>
+      </dl>}
       <div className="review-main">
           <section>
             <h2>封存答卷</h2>
@@ -447,7 +493,7 @@ export default function FourStageReview({
                     <p>{m.reason}</p>
                     <blockquote>{m.quote ?? m.answer_quote}</blockquote>
                     {m.evidence?.map((ref, i) => ref && typeof ref === "object" && "event_id" in ref && typeof ref.event_id === "string"
-                      ? <button type="button" disabled={busy} key={i} onClick={() => void jumpToEvidence(String(ref.event_id))}>查看对应操作</button>
+                      ? <button type="button" disabled={busy || loadingEvidence} key={i} onClick={() => void jumpToEvidence(String(ref.event_id))}>查看对应操作</button>
                       : <small key={i}>{pretty(ref)}</small>)}
                   </div>
                 ))}
@@ -610,38 +656,11 @@ export default function FourStageReview({
                   已核实采集缺口及可替代依据
                 </label>
               )}
-              <button>保存本题评定</button>
+              <button className="flow-primary">保存本题评定</button>
+              <span className="review-save-state" role="status">{dirty ? "有未保存的修改" : review ? "已保存" : ""}</span>
             </fieldset>
           </form>
-          <section>
-            <h2>整场发布</h2>
-            {data.exam.publication ? (
-              <p>已由 {data.exam.publication.examiner} 确认发布</p>
-            ) : confirm ? (
-              <>
-                <p>将锁定上方四份评定。考生端继续显示离场页。</p>
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    void action(path + "/publish", {
-                      revision: data.exam.revision,
-                      confirm: true,
-                    })
-                  }
-                >
-                  确认发布四题成绩
-                </button>{" "}
-                <button onClick={() => setConfirm(false)}>返回核对</button>
-              </>
-            ) : (
-              <button
-                disabled={busy || dirty || !data.exam.ready}
-                onClick={() => setConfirm(true)}
-              >
-                核对并发布
-              </button>
-            )}
-          </section>
+
       </div>
     </AnswerLayout>
   </div>;

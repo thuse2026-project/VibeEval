@@ -199,13 +199,6 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
         <div><h1>考试房间</h1><p>查看入场状态、各题成绩与作答过程。</p></div>
         <button className="flow-primary" aria-expanded={creating} disabled={busy || !list?.meta.current_template?.can_create} onClick={() => { setCreating(true); setCreateKey(crypto.randomUUID()); }}>创建房间</button>
       </div>
-      <section className="examiner-card examiner-list">
-      <div className="examiner-toolbar examiner-filters">
-        <input aria-label="搜索考生" placeholder="搜索考生姓名" value={query} onChange={e => { setQuery(e.target.value); setCredential(null); }} />
-        <select aria-label="考试状态" value={filter} onChange={e => { setFilter(e.target.value); setCredential(null); }}><option value="">全部状态</option>{Object.entries(states).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
-        <a href="/admin/r2/submissions">历史答卷与评分</a>
-      </div>
-      {list && !list.meta.current_template?.can_create && <p>房间创建需要启用试卷与凭证配置。</p>}
       {creating && <form className="examiner-create-form" aria-label="创建考试房间" onSubmit={e => { e.preventDefault(); void run(async () => {
         const created = await request<{ room: Room; token: string | null; entry_url: string }>(rooms, {
           candidate_name: name, admission_expires_at: Math.floor(new Date(expiry).getTime() / 1000),
@@ -220,22 +213,29 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
         <p className="flow-note">截止时间用于首次入场，作答时间另计。</p>
         <div className="flow-actions"><button className="flow-primary" disabled={busy}>{busy ? '正在创建…' : '生成凭证'}</button><button className="flow-link" type="button" disabled={busy} onClick={() => setCreating(false)}>取消</button></div>
       </form>}
-      <div className="examiner-scroll"><table><thead><tr><th>考生</th><th>试卷</th><th>状态</th><th>入场截止</th><th>操作</th></tr></thead>
+      <section className="examiner-card examiner-list">
+      <div className="examiner-toolbar examiner-filters">
+        <input aria-label="搜索考生" placeholder="搜索考生姓名" value={query} onChange={e => { setQuery(e.target.value); setCredential(null); }} />
+        <select aria-label="考试状态" value={filter} onChange={e => { setFilter(e.target.value); setCredential(null); }}><option value="">全部状态</option>{Object.entries(states).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+        <a href="/admin/r2/submissions">历史答卷与评分</a>
+      </div>
+      {list && !list.meta.current_template?.can_create && <p>房间创建需要启用试卷与凭证配置。</p>}
+      <div className="examiner-scroll"><table><thead><tr><th>考生</th><th>试卷</th><th>考试状态</th><th>阅卷进度</th><th>入场截止</th><th>操作</th></tr></thead>
         <tbody>{list?.items.flatMap(item => [
-          <tr key={item.id}><td><strong>{item.candidate_name}</strong></td><td>{item.exam_title}</td><td><span className="examiner-badge" data-status={item.exam_status}>{states[item.exam_status]}</span></td><td>{time(item.admission_expires_at)}</td><td>
-            {item.grading && <small>{item.grading.published ? '已发布' : `已评 ${item.grading.graded}/${item.grading.total} · ${item.grading.graded === item.grading.total ? '待发布' : item.grading.needs_review ? '有待复核' : '待评定'}`}</small>}
+          <tr key={item.id}><td><strong>{item.candidate_name}</strong></td><td>{item.exam_title}</td><td><span className="examiner-badge" data-status={item.exam_status}>{states[item.exam_status]}</span></td><td>
+            {item.grading ? <small>{item.grading.published ? '已发布' : `已评 ${item.grading.graded}/${item.grading.total} · ${item.grading.graded === item.grading.total ? '待发布' : item.grading.needs_review ? '有待复核' : '待评定'}`}</small> : "—"}</td><td>{time(item.admission_expires_at)}</td><td>
             {item.exam_status === 'completed' && <button onClick={() => {
               setCredential(null);
               onNavigate(item.grading
-                ? `/admin/r2/four/${item.grading.review_submission_id}?room=${encodeURIComponent(item.id)}`
+                ? `/admin/r2/four/${item.grading.review_submission_id}?room=${encodeURIComponent(item.id)}${item.grading.published || item.grading.graded === item.grading.total ? "&view=exam" : ""}`
                 : `/admin/r2/rooms/${item.id}`);
-            }}>{item.grading ? '阅卷' : '查看结果'}</button>}
+            }}>{item.grading ? item.grading.published ? '查看成绩' : item.grading.graded === item.grading.total ? '核对发布' : '继续阅卷' : '查看结果'}</button>}
             {item.token_available && <button disabled={busy} aria-expanded={credential?.id === item.id} onClick={() => {
               if (credential?.id === item.id) setCredential(null);
               else void run(async () => setCredential({ id: item.id, ...await request<{ token: string; entry_url: string }>(`${rooms}/${item.id}/token`, {}) }));
             }}>入场凭证</button>}
           </td></tr>,
-          ...(credential?.id === item.id ? [<tr className="examiner-token" key={item.id + ':token'}><td colSpan={5}><code>{credential.token}</code>
+          ...(credential?.id === item.id ? [<tr className="examiner-token" key={item.id + ':token'}><td colSpan={6}><code>{credential.token}</code>
             <button onClick={() => void run(async () => { await navigator.clipboard.writeText(credential.token); setMessage('已复制凭证'); })}>复制凭证</button>
             <button onClick={() => void run(async () => { await navigator.clipboard.writeText(`${new URL(credential.entry_url, location.origin)}\n入场凭证：${credential.token}\n截止：${time(item.admission_expires_at)}`); setMessage('已复制入场信息'); })}>复制入场信息</button>
           </td></tr>] : []),

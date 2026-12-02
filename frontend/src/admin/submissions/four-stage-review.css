@@ -42,3 +42,26 @@
   color: var(--accent);
   font-size: .85em;
 }
+
+.examiner-workspace-frame .candidate-frame-main { width: 100%; max-width: none; justify-items: stretch; }
+.four-stage-review .review-stages a { display: grid; grid-template-columns: auto minmax(0,1fr) auto; padding-block: 12px; }
+.four-stage-review .review-stages b { font: 12px var(--type-mono); }
+.four-stage-review .review-stages small { font-variant-numeric: tabular-nums; }
+.four-stage-review .answer-index .examiner-grade-overview-link { margin-top: 18px; padding: 10px; border: 1px solid var(--line); color: var(--accent); }
+.review-score-strip { display: grid; grid-template-columns: repeat(3,1fr); margin: 20px 0 24px; padding: 16px 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--chrome); }
+.review-score-strip div { display: block; padding-top: 0; padding-inline: clamp(8px,1.5vw,22px); }
+.review-score-strip div + div { border-left: 1px solid var(--line); }
+.review-score-strip dt, .review-save-state { font-size: 13px; color: var(--muted); }
+.review-score-strip dd { text-align: left; white-space: nowrap; margin: 6px 0 0; font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.review-score-strip small { font-size: 12px; font-weight: normal; color: var(--muted); }
+.review-save-state { margin-inline-start: 10px; }
+.examiner-grade-overview { width: min(740px, calc(100% - 32px)); margin: clamp(24px,6vh,64px) auto; }
+.examiner-grade-overview header { margin-block: 26px; }
+.examiner-grade-overview header p { color: var(--muted); margin: 0; }
+.examiner-grade-overview h1 { margin: 6px 0; font-size: clamp(24px,4vw,36px); }
+.examiner-grade-overview header span { color: var(--accent); }
+.examiner-grade-overview ol { list-style: none; padding: 0; margin: 24px 0; border-block: 1px solid var(--line); }
+.examiner-grade-overview li { display: flex; align-items: center; justify-content: space-between; padding: 18px 4px; }
+.examiner-grade-overview li + li { border-top: 1px solid var(--line); }
+.examiner-grade-overview li span { font-variant-numeric: tabular-nums; }
+.examiner-grade-overview button + button { margin-inline-start: 12px; }

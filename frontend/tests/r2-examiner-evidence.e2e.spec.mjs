@@ -25,7 +25,8 @@ test('examiner opens the event cited by a process claim and can return to the fu
     } });
     if (path.endsWith('/evidence')) {
       const id = new URL(route.request().url()).searchParams.get('event_id');
-      return route.fulfill({ json: { items: id ? events.filter(event => event.id === id) : events, next_cursor: null,
+      const after = Number(new URL(route.request().url()).searchParams.get("after"));
+      return route.fulfill({ json: { items: id ? events.filter(event => event.id === id) : events.slice(after, after + 1), next_cursor: !id && after === 0 ? 1 : null,
         related: { 'event-two': [{ id: 'event-one', kind: 'approval', status: 'approved' }] },
       } });
     }
@@ -55,6 +56,7 @@ test('examiner opens the event cited by a process claim and can return to the fu
   await expect(first.locator('.agent-markdown')).toBeHidden();
   await first.locator('summary').click();
   await expect(first.locator('.agent-markdown strong')).toHaveText('先核对');
+  await page.getByRole("button", { name: "加载更多记录" }).click();
   expect(await page.locator('.review-event').evaluateAll(events => events.map(event => event.id))).toEqual(['event-one', 'event-two']);
 
   legacy = true;
@@ -108,6 +110,11 @@ test('examiner can retry unavailable answer grading and save after it passes', a
   await expect(save).toBeEnabled();
   await page.getByRole('spinbutton', { name: 'process.total' }).fill('6');
   await page.getByLabel('评定依据及调整原因').fill('核对依据');
+  await page.getByRole('button', { name: '整场成绩与发布' }).click();
+  await expect(page.getByText('本题有未保存的修改，请返回本题保存。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '核对并发布' })).toBeDisabled();
+  await page.getByRole('button', { name: '返回本题阅卷' }).click();
+  await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('核对依据');
   await save.click();
   await expect(page.getByText(/本题最终 90 分/)).toBeVisible();
 });
