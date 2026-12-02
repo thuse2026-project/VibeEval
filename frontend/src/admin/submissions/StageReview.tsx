@@ -1,3 +1,4 @@
+import { WorkspaceIcon } from "../../shared/components/WorkspaceIcon";
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../shared/api';
 import { formatTime } from './types';
@@ -78,8 +79,8 @@ export default function StageReview({ submissionId, search, onNavigate, onExpire
   const observation = detail?.candidate_tests ?? detail?.candidate_tests_last_attempt;
   const needsNovel = detail?.manual_criteria.some(c => c.category === 'tests' && Number(scores[c.key]) > 0);
   return <section className="r2-review">
-    {!submissionId && <a href="/admin/r2/rooms">考试房间与入场凭证</a>}
-    <div className="records-title"><div><p className="eyebrow">考官评阅 · 多阶段答卷</p><h1>{detail ? detail.title : '多阶段已交卷答卷'}</h1></div>
+    {!submissionId && <a className="examiner-nav-action" href="/admin/r2/rooms"><WorkspaceIcon name="files" />考试房间与入场凭证</a>}
+    <div className="records-title"><div><p className="eyebrow">考官评阅 · 多阶段答卷</p><h1>{detail ? detail.title : '历史答卷'}</h1></div>
       <button className="secondary" onClick={() => onNavigate(submissionId ? '/admin/r2/submissions' : '/admin')}>{submissionId ? '返回多阶段列表' : '返回一期管理'}</button>
     </div>
     {error && <p role="alert" className="error">{error} <button className="secondary" onClick={() => setRefresh(value => value + 1)}>重新读取</button></p>}

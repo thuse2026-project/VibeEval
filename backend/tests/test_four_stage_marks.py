@@ -267,7 +267,7 @@ class EvidenceReviewTests(unittest.TestCase):
         body = four_stage.Review(
             revision=four_stage.revision(self.row, self.rubric),
             scores={self.key: score},
-            reason="复核冻结测试",
+            reason=fields.pop("reason", "复核冻结测试"),
             gap_reviewed=True,
             **fields,
         )
@@ -391,6 +391,14 @@ class EvidenceReviewTests(unittest.TestCase):
                 "scores": {self.key: 6},
                 "reason": "核对依据",
             }
+            partial = post("/review", review)
+            self.assertEqual(partial.status_code, 200, partial.text)
+            self.assertIsNone(partial.json()["final"])
+            material = post("/materials").json()
+            self.assertEqual(material["components"]["process_review"], partial.json())
+            self.assertNotIn("examiner_review", material["components"])
+            self.assertFalse(material["exam"]["ready"])
+            self.assertEqual(material["retry_unavailable_after"], 2)
             self.assertEqual(post("/review", review).status_code, 409)
             self.assertEqual(post("/suggest").json(), failed)
             self.assertEqual(
@@ -412,6 +420,41 @@ class EvidenceReviewTests(unittest.TestCase):
             saved = post("/review", {**review, "revision": material["revision"]})
             self.assertEqual(saved.status_code, 200, saved.text)
             self.assertEqual(saved.json()["final"], 90)
+            self.assertNotIn("process_review", self.row.components)
+            self.assertEqual(self.row.components["review_history"][-1], partial.json())
+            material = post("/materials").json()
+            updated = post(
+                "/review",
+                {
+                    **review,
+                    "revision": material["revision"],
+                    "scores": {self.key: 8},
+                    "reason": "补充核对后改分",
+                },
+            )
+            self.assertEqual(updated.status_code, 200, updated.text)
+            self.assertEqual(updated.json()["final"], 92)
+            self.assertEqual(self.row.components["review_history"][-1], saved.json())
+            current = post("/materials").json()["components"]["examiner_review"]
+            self.assertEqual(current, updated.json())
+            stale = post("/review", {**review, "revision": material["revision"]})
+            self.assertEqual(stale.status_code, 409)
+            self.assertEqual(self.row.components["examiner_review"], current)
+
+    def test_save_and_replace_hold_before_objective_finishes(self):
+        self.row.components["objective"] = {"status": "pending", "score": None}
+        held = self.save(None, evidence_notes={self.key: "需核对操作记录"})
+        self.assertIsNone(held["final"])
+        saved = self.save(
+            0,
+            evidence_notes={self.key: "已核对代码"},
+            evidence_refs={self.key: "file:tests/test_candidate.py"},
+        )
+        self.assertEqual(saved["scores"][self.key], 0)
+        self.assertIsNone(saved["raw"])
+        self.assertEqual(self.row.components["process_review"], saved)
+        self.assertEqual(self.row.components["review_history"], [held])
+        self.assertFalse(four_stage.exam_state(self.db, "test")["ready"])
 
     def test_hold_survives_reload_and_verified_manual_source_can_resolve_it(self):
         result = self.save(
@@ -428,6 +471,79 @@ class EvidenceReviewTests(unittest.TestCase):
         self.assertEqual(result["scores"]["q1.check"], 4)
         self.assertTrue(four_stage.exam_state(self.db, "test")["ready"])
         self.assertIsNone(self.row.components["review_history"][0]["final"])
+
+    def test_examiner_resolves_only_missing_answer_marks_before_publication(self):
+        self.row.basis["evidence"]["completeness"] = "complete"
+        self.loaded[5]["q1"] = "我对照测试文件核对了输出。"
+        component = self.row.components["answers"]
+        self.rubric.append(
+            dict(
+                key="q1.goal",
+                maximum=4,
+                group="answers",
+                answer_id="q1",
+                evidence_required=False,
+            )
+        )
+        self.loaded[-1].questions["q1"]["goal"] = SimpleNamespace(
+            evidence_required=False
+        )
+        marks = component["suggestion"]["questions"][0]["marks"]
+        component["status"] = "needs_review"
+        marks[0]["score"] = None
+        marks.append(dict(criterion_id="goal", score=1))
+        plan = four_stage.answer_review_plan(component, self.rubric)
+        self.assertEqual(plan, {"q1.goal": 1, "q1.check": None})
+        held = self.save(4)
+        self.assertIsNone(held["final"])
+        for invalid in [{"q1.goal": 3}, {"q1.check": 11}, {"q1.check": 1}]:
+            with self.subTest(invalid=invalid), self.assertRaises(HTTPException):
+                self.save(4, reviewed_answers=invalid)
+        resolved = self.save(4, reviewed_answers={"q1.check": 0})
+        self.assertEqual(resolved["scores"], {"q1.goal": 1, "q1.check": 0, self.key: 4})
+        self.assertEqual(resolved["final"], 50)
+        self.assertEqual(resolved["raw"], 54)
+        self.assertIsNone(marks[0]["score"])
+        state = four_stage.exam_state(self.db, "test")
+        self.assertTrue(state["ready"])
+        self.assertFalse(any(stage["needs_review"] for stage in state["stages"]))
+        with self.assertRaises(HTTPException):
+            self.save(4)
+        amended = self.save(
+            4,
+            reviewed_answers={"q1.check": 2},
+            evidence_refs={"q1.check": "file:tests/test_candidate.py"},
+        )
+        self.assertEqual(amended["raw"], 56)
+        self.assertEqual(self.row.components["review_history"][-1], resolved)
+        self.assertIsNone(self.save(4, reviewed_answers={})["final"])
+        self.assertFalse(four_stage.exam_state(self.db, "test")["ready"])
+
+    def test_reason_only_for_a_new_score_different_from_the_reference(self):
+        self.row.basis["evidence"]["completeness"] = "complete"
+        self.row.components["process"] = {"suggestion": {"score": 2}}
+        self.assertEqual(self.save(2, reason="")["reason"], "")
+        with self.assertRaises(HTTPException) as error:
+            self.save(8, reason="  ")
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(self.row.components["examiner_review"]["scores"][self.key], 2)
+        self.assertEqual(self.save(8, reason="核对新增测试")["reason"], "核对新增测试")
+        self.assertEqual(self.save(8, reason="")["reason"], "核对新增测试")
+        with self.assertRaises(HTTPException):
+            self.save(0, reason="")
+        self.assertEqual(self.save(2, reason="")["reason"], "")
+
+    def test_whole_answer_note_requires_confirmation_and_preserves_ai_marks(self):
+        self.row.basis["evidence"]["completeness"] = "complete"
+        component = self.row.components["answers"]
+        component.update(status="needs_review")
+        component["suggestion"]["review_note"] = "请核对封存答案。"
+        self.assertIsNone(self.save(3)["final"])
+        resolved = self.save(3, reviewed_answers={}, confirm_answer_marks=True)
+        self.assertTrue(resolved["confirm_answer_marks"])
+        self.assertEqual(resolved["scores"]["q1.check"], 4)
+        self.assertEqual(resolved["raw"], 56)
+        self.assertTrue(four_stage.exam_state(self.db, "test")["ready"])
 
     def test_examiner_cannot_override_ai_answer_score(self):
         body = four_stage.Review(

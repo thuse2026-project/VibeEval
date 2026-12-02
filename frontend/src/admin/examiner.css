@@ -22,3 +22,80 @@
   .examiner-frame .candidate-frame-bar > span { padding-left: 9px; white-space: nowrap; }
   .examiner-frame .examiner-account > span { display: none; }
 }
+
+/* Examiner surfaces use the active reading palette, including its dark variant. */
+.examiner-frame {
+  --exam-canvas: color-mix(in srgb, var(--surface) 95%, var(--accent));
+  --exam-line: color-mix(in srgb, var(--surface) 84%, var(--muted));
+  --exam-night: color-mix(in srgb, #15263b 78%, var(--accent));
+  --exam-glow: color-mix(in srgb, #386268 62%, var(--accent));
+  --exam-shadow: 0 8px 28px -18px color-mix(in srgb, var(--ink) 32%, transparent);
+  background: var(--exam-canvas);
+}
+.examiner-frame .candidate-frame-bar {
+  background: var(--surface);
+  border-color: var(--exam-line);
+  padding-inline: clamp(16px, 3vw, 48px);
+}
+.examiner-frame .candidate-frame-bar i {
+  background: linear-gradient(135deg,var(--exam-glow),var(--exam-night));
+  color: white;
+  box-shadow: inset 0 0 0 1px #fff2;
+}
+.examiner-frame .flow-primary,
+.examiner-frame .examiner-nav-action,
+.examiner-frame .examiner-room-action { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+.examiner-frame .flow-primary { border-radius: 9px; box-shadow: var(--exam-shadow); }
+.examiner-frame .workspace-icon { flex: none; vertical-align: -.18em; }
+.examiner-frame :is(.examiner-rooms,.r2-review) .examiner-nav-action,
+.examiner-frame .four-stage-review .review-back,
+.examiner-frame .examiner-grade-overview > .flow-link {
+  width: fit-content; text-decoration: none; color: var(--ink);
+  background: var(--chrome); border: 0; border-radius: 20px;
+  padding: 6px 12px; font-size: 13px; font-weight: 550;
+}
+.examiner-frame .examiner-nav-action:hover,
+.examiner-frame .four-stage-review .review-back:hover,
+.examiner-frame .examiner-grade-overview > .flow-link:hover { color: var(--accent); background: var(--selection); }
+.examiner-frame .examiner-masthead,
+.examiner-frame .four-stage-review .review-score-strip {
+  color: #fff;
+  background:
+    radial-gradient(ellipse at 95% -32%, #8cbfb851, transparent 50%),
+    linear-gradient(112deg,var(--exam-night),var(--exam-glow));
+  border: 0; border-radius: 18px;
+}
+.examiner-frame .examiner-rooms > .examiner-masthead,
+.examiner-frame .examiner-grade-overview .examiner-masthead {
+  padding: clamp(24px,3vw,40px); margin-bottom: 20px;
+}
+.examiner-frame .examiner-masthead h1 { color: #fff; letter-spacing: .02em; }
+.examiner-frame .examiner-masthead :is(p,span) { color: #e2edf1; }
+.examiner-frame .examiner-masthead .flow-primary { background: #fff; color: var(--exam-night); }
+.examiner-frame .examiner-masthead .flow-primary:hover:enabled { background: #e3edf3; }
+.examiner-frame .examiner-list, .examiner-frame .r2-review-table {
+  border: 1px solid var(--exam-line); border-radius: 14px; box-shadow: var(--exam-shadow);
+}
+.examiner-frame .examiner-filters { padding: 17px 20px; gap: 9px; }
+.examiner-frame .examiner-filters :is(input,select) { background: var(--chrome); border: 1px solid transparent; border-radius: 9px; }
+.examiner-frame .examiner-list th { padding-block: 10px; font-size: 12px; font-weight: 600; }
+.examiner-frame .examiner-list td { padding-block: 17px; border-color: var(--exam-line); }
+.examiner-frame .examiner-list tbody tr:last-child td { border-bottom: 0; }
+.examiner-frame .examiner-badge { border-radius: 20px; }
+.examiner-frame .examiner-badge::before {
+  content: ""; display: inline-block; vertical-align: .13em;
+  width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: currentColor;
+}
+.examiner-frame .examiner-rooms button.examiner-room-action {
+  background: var(--soft); color: var(--accent); border: 0; border-radius: 8px; font-weight: 600;
+}
+.examiner-room-action::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
+.examiner-frame .examiner-create-form, .examiner-frame .examiner-card:not(.examiner-list) {
+  border: 1px solid var(--exam-line); border-radius: 12px; background: var(--surface);
+}
+.examiner-frame .examiner-login {
+  justify-self: center; padding: clamp(22px,4vw,38px);
+  background: var(--surface); border: 1px solid var(--exam-line); border-radius: 18px; box-shadow: var(--exam-shadow);
+}
+.examiner-frame .examiner-login input { border-radius: 9px; padding-inline: 12px; border-color: var(--line); }
+.examiner-frame .examiner-login .examiner-password input { padding-right: 62px; }

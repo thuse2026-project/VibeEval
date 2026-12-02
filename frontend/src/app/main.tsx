@@ -113,7 +113,7 @@ function App() {
           ? roomAdmin
             ? <ExaminerRooms key={roomId ?? 'list'} roomId={roomId} onNavigate={navigate} onExpired={expireSession} />
             : fourId ? <Suspense fallback={<p className="examiner-frame-alert" role="status">正在加载阅卷工作台…</p>}>
-              <FourStageReview key={fourId} sid={fourId} onExpired={expireSession} />
+              <FourStageReview key={user.username + ":" + fourId} examiner={user.username} sid={fourId} onExpired={expireSession} />
             </Suspense>
             : <StageReview submissionId={stagedId} search={search} onNavigate={navigate} onExpired={expireSession} />
           : detailId
