@@ -1,5 +1,6 @@
 import { AppearanceSettings } from '../../shared/components/CandidateAppearance'
 import { AnswerLayout } from '../../shared/components/AnswerLayout'
+import type { ReferenceTab } from './answerLocation'
 import { useState, type ReactNode } from 'react'
 import { renderMarkdown } from '../../shared/markdown'
 import { stageTitle, type Attempt } from './api'
@@ -7,12 +8,15 @@ import { stageTitle, type Attempt } from './api'
 type Props = {
   state: Attempt; remaining: number; busy: boolean; submit: () => Promise<void>
   questions: { id: string; title: string }[]; active: string; select: (id: string) => void
+  reference?: { tab: ReferenceTab; select: (tab: ReferenceTab) => void }
   answered: (id: string) => boolean; navigation?: ReactNode; alerts?: ReactNode; children: ReactNode; files: ReactNode; notes?: string | null; initialNotes?: boolean; evidence?: ReactNode
 }
 
 export function AnswerWorkspace({ state, remaining, busy, submit, questions, active, select,
-  answered, navigation, alerts, children, files, notes, initialNotes, evidence }: Props) {
-  const [source, setSource] = useState<'files' | 'notes' | 'evidence'>(initialNotes ? 'notes' : 'files')
+  answered, navigation, alerts, children, files, notes, initialNotes, evidence, reference }: Props) {
+  const [localTab, setLocalTab] = useState<ReferenceTab>(initialNotes ? 'notes' : 'files')
+  const source = reference?.tab ?? localTab
+  const setSource = reference?.select ?? setLocalTab
   const [sending, setSending] = useState(false)
   const index = questions.findIndex(q => q.id === active)
   return <div className="answer-studio">
@@ -23,7 +27,7 @@ export function AnswerWorkspace({ state, remaining, busy, submit, questions, act
       <button disabled={sending || busy || remaining <= 0} onClick={async () => { setSending(true); try { await submit() } finally { setSending(false) } }}>{state.next_action === 'submit_exam' ? '提交整场考试' : '提交本题'}</button>
     </header>
     {alerts}
-    <AnswerLayout navigationLabel="问题导航" navigation={navigation ?? <><h2>本题作答</h2>
+    <AnswerLayout referenceTab={reference?.tab} navigationLabel="问题导航" navigation={navigation ?? <><h2>本题作答</h2>
         <p>{questions.filter(q => answered(q.id)).length} / {questions.length} 已填写</p>
         {questions.map((q,i) => <button key={q.id} aria-current={q.id === active ? 'page' : undefined}
           onClick={() => select(q.id)}><b>{String(i+1).padStart(2,'0')}</b><span>{q.title}</span>

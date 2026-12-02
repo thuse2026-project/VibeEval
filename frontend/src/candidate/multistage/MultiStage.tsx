@@ -10,6 +10,7 @@ import { DatasetteVerification, hasDatasetteVerification } from './DatasetteVeri
 import '../workspace/workspace.css'
 import type { AgentFileChange } from '../workspace/AgentPanelV2'
 import { command, current, examRequest, type Attempt, type Receipt, stageTitle, v2 } from './api'
+import { locationKey, remember } from './answerLocation'
 import { QuestionStage } from './QuestionStage'
 import './multistage.css'
 import { CandidateFrame } from '../../shared/components/CandidateFrame'
@@ -49,6 +50,11 @@ function CodeStage({ state, modelReady, refresh, remaining }: {
   ))
   const locked = busy || agentBusy || testRunning || Boolean(loadingPath) || remaining <= 0
   const draft = queue.drafts[selected]
+
+  const viewKey = locationKey(state)
+  useEffect(() => {
+    if (selected) remember(viewKey, 'file', selected)
+  }, [viewKey, selected])
 
   async function select(path: string, reload = false) {
     const cached = queue.drafts[path]
@@ -221,6 +227,9 @@ function CodeStage({ state, modelReady, refresh, remaining }: {
       sessionId={terminalAvailable ? phase : null}
       terminalPrefix="/api/v2/phases/" resizable
       filesPane={(selectFile, activePath) => <FileTree files={files} activePath={activePath} onSelect={selectFile} directories />}
+      referenceSources={state.current_stage.key === 'column-statistics' ? {
+        task: question, markdown: path => queue.drafts[path]?.content,
+      } : undefined}
       problem={selectFile => <div className="problem-pane r2-problem">
         {taskDocument && <article className="task-document" dangerouslySetInnerHTML={taskDocument} />}
         {files.some(file => !file.readonly) && <section className="r2-editable-files">

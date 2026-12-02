@@ -1,24 +1,32 @@
 import { WorkspaceIcon } from './WorkspaceIcon'
 import { useId, useState, type CSSProperties, type ReactNode } from 'react'
-import { CandidateThemeContext, palettes, useCandidateTheme, type CandidateTheme } from '../candidateTheme'
+import { CandidateThemeContext, fontSizes, palettes, useCandidateTheme, type CandidateFontSize, type CandidateTheme } from '../candidateTheme'
 
 const storageKey = 'vibeeval.candidate.appearance'
+const sizeKey = 'vibeeval.candidate.font-size'
+
+function storedOption<T extends string>(key: string, options: Record<T, unknown>, fallback: T): T {
+  try {
+    const saved = localStorage.getItem(key)
+    if (saved && Object.hasOwn(options, saved)) return saved as T
+  } catch { /* Use the default when preferences cannot be read. */ }
+  return fallback
+}
 export function CandidateAppearance({children}: {children: ReactNode}) {
-  const [theme, setTheme] = useState<CandidateTheme>(() => {
-    try {
-      const saved = localStorage.getItem(storageKey)
-      if (saved && Object.hasOwn(palettes, saved)) return saved as CandidateTheme
-    } catch { /* Storage can be unavailable in private sessions. */ }
-    return 'cool'
-  })
+  const [theme, setTheme] = useState(() => storedOption<CandidateTheme>(storageKey, palettes, 'cool'))
+  const [fontSize, setFontSize] = useState(() => storedOption<CandidateFontSize>(sizeKey, fontSizes, 'standard'))
+  function selectFontSize(value: CandidateFontSize) {
+    setFontSize(value)
+    try { localStorage.setItem(sizeKey, value) } catch { /* Keep the session preference. */ }
+  }
   function select(value: CandidateTheme) {
     setTheme(value)
     try { localStorage.setItem(storageKey, value) } catch { /* Keep the session preference. */ }
   }
   const palette = palettes[theme]
   const style = { '--surface': palette.surface, '--ink': palette.ink, '--muted': palette.muted,
-    '--accent': palette.accent, '--selection': palette.selection } as CSSProperties
-  return <CandidateThemeContext.Provider value={{ theme, select }}>
+    '--accent': palette.accent, '--selection': palette.selection, '--font-adjust': fontSizes[fontSize].offset + 'px' } as CSSProperties
+  return <CandidateThemeContext.Provider value={{ theme, select, fontSize, selectFontSize }}>
     <div data-candidate-theme={theme} style={style}>{children}</div>
   </CandidateThemeContext.Provider>
 }
@@ -32,6 +40,9 @@ export function AppearanceSettings() {
     <div id={id} popover="auto" className="appearance-menu">
       <label>界面主题<select value={appearance.theme} onChange={event => appearance.select(event.target.value as CandidateTheme)}>
         {Object.entries(palettes).map(([key, palette]) => <option key={key} value={key}>{palette.label}</option>)}
+      </select></label>
+      <label>字体大小<select value={appearance.fontSize} onChange={event => appearance.selectFontSize(event.target.value as CandidateFontSize)}>
+        {Object.entries(fontSizes).map(([key, size]) => <option key={key} value={key}>{size.label}</option>)}
       </select></label>
     </div>
   </div>
