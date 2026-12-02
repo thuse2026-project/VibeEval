@@ -15,6 +15,19 @@ from app.grading.interview import Rubric
 
 
 class FourStageMarkTests(unittest.TestCase):
+    def test_process_response_supports_old_and_current_examiners(self):
+        ref = {"event_id": "evt"}
+        claims = [{"text": "A", "evidence": [ref]}, {"text": "B", "evidence": [ref]}]
+        for values in (claims, []):
+            stored = {"suggestion": {"claims": values, "review_note": "复核"}}
+            view = four_stage.process_for_examiner(stored)["suggestion"]
+            self.assertEqual(view["claims"], values)
+            self.assertEqual(view["evidence"], [ref] if values else [])
+            self.assertEqual(view["reason"], "A\nB\n复核" if values else "复核")
+            self.assertNotIn("evidence", stored["suggestion"])
+        legacy = {"suggestion": {"reason": "旧记录", "evidence": [ref]}}
+        self.assertEqual(four_stage.process_for_examiner(legacy), legacy)
+
     def test_process_suggestion_rejects_unknown_evidence_without_writing(self):
         job = SimpleNamespace(components={"process": {"status": "pending"}})
         db = MagicMock()

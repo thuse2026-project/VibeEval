@@ -506,8 +506,8 @@ export default function FourStageReview({
                   <li key={index}>{claim.text}{evidenceLinks(claim.evidence)}</li>
                 )}</ul>}
                 {process.review_note && <p>{process.review_note}</p>}
-                {process.reason && <p>{process.reason}</p>}
-                {!!process.evidence?.length && <p>整段参考依据{evidenceLinks(process.evidence)}</p>}
+                {!process.claims && process.reason && <p>{process.reason}</p>}
+                {!process.claims && !!process.evidence?.length && <p>整段参考依据{evidenceLinks(process.evidence)}</p>}
                 {process.score != null && <button type="button" disabled={locked} onClick={() => { setScores({ "process.total": String(process.score) }); setPending({}); setDirty(true); setConfirm(false); }}>采用过程建议</button>}
               </> : <button type="button" disabled={locked || partial} onClick={() => void action(path + "/suggest-process", {})}>生成 AI 过程建议</button>}
             </div>}

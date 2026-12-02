@@ -112,3 +112,13 @@ CI 增加 `Application Compose persistence smoke`，执行同一组构建和验�
 | 清理 | 仅删除 `vibeeval-app-check-local` 的容器、网络和三个测试卷；开发 PostgreSQL/Redis 保持健康，镜像缓存保留 |
 
 本地工作区构建标签为 `local-compose-check`，后端 image ID 为 `sha256:1657425983925e2585b4fe39784f57abaf97b3d0f3eb2b65e342f9eae7d3bb76`，前端为 `sha256:0c3584fc3bebc11193fd2a5963f89c4eb3d8de1a363a58793961194b3c61a816`；这些是开发验收镜像，正式部署另行记录已审查提交对应的镜像。真实 gVisor 提交链路此前的 224 项全量结果见 [维护阶段记录](submission-maintenance.md#验证)。
+
+## R2 联调入口的阅卷版本复验
+
+在前端目录安装锁定依赖后，将 `VIBEEVAL_E2E_BASE_URL` 设为实际对外的联调入口，再执行以下检查。浏览器使用该入口下发的静态资源，测试拦截考官 API 并提供模拟材料，可以在没有考官账号时识别仍读取旧版过程建议的前端。
+
+```sh
+npx playwright test tests/r2-examiner-evidence.e2e.spec.mjs --grep "examiner opens"
+```
+
+部署新版前后端后复验同一入口。已保存的过程建议由材料接口同时提供逐条依据和旧版整段依据，原答卷与评定版本保持不变。

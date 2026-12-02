@@ -46,12 +46,36 @@ PROCESS_TOTAL = {
 }
 
 
+def process_for_examiner(component):
+    """Project claim-level citations into the fields used by existing examiner bundles."""
+    suggestion = component.get("suggestion") or {}
+    if "claims" not in suggestion:
+        return component
+    claims = suggestion["claims"]
+    ids = dict.fromkeys(
+        ref["event_id"] for claim in claims for ref in claim["evidence"]
+    )
+    reason = "\n".join(
+        filter(
+            None, [*(claim["text"] for claim in claims), suggestion.get("review_note")]
+        )
+    )
+    return {
+        **component,
+        "suggestion": {
+            **suggestion,
+            "reason": reason,
+            "evidence": [{"event_id": event_id} for event_id in ids],
+        },
+    }
+
+
 def fixed_answer_scores(component, rubric):
     proposal = component.get("suggestion") or {}
     if component.get("status") != "suggested" or proposal.get("review_note"):
         return None
     scores = {
-        f'{q["question_id"]}.{m["criterion_id"]}': m["score"]
+        f"{q['question_id']}.{m['criterion_id']}": m["score"]
         for q in proposal.get("questions", [])
         for m in q["marks"]
     }
@@ -167,7 +191,12 @@ def materials(request: Request, sid: str, examiner=Depends(current_session)):
             rubric=rubric,
             files=exported.get("files", []),
             basis=job.basis,
-            components=job.components,
+            components={
+                **job.components,
+                "process": process_for_examiner(job.components["process"]),
+            }
+            if "process" in job.components
+            else job.components,
             fixed_answers=(
                 fixed_answer_scores(job.components["answers"], rubric)
                 if interview
@@ -402,4 +431,4 @@ def suggest(
 
 @router.post("/suggest-process")
 def suggest_process(request: Request, sid: str, examiner=Depends(current_session)):
-    return propose_process(load(request, sid, examiner))
+    return process_for_examiner(propose_process(load(request, sid, examiner)))
