@@ -140,3 +140,6 @@
   .examiner-frame .review-stages li { margin: 0; }
   .examiner-frame .review-stages a { padding-block: 7px; }
 }
+
+.four-stage-review fieldset button:disabled { cursor: not-allowed; }
+.four-stage-review fieldset button[aria-busy="true"] { cursor: wait; }

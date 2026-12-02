@@ -153,9 +153,11 @@ function EvidenceCard({ event, busy, jump }: { event: Evidence; busy: boolean; j
 
 export default function FourStageReview({
   sid,
+  examiner,
   onExpired,
 }: {
   sid: string;
+  examiner: string;
   onExpired: () => void;
 }) {
   const [data, setData] = useState<Material | null>(null),
@@ -187,6 +189,9 @@ export default function FourStageReview({
   const [loadingEvidence, setLoadingEvidence] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [draftMessage, setDraftMessage] = useState("");
+  const [savingReview, setSavingReview] = useState(false);
+  const draftKey = JSON.stringify(["vibeeval.process-draft.v1", examiner, sid]);
   const path = sid + "/four-stage";
   const room = new URLSearchParams(window.location.search).get("room");
   const roomQuery = room && /^room_[a-f0-9]{32}$/.test(room) ? "?room=" + room : "";
@@ -238,7 +243,28 @@ export default function FourStageReview({
     setAck(r?.gap_reviewed ?? false);
     setConfirm(false);
     setDirty(false);
-  }, [path]);
+    setDraftMessage("");
+    if (m.metadata.kind !== "code" || m.exam.publication) return;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(draftKey) ?? "null");
+      if (!saved) return;
+      if (saved.review !== JSON.stringify(r ?? null) || saved.content !== m.basis.content_sha256) {
+        sessionStorage.removeItem(draftKey);
+        return;
+      }
+      if ([saved.score, saved.note, saved.ref, saved.reason].every(value => typeof value === "string")
+          && typeof saved.pending === "boolean" && typeof saved.ack === "boolean") {
+        setScores({ "process.total": saved.score });
+        setPending({ "process.total": saved.pending });
+        setNotes({ "process.total": saved.note });
+        setRefs({ "process.total": saved.ref });
+        setReason(saved.reason);
+        setAck(saved.ack);
+        setDirty(true);
+        setDraftMessage("已恢复本页草稿，尚未提交评定。");
+      }
+    } catch { /* Browser storage may be unavailable. Server grading remains available. */ }
+  }, [path, draftKey]);
   useEffect(() => {
     void reload().catch(fail);
   }, [reload, fail]);
@@ -246,13 +272,20 @@ export default function FourStageReview({
     setBusy(true);
     setError("");
     try {
+      const submitting = url === path + "/review";
+      setSavingReview(submitting);
       await api(url, body, base, 180000);
+      if (submitting) {
+        try { sessionStorage.removeItem(draftKey); } catch { /* Storage may be disabled. */ }
+        setDraftMessage("");
+      }
       const keepProcessDraft = dirty && data?.metadata.kind === "code" && url !== path + "/review";
       await reload(keepProcessDraft ? data : undefined);
     } catch (e) {
       fail(e);
     } finally {
       setBusy(false);
+      setSavingReview(false);
     }
   }
   async function more(fromStart = false) {
@@ -320,7 +353,20 @@ export default function FourStageReview({
   const showFiles = !evidence || reference === "files";
   const count = data.exam.stages.filter(stage => stage.score != null).length;
   const publication = data.exam.publication;
-  const awaitingAnswers = controlled && !data.fixed_answers;
+  const missingGrades: string[] = [];
+  if (controlled && !data.fixed_answers) missingGrades.push("AI 问答评分通过校验");
+  if (controlled && (objective?.status !== "completed" || objective.score == null)) missingGrades.push("客观评测完成");
+  function saveDraft() {
+    if (!data) return;
+    try {
+      sessionStorage.setItem(draftKey, JSON.stringify({
+        review: JSON.stringify(review ?? null), content: data.basis.content_sha256,
+        score: scores["process.total"] ?? "", pending: !!pending["process.total"],
+        note: notes["process.total"] ?? "", ref: refs["process.total"] ?? "", reason, ack,
+      }));
+      setDraftMessage("草稿已保存在本标签页，刷新后可恢复。");
+    } catch { setDraftMessage("浏览器未能保存草稿，请保留本页并复制评定内容。"); }
+  }
   if (overview) return <section className="examiner-grade-overview">
     <button type="button" className="flow-link" onClick={() => { setOverview(false); setConfirm(false); }}>← 返回本题阅卷</button>
     <header className="examiner-masthead"><p>{data.metadata.candidate_name}</p><h1>整场成绩</h1>
@@ -405,7 +451,7 @@ export default function FourStageReview({
             ))}
           </section>
           <section>
-            <h2>评分依据</h2>
+            <h2 id="grading-basis" tabIndex={-1}>评分依据</h2>
             {data.components.objective && (
               <p>
                 客观评测 {data.components.objective.score ?? "待评"} / 70{" "}
@@ -527,12 +573,13 @@ export default function FourStageReview({
           </section>
           <form
             onChange={() => {
+              setDraftMessage("");
               setDirty(true);
               setConfirm(false);
             }}
             onSubmit={(e) => {
               e.preventDefault();
-              if (locked || awaitingAnswers) return;
+              if (locked || missingGrades.length) return;
               void action(path + "/review", {
                 revision: data.revision,
                 scores: Object.fromEntries(
@@ -563,7 +610,7 @@ export default function FourStageReview({
                 {process.review_note && <p>{process.review_note}</p>}
                 {process.reason && <p>{process.reason}</p>}
                 {!!process.evidence?.length && <p>整段参考依据{evidenceLinks(process.evidence)}</p>}
-                {process.score != null && <button type="button" disabled={locked} onClick={() => { setScores({ "process.total": String(process.score) }); setPending({}); setDirty(true); setConfirm(false); }}>采用过程建议</button>}
+                {process.score != null && <button type="button" disabled={locked} onClick={() => { setScores({ "process.total": String(process.score) }); setPending({}); setDirty(true); setDraftMessage(""); setConfirm(false); }}>采用过程建议</button>}
               </> : <button type="button" disabled={locked || partial} onClick={() => void action(path + "/suggest-process", {})}><WorkspaceIcon name="agent" />生成 AI 过程建议</button>}
             </div>}
             <fieldset disabled={locked}>
@@ -665,8 +712,16 @@ export default function FourStageReview({
                   已核实采集缺口及可替代依据
                 </label>
               )}
-              <button className="flow-primary" disabled={awaitingAnswers}><WorkspaceIcon name="check" />保存本题评定</button>
-              <span className="review-save-state" role="status">{dirty ? "有未保存的修改" : review ? "已保存" : ""}</span>
+              {missingGrades.length > 0 && !publication && <p className="review-prerequisites">
+                提交评定还需{missingGrades.join("、")}。{" "}
+                <a href="#grading-basis">查看评分依据</a>
+              </p>}
+              {controlled && !publication && <button type="button" disabled={!dirty} onClick={saveDraft}>保存本页草稿</button>}{" "}
+              <button className="flow-primary" disabled={missingGrades.length > 0} aria-busy={savingReview}>
+                <WorkspaceIcon name="check" />{savingReview ? "正在保存评定…" : "保存本题评定"}
+              </button>
+              <span className="review-save-state" role="status">{draftMessage || (dirty ? "有未提交的修改" : review ? "已保存" : "")}</span>
+              {error && <p className="flow-error">{error}</p>}
             </fieldset>
           </form>
 

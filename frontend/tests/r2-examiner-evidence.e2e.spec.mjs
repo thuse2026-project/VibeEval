@@ -82,6 +82,7 @@ test('examiner can retry unavailable answer grading and save after it passes', a
       fixed_answers: recovered ? { 'q1.check': 7, 'q2.check': 7 } : null,
       retry_unavailable_after: recovered ? null : 2,
       components: {
+        objective: { status: 'completed', score: 70 },
         answers: { status: recovered ? 'suggested' : 'needs_review', attempts },
         process: { status: 'suggested', suggestion: { score: 2, claims: [] } },
         examiner_review: review,
@@ -115,6 +116,12 @@ test('examiner can retry unavailable answer grading and save after it passes', a
   await page.getByLabel('缺少的依据').fill('需核对终端记录');
   await page.getByLabel('评定依据及调整原因').fill('核对依据');
   await expect(save).toBeDisabled();
+  await page.getByRole('button', { name: '保存本页草稿' }).click();
+  await expect(page.getByText('草稿已保存在本标签页，刷新后可恢复。')).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('已恢复本页草稿，尚未提交评定。')).toBeVisible();
+  await expect(pending).toBeChecked();
+  await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('核对依据');
   await page.getByRole('button', { name: '重新运行 AI 问答评分' }).click();
   await expect(pending).toBeChecked();
   await expect(page.getByLabel('缺少的依据')).toHaveValue('需核对终端记录');
@@ -131,4 +138,7 @@ test('examiner can retry unavailable answer grading and save after it passes', a
   await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('核对依据');
   await save.click();
   await expect(page.getByText(/本题最终 90 分/)).toBeVisible();
+  await page.reload();
+  await expect(page.getByText(/本题最终 90 分/)).toBeVisible();
+  await expect(page.getByText('已恢复本页草稿，尚未提交评定。')).toHaveCount(0);
 });
