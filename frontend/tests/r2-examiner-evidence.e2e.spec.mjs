@@ -68,6 +68,7 @@ test('examiner opens the event cited by a process claim and can return to the fu
 test('examiner can retry unavailable answer grading and save after it passes', async ({ page }) => {
   const attempts = [{ failure: 'MODEL_UNAVAILABLE' }, { failure: 'MODEL_UNAVAILABLE' }];
   let recovered = false;
+  const writes = [];
   let review = null;
   const now = Math.floor(Date.now() / 1000);
   await page.route('**/api/v1/admin/**', route => {
@@ -77,7 +78,7 @@ test('examiner can retry unavailable answer grading and save after it passes', a
     } });
     if (path.endsWith('/materials')) return route.fulfill({ json: {
       metadata: { title: '业务拓展', candidate_name: '考生', kind: 'code' },
-      revision: recovered ? 'recovered' : 'failed',
+      revision: recovered ? 'recovered-' + writes.length : 'failed',
       questions: [], answers: {}, rubric: [], files: [], basis: {},
       fixed_answers: recovered ? { 'q1.check': 7, 'q2.check': 7 } : null,
       retry_unavailable_after: recovered ? null : 2,
@@ -96,8 +97,11 @@ test('examiner can retry unavailable answer grading and save after it passes', a
       return route.fulfill({ json: {} });
     }
     if (path.endsWith('/review')) {
-      expect(route.request().postDataJSON()).toMatchObject({ revision: 'recovered', scores: { 'process.total': 6 }, reason: '核对依据' });
-      review = { scores: { 'process.total': 6 }, reason: '核对依据', gap_reviewed: false, raw: 90, final: 90 };
+      const body = route.request().postDataJSON();
+      expect(body.revision).toBe('recovered-' + writes.length);
+      writes.push(body);
+      const final = 84 + body.scores['process.total'];
+      review = { scores: body.scores, reason: body.reason, gap_reviewed: false, raw: final, final };
       return route.fulfill({ json: review });
     }
     return route.fulfill({ status: 404, json: {} });
@@ -141,4 +145,21 @@ test('examiner can retry unavailable answer grading and save after it passes', a
   await page.reload();
   await expect(page.getByText(/本题最终 90 分/)).toBeVisible();
   await expect(page.getByText('已恢复本页草稿，尚未提交评定。')).toHaveCount(0);
+  expect(writes).toHaveLength(1);
+  expect(writes[0].scores['process.total']).toBe(6);
+
+  // A verified AI answer and a valid saved review make an accidental submit possible here.
+  await page.getByRole('button', { name: '采用过程建议' }).click();
+  await expect(processScore).toHaveValue('2');
+  await page.getByLabel('评定依据及调整原因').fill('补充核对操作记录');
+  await processScore.fill('8');
+  await expect(page.getByText(/本题最终 90 分/)).toBeVisible();
+  expect(writes).toHaveLength(1);
+  await page.getByRole('button', { name: '更新本题评定' }).click();
+  await expect(page.getByText(/本题最终 92 分/)).toBeVisible();
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toMatchObject({ scores: { 'process.total': 8 }, reason: '补充核对操作记录' });
+  await page.reload();
+  await expect(processScore).toHaveValue('8');
+  await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('补充核对操作记录');
 });

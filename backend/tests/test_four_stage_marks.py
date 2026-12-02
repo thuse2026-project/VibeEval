@@ -412,6 +412,24 @@ class EvidenceReviewTests(unittest.TestCase):
             saved = post("/review", {**review, "revision": material["revision"]})
             self.assertEqual(saved.status_code, 200, saved.text)
             self.assertEqual(saved.json()["final"], 90)
+            material = post("/materials").json()
+            updated = post(
+                "/review",
+                {
+                    **review,
+                    "revision": material["revision"],
+                    "scores": {self.key: 8},
+                    "reason": "补充核对后改分",
+                },
+            )
+            self.assertEqual(updated.status_code, 200, updated.text)
+            self.assertEqual(updated.json()["final"], 92)
+            self.assertEqual(self.row.components["review_history"][-1], saved.json())
+            current = post("/materials").json()["components"]["examiner_review"]
+            self.assertEqual(current, updated.json())
+            stale = post("/review", {**review, "revision": material["revision"]})
+            self.assertEqual(stale.status_code, 409)
+            self.assertEqual(self.row.components["examiner_review"], current)
 
     def test_hold_survives_reload_and_verified_manual_source_can_resolve_it(self):
         result = self.save(

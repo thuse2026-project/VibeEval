@@ -610,7 +610,13 @@ export default function FourStageReview({
                 {process.review_note && <p>{process.review_note}</p>}
                 {process.reason && <p>{process.reason}</p>}
                 {!!process.evidence?.length && <p>整段参考依据{evidenceLinks(process.evidence)}</p>}
-                {process.score != null && <button type="button" disabled={locked} onClick={() => { setScores({ "process.total": String(process.score) }); setPending({}); setDirty(true); setDraftMessage(""); setConfirm(false); }}>采用过程建议</button>}
+                {process.score != null && <button type="button" disabled={locked} onClick={() => {
+                  setScores({ "process.total": String(process.score) });
+                  setPending({});
+                  setDirty(true);
+                  setDraftMessage("建议分已填入草稿，可继续改分或标记待复核。");
+                  setConfirm(false);
+                }}>采用过程建议</button>}
               </> : <button type="button" disabled={locked || partial} onClick={() => void action(path + "/suggest-process", {})}><WorkspaceIcon name="agent" />生成 AI 过程建议</button>}
             </div>}
             <fieldset disabled={locked}>
@@ -717,10 +723,10 @@ export default function FourStageReview({
                 <a href="#grading-basis">查看评分依据</a>
               </p>}
               {controlled && !publication && <button type="button" disabled={!dirty} onClick={saveDraft}>保存本页草稿</button>}{" "}
-              <button className="flow-primary" disabled={missingGrades.length > 0} aria-busy={savingReview}>
-                <WorkspaceIcon name="check" />{savingReview ? "正在保存评定…" : "保存本题评定"}
+              <button type="submit" className="flow-primary" disabled={missingGrades.length > 0} aria-busy={savingReview}>
+                <WorkspaceIcon name="check" />{savingReview ? "正在保存评定…" : review && !publication ? "更新本题评定" : "保存本题评定"}
               </button>
-              <span className="review-save-state" role="status">{draftMessage || (dirty ? "有未提交的修改" : review ? "已保存" : "")}</span>
+              <span className="review-save-state" role="status">{draftMessage || (dirty ? "有未提交的修改" : review ? (publication ? "已发布" : "已保存，发布前可再次修改。") : "")}</span>
               {error && <p className="flow-error">{error}</p>}
             </fieldset>
           </form>
