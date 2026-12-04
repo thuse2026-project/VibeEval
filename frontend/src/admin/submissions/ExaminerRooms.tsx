@@ -197,6 +197,7 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
     </> : <>
       <div className="examiner-heading">
         <div><h1>考试房间</h1><p>查看入场状态、各题成绩与作答过程。</p></div>
+        <a href='/admin/r2/authoring'>我的题库</a>
         <button className="flow-primary" aria-expanded={creating} disabled={busy || !list?.meta.current_template?.can_create} onClick={() => { setCreating(true); setCreateKey(crypto.randomUUID()); }}>创建房间</button>
       </div>
       <section className="examiner-card examiner-list">

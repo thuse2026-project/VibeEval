@@ -1,0 +1,243 @@
+"""Private authoring tasks and individually retriable package imports."""
+
+import hashlib
+import time
+from io import BytesIO
+from pathlib import Path
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from starlette.concurrency import run_in_threadpool
+
+from app.admin.authoring_package import (
+    MAX_UPLOAD,
+    PackageError,
+    PackageManifest,
+    read_package,
+)
+from app.admin.router import current_session
+from app.core.security import require_browser_header
+from app.db.models import AuthoringItem, AuthoringTask
+from app.exams.postgres import PostgresEntryStore
+
+router = APIRouter(
+    prefix="/api/v1/admin/r2/authoring",
+    dependencies=[Depends(current_session), Depends(require_browser_header)],
+)
+PRIVATE = {"Cache-Control": "no-store"}
+SKILL = (
+    Path(__file__).resolve().parents[3] / ".agents/skills/vibeeval-question-authoring"
+)
+KIT_FILES = (
+    "SKILL.md",
+    "assets/QUESTION.md",
+    "references/required-information.md",
+    "references/authoring-task.md",
+    "scripts/pack_question.py",
+)
+
+
+class CreateTask(BaseModel):
+    request_key: UUID
+
+
+def factory(request):
+    entry = request.app.state.entry
+    if not isinstance(entry, PostgresEntryStore):
+        raise HTTPException(503, "出题任务需要共享数据库")
+    return entry.factory
+
+
+def owned_task(db, task_id, examiner, *, lock=False):
+    query = select(AuthoringTask).where(
+        AuthoringTask.task_id == task_id, AuthoringTask.creator == examiner
+    )
+    task = db.scalar(query.with_for_update() if lock else query)
+    if task is None:
+        raise HTTPException(404, "出题任务不存在")
+    return task
+
+
+def task_summary(task):
+    return {"id": task.task_id, "created_at": task.created_at}
+
+
+def item_summary(item):
+    return {
+        "task_id": item.task_id,
+        "item_key": item.item_key,
+        "title": item.title,
+        "kind": item.kind,
+        "repository": item.repository,
+        "source_version": item.source_version,
+        "status": item.status,
+        "message": item.message,
+    }
+
+
+@router.get("")
+def list_tasks(request: Request, examiner=Depends(current_session)):
+    with factory(request)() as db:
+        tasks = db.scalars(
+            select(AuthoringTask)
+            .where(AuthoringTask.creator == examiner.username)
+            .order_by(AuthoringTask.created_at.desc(), AuthoringTask.task_id)
+        ).all()
+        items = db.scalars(
+            select(AuthoringItem)
+            .join(AuthoringTask)
+            .where(
+                AuthoringTask.creator == examiner.username,
+                AuthoringItem.status == "imported",
+            )
+            .order_by(AuthoringItem.updated_at.desc(), AuthoringItem.item_key)
+        ).all()
+        return response(
+            {
+                "tasks": [task_summary(t) for t in tasks],
+                "questions": [item_summary(i) for i in items],
+            }
+        )
+
+
+@router.post("", status_code=201)
+def create_task(body: CreateTask, request: Request, examiner=Depends(current_session)):
+    db_factory = factory(request)
+    digest = hashlib.sha256(
+        f"{examiner.username}\0{body.request_key}".encode()
+    ).hexdigest()
+    task_id = f"author_{digest[:32]}"
+    now = int(time.time())
+    try:
+        with db_factory.begin() as db:
+            task = db.get(AuthoringTask, task_id)
+            if task is None:
+                task = AuthoringTask(
+                    task_id=task_id, creator=examiner.username, created_at=now
+                )
+                db.add(task)
+            elif task.creator != examiner.username:
+                raise HTTPException(409, "请重新创建出题任务")
+            result = task_summary(task)
+    except IntegrityError:
+        with db_factory() as db:
+            result = task_summary(owned_task(db, task_id, examiner.username))
+    return response(result, status=201)
+
+
+@router.get("/kit")
+def download_kit():
+    from zipfile import ZIP_DEFLATED, ZipFile
+
+    buffer = BytesIO()
+    try:
+        with ZipFile(buffer, "w", ZIP_DEFLATED) as archive:
+            for name in KIT_FILES:
+                archive.write(SKILL / name, f"vibeeval-question-authoring/{name}")
+    except FileNotFoundError as error:
+        raise HTTPException(503, "命题 Skill 暂未随服务发布") from error
+    return zip_response(buffer.getvalue(), "vibeeval-question-authoring.zip")
+
+
+@router.get("/{task_id}")
+def detail(task_id: str, request: Request, examiner=Depends(current_session)):
+    with factory(request)() as db:
+        task = owned_task(db, task_id, examiner.username)
+        items = db.scalars(
+            select(AuthoringItem)
+            .where(AuthoringItem.task_id == task_id)
+            .order_by(AuthoringItem.updated_at, AuthoringItem.item_key)
+        )
+        return response(
+            {**task_summary(task), "items": [item_summary(i) for i in items]}
+        )
+
+
+def store_upload(db_factory, task_id, examiner, data):
+    with db_factory() as db:
+        owned_task(db, task_id, examiner)
+    message = None
+    try:
+        manifest = read_package(data)
+    except PackageError as error:
+        if error.manifest is None:
+            raise HTTPException(422, str(error)) from error
+        manifest, message = error.manifest, str(error)
+
+    if manifest.task_id != task_id:
+        raise HTTPException(422, "此题目包属于另一出题任务，请回到对应任务上传")
+
+    checksum = hashlib.sha256(data).hexdigest()
+    with db_factory.begin() as db:
+        owned_task(db, task_id, examiner, lock=True)
+        item = db.get(AuthoringItem, (task_id, manifest.item_key))
+        if item is not None and item.status == "imported":
+            if checksum != item.package_sha256:
+                raise HTTPException(409, "此题已入库。创建另一道题时请使用新的题目编号")
+            return item_summary(item)
+        if item is None:
+            item = AuthoringItem(
+                task_id=task_id,
+                item_key=manifest.item_key,
+                title=manifest.item_key,
+                kind="",
+                repository="",
+                source_version="",
+            )
+            db.add(item)
+        if isinstance(manifest, PackageManifest):
+            item.title = manifest.title
+            item.kind = manifest.kind
+            item.repository = manifest.repository
+            item.source_version = manifest.source_version
+        item.status = "failed" if message else "imported"
+        item.message = message or "已存入私有题库，等待运行资源与评分接入"
+        item.package_sha256 = checksum if message is None else None
+        item.package = data if message is None else None
+        item.updated_at = int(time.time())
+        return item_summary(item)
+
+
+@router.post("/{task_id}/items")
+async def upload(task_id: str, request: Request, examiner=Depends(current_session)):
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_UPLOAD:
+            raise HTTPException(413, "题目 ZIP 不得超过 1 MiB")
+        data.extend(chunk)
+    item = await run_in_threadpool(
+        store_upload, factory(request), task_id, examiner.username, bytes(data)
+    )
+    return response(item, status=422 if item["status"] == "failed" else 200)
+
+
+@router.get("/{task_id}/items/{item_key}/package")
+def download_item(
+    task_id: str, item_key: str, request: Request, examiner=Depends(current_session)
+):
+    with factory(request)() as db:
+        owned_task(db, task_id, examiner.username)
+        item = db.get(AuthoringItem, (task_id, item_key))
+        if item is None or item.package is None:
+            raise HTTPException(404, "暂无可下载的题目包")
+        return zip_response(item.package, f"{item.item_key}.zip")
+
+
+def response(data, *, status=200):
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(data, status_code=status, headers=PRIVATE)
+
+
+def zip_response(data, filename):
+    return Response(
+        data,
+        media_type="application/zip",
+        headers={
+            **PRIVATE,
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        },
+    )

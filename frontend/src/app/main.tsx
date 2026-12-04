@@ -6,6 +6,7 @@ import Overview from '../admin/submissions/Overview';
 import Detail from '../admin/submissions/Detail';
 import StageReview from '../admin/submissions/StageReview';
 import ExaminerRooms from '../admin/submissions/ExaminerRooms';
+import QuestionAuthoring from '../admin/submissions/QuestionAuthoring';
 import { api, ApiError, type Examiner } from '../shared/api';
 import './style.css';
 import { CandidateAppearance } from '../shared/components/CandidateAppearance';
@@ -44,6 +45,8 @@ function App() {
   const fourId = pathname.match(/^\/admin\/r2\/four\/([^/]+)$/)?.[1] ?? null;
   const roomId = pathname.match(/^\/admin\/r2\/rooms\/([^/]+)$/)?.[1] ?? null;
   const roomAdmin = pathname === '/admin/r2' || pathname === '/admin/r2/rooms' || roomId !== null;
+  const authoringTask = pathname.match(/^\/admin\/r2\/authoring\/(author_[a-f0-9]{32})$/)?.[1] ?? null;
+  const authoringAdmin = pathname === '/admin/r2/authoring' || authoringTask !== null;
   const stagedId = pathname.match(/^\/admin\/r2\/submissions\/([^/]+)$/)?.[1] ?? null;
   const source = new URLSearchParams(search).get('source') === 'demo' ? 'demo' : 'live';
   const expireSession = useCallback(() => {
@@ -110,7 +113,9 @@ function App() {
   const content = loading ? <div className="status-panel" role="status">正在确认登录状态…</div>
         : connectionError ? <div className="status-panel"><h1>暂时无法连接服务</h1><p role="alert">{connectionError}</p><button className="primary" onClick={() => void checkSession()}>重新连接</button></div>
         : user ? stagedAdmin
-          ? roomAdmin
+          ? authoringAdmin
+            ? <QuestionAuthoring key={authoringTask ?? 'home'} taskId={authoringTask} onNavigate={navigate} onExpired={expireSession} />
+            : roomAdmin
             ? <ExaminerRooms key={roomId ?? 'list'} roomId={roomId} onNavigate={navigate} onExpired={expireSession} />
             : fourId ? <Suspense fallback={<p className="examiner-frame-alert" role="status">正在加载阅卷工作台…</p>}>
               <FourStageReview key={fourId} sid={fourId} onExpired={expireSession} />
