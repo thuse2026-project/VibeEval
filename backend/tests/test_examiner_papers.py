@@ -44,7 +44,8 @@ class SampleBank:
         return {
             v: self.stages[v]
             for v in versions
-            if v in self.stages and (examiner == "author" or v in {"B", "C"})
+            if v in self.stages
+            and (examiner == "author" or v in {"B", "C", "B-v2", "C-v2"})
         }
 
 

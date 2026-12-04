@@ -20,6 +20,7 @@ from app.admin.router import current_session
 from app.core.security import require_browser_header
 from app.db.models import (
     ExamFlowAttempt,
+    ExamGradePublication,
     ExaminerRoom,
     ExamSession,
     Invitation,
@@ -29,6 +30,7 @@ from app.db.models import (
 from app.grading import stage_jobs
 from app.grading.candidate_tests import compare_tests
 from app.grading.datasette import evaluate, load_rule
+from app.grading.paper_rules import bound_rule
 from app.grading.rubrics import POLICIES
 
 router = APIRouter(prefix="/api/v1/admin/r2", dependencies=[Depends(current_session)])
@@ -125,13 +127,17 @@ def context(
 
 
 def rule_for(metadata):
-    if metadata.get("definition") == "r2-custom-paper":
+    custom = metadata.get("definition") == "r2-custom-paper"
+    if custom and not metadata.get("objective_sha256"):
         raise HTTPException(409, "自组卷须使用建房时绑定的评分规则")
     root = os.environ.get("VIBEEVAL_DATASETTE_GRADING_BUNDLE", "")
     if not root:
         raise HTTPException(503, "尚未配置可信评测题包；客观分未评")
     try:
-        return load_rule(root, metadata["task_version"], metadata["image"])
+        rule = load_rule(root, metadata["task_version"], metadata["image"])
+        if custom and rule["fingerprint"] != metadata["objective_sha256"]:
+            raise HTTPException(409, "客观测试规则与本题封存版本不一致")
+        return rule
     except (OSError, ValueError, KeyError, TypeError):
         raise HTTPException(503, "题目版本或可信评测材料不匹配；客观分未评") from None
 
@@ -453,6 +459,10 @@ def grade_job_objective(resources, metadata, exported, rule, root):
     stage_jobs.create_job(metadata, exported, resources)
     with resources.factory.begin() as db:
         row = db.get(StageGradingJob, metadata["submission_id"], with_for_update=True)
+        if metadata.get("session_id") and db.get(
+            ExamGradePublication, metadata["session_id"]
+        ):
+            raise HTTPException(409, "这场成绩已发布")
         previous = row.components["objective"]
         if previous.get("rule_sha256", rule["fingerprint"]) != rule["fingerprint"]:
             raise HTTPException(409, "客观评分规则版本已变更，需要显式重评")
@@ -499,12 +509,16 @@ def evaluate_and_record(exported, metadata, rule, root):
 )
 def grade(request: Request, submission_id: str, examiner=Depends(current_session)):
     metadata, exported, resources = context(request, submission_id, examiner)
+    if metadata.get("definition") == "r2-custom-paper":
+        rule_binding = bound_rule(request, metadata)
+        metadata["objective_sha256"] = rule_binding.objective_sha256
+        metadata["marking_rule_hash"] = rule_binding.fingerprint
     rule = rule_for(metadata)
     root = location(resources, metadata, rule)
     if not GRADE_GATE.acquire(blocking=False):
         raise HTTPException(409, "已有客观评测进行中，请稍后读取结果")
     try:
-        if metadata.get("definition") == "r2-four-stage":
+        if metadata.get("definition") in ("r2-four-stage", "r2-custom-paper"):
             return grade_job_objective(resources, metadata, exported, rule, root)
         from app.admin.rooms import grade_write
 
@@ -536,7 +550,7 @@ def save_review(
     examiner=Depends(current_session),
 ):
     metadata, exported, resources = context(request, submission_id, examiner)
-    if metadata.get("definition") == "r2-four-stage":
+    if metadata.get("definition") in ("r2-four-stage", "r2-custom-paper"):
         raise HTTPException(409, "四题考试须按独立问答及过程分项评分")
     rule = rule_for(metadata)
     maxima = {item["key"]: item["max"] for item in rule["manual"]}

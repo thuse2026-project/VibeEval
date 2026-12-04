@@ -7,7 +7,10 @@
 .review-stages li > * { display: flex; align-items: baseline; gap: 7px; padding: 9px 6px 9px 10px; border-radius: 4px; color: var(--ink); text-decoration: none; }
 .review-stages a:hover { background: var(--soft); }
 .review-stages a[aria-current] { background: var(--selection); box-shadow: inset 2px 0 var(--accent); }
-.review-stages small { white-space: nowrap; }
+.review-stages small { white-space: nowrap; margin-left: auto; }
+@media(min-width:801px) {
+  .four-stage-review .answer-layout { grid-template-columns: clamp(175px,18%,235px) minmax(0,1fr) 6px minmax(230px,var(--reference-width)); }
+}
 .review-paper-heading p { margin: 0 0 4px; color: var(--muted); font-size: 13px; }
 .review-main > * { padding: 18px 0; border-top: 1px solid var(--line); }
 .review-main :is(h2,h3) { font-size: 16px; }

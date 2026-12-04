@@ -15,16 +15,26 @@ from app.admin.router import current_session
 from app.core.security import require_browser_header
 from app.db.session import get_session_factory
 from app.exam_flow import ExamFlowService, PostgresFlowStore
-from app.exam_flow.types import PhaseDefinition
+from app.exam_flow.types import PhaseDefinition, PublicQuestion, digest
 from app.exams.postgres import PostgresEntryStore
+from app.grading.paper_rules import AnswerCriterion, PaperRule
 from app.llm.config import LLMSettings
 from app.main import create_app
 from app.stage_resources import StageResources
 from app.submissions.storage import SnapshotStore
 
 
+def marking_questions(version):
+    return [
+        PublicQuestion(id="q1", title="实现说明", body=f"{version}：说明本题的实现。"),
+        PublicQuestion(id="q2", title="验证说明", body=f"{version}：说明验证结果。"),
+    ]
+
+
 class PreviewQuestions(Questions):
     def questions(self, context, reference):
+        if reference == "marking-interview-" + context.task_version:
+            return marking_questions(context.task_version)
         if reference in {
             f"task-{context.task_version}",
             f"interview-{context.task_version}",
@@ -44,7 +54,8 @@ def preview():
     factory = get_session_factory()
     bank = SampleBank()
     specs = {}
-    for version, stage in bank.stages.items():
+    rules = {}
+    for version, stage in list(bank.stages.items()):
         if stage is None:
             continue
         coding = PhaseDefinition(
@@ -64,6 +75,30 @@ def preview():
         bank.stages[version] = stage.model_copy(update={"phases": (coding, interview)})
         specs[stage.resource_ref] = spec().model_copy(
             update={"task_version": stage.task_version}
+        )
+        marking_version = version + "-v2"
+        questions = marking_questions(stage.task_version)
+        rule = PaperRule(
+            questions_sha256=digest([q.model_dump(mode="json") for q in questions]),
+            objective_sha256=digest(["sample-objective", marking_version]),
+            criteria=tuple(
+                AnswerCriterion(key="answer", label=q.title, maximum=10, answer_id=q.id)
+                for q in questions
+            ),
+        )
+        grading_ref = rule.fingerprint
+        rules[marking_version, grading_ref] = rule
+        bank.stages[marking_version] = stage.model_copy(
+            update={
+                "question_version_id": marking_version,
+                "grading_ref": grading_ref,
+                "phases": (
+                    coding,
+                    interview.model_copy(
+                        update={"question_ref": "marking-interview-" + version}
+                    ),
+                ),
+            }
         )
     snapshots = SnapshotStore(
         Path(tempfile.gettempdir()) / "vibeeval-paper-preview-snapshots"
@@ -89,6 +124,7 @@ def preview():
         ),
         agent_enabled=False,
         question_bank=bank,
+        paper_rules=rules,
     )
     # Keep the fixed template runnable in this opt-in fixture as well.
     fixed = definition()
@@ -103,7 +139,7 @@ def preview():
         "/api/v1/admin/r2/questions", dependencies=[Depends(require_browser_header)]
     )
     def questions(scope: Literal["public", "mine"], examiner=Depends(current_session)):
-        versions = ["B", "C"] if scope == "public" else ["A"]
+        versions = ["B-v2", "C-v2"] if scope == "public" else ["A-v2"]
         with factory() as db:
             visible = bank.resolve_versions(db, examiner.username, versions)
         return {
