@@ -55,6 +55,27 @@ for line in sys.stdin:
 """
 
 
+def rule_fingerprint(rule):
+    return hashlib.sha256(
+        json.dumps(rule, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
+
+
+def matches_archived_rule(objective, expected):
+    manifest = {
+        k: v for k, v in objective.items() if k not in ("sources", "fingerprint")
+    }
+    sources, modules = objective["sources"], manifest["modules"]
+    return (
+        objective["fingerprint"] == expected == rule_fingerprint(manifest)
+        and sources.keys() == modules.keys()
+        and all(
+            hashlib.sha256(text.encode()).hexdigest() == modules[path]
+            for path, text in sources.items()
+        )
+    )
+
+
 def load_rule(root, task_version, image):
     root = Path(root)
     raw = (root / "manifest.json").read_bytes()
@@ -89,9 +110,7 @@ def load_rule(root, task_version, image):
         sources[path] = content.decode("utf-8")
     return {
         **rule,
-        "fingerprint": hashlib.sha256(
-            json.dumps(rule, sort_keys=True, ensure_ascii=False).encode()
-        ).hexdigest(),
+        "fingerprint": rule_fingerprint(rule),
         "sources": sources,
     }
 

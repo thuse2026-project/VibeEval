@@ -698,6 +698,18 @@ class AgentOperation(Base):
     updated_at: Mapped[int] = mapped_column(BigInteger)
 
 
+class PaperVersionBinding(Base):
+    __tablename__ = "paper_version_bindings"
+
+    question_version_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    input_sha256: Mapped[str] = mapped_column(String(64))
+    stage: Mapped[dict] = mapped_column(JSONB)
+    spec: Mapped[dict] = mapped_column(JSONB, deferred=True)
+    questions: Mapped[dict] = mapped_column(JSONB, deferred=True)
+    marking: Mapped[dict] = mapped_column(JSONB, deferred=True)
+    objective: Mapped[dict] = mapped_column(JSONB, deferred=True)
+
+
 class Snapshot(Base):
     __tablename__ = "snapshots"
     __table_args__ = (

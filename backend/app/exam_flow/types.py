@@ -89,6 +89,9 @@ class PaperStageDefinition(StageDefinition):
     repository_id: str = Field(min_length=1)
     source_commit: str = Field(min_length=1)
     grading_ref: str = Field(min_length=1)
+    public_test_profile: Literal["datasette_unittest_v1"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ExamDefinition(Contract):

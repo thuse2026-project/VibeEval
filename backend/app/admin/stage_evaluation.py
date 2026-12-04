@@ -29,8 +29,8 @@ from app.db.models import (
 )
 from app.grading import stage_jobs
 from app.grading.candidate_tests import compare_tests
-from app.grading.datasette import evaluate, load_rule
-from app.grading.paper_rules import bound_rule
+from app.grading.datasette import evaluate, load_rule, matches_archived_rule
+from app.grading.paper_rules import archived_binding, bound_rule
 from app.grading.rubrics import POLICIES
 
 router = APIRouter(prefix="/api/v1/admin/r2", dependencies=[Depends(current_session)])
@@ -126,8 +126,24 @@ def context(
         raise HTTPException(503, "固定答卷暂时无法读取，不会以缺失记录计零分") from None
 
 
-def rule_for(metadata):
+def archived_objective(db, metadata):
+    row = archived_binding(db, metadata)
+    if row is not None and (
+        row.stage["task_version"] == metadata["task_version"]
+        and row.spec["image_ref"] == metadata["image"]
+        and matches_archived_rule(row.objective, row.marking["objective_sha256"])
+    ):
+        return row.objective
+    raise HTTPException(409, "封存的客观评分材料与本题版本不一致")
+
+
+def rule_for(metadata, resources=None, *, db=None):
     custom = metadata.get("definition") == "r2-custom-paper"
+    if custom and metadata.get("grading_ref", "").startswith("paper-rule:"):
+        if db is not None:
+            return archived_objective(db, metadata)
+        with resources.factory() as db:
+            return archived_objective(db, metadata)
     if custom and not metadata.get("objective_sha256"):
         raise HTTPException(409, "自组卷须使用建房时绑定的评分规则")
     root = os.environ.get("VIBEEVAL_DATASETTE_GRADING_BUNDLE", "")
@@ -423,7 +439,7 @@ def answer_sheet(
 @router.get("/submissions/{submission_id}")
 def detail(request: Request, submission_id: str, examiner=Depends(current_session)):
     metadata, exported, resources = context(request, submission_id, examiner)
-    rule = rule_for(metadata)
+    rule = rule_for(metadata, resources)
     root = location(resources, metadata, rule)
     objective, review = records(root, exported, metadata, rule)
     return {
@@ -513,7 +529,7 @@ def grade(request: Request, submission_id: str, examiner=Depends(current_session
         rule_binding = bound_rule(request, metadata)
         metadata["objective_sha256"] = rule_binding.objective_sha256
         metadata["marking_rule_hash"] = rule_binding.fingerprint
-    rule = rule_for(metadata)
+    rule = rule_for(metadata, resources)
     root = location(resources, metadata, rule)
     if not GRADE_GATE.acquire(blocking=False):
         raise HTTPException(409, "已有客观评测进行中，请稍后读取结果")
@@ -552,7 +568,7 @@ def save_review(
     metadata, exported, resources = context(request, submission_id, examiner)
     if metadata.get("definition") in ("r2-four-stage", "r2-custom-paper"):
         raise HTTPException(409, "四题考试须按独立问答及过程分项评分")
-    rule = rule_for(metadata)
+    rule = rule_for(metadata, resources)
     maxima = {item["key"]: item["max"] for item in rule["manual"]}
     if (
         set(body.scores) != set(maxima)
@@ -615,7 +631,7 @@ def inspect_candidate_tests(
     request: Request, submission_id: str, examiner=Depends(current_session)
 ):
     metadata, exported, resources = context(request, submission_id, examiner)
-    rule = rule_for(metadata)
+    rule = rule_for(metadata, resources)
     root = location(resources, metadata, rule)
     if not GRADE_GATE.acquire(blocking=False):
         raise HTTPException(409, "已有评测或测试对照运行中，请稍后读取结果")

@@ -46,6 +46,20 @@ REVIEW = {
 }
 
 
+def interview_sections(stage_key, questions):
+    return {
+        q["id"]: {
+            key: dict(
+                anchor=label,
+                maximum=maximum,
+                evidence_required=key in {"check", "coverage"},
+            )
+            for key, maximum, label in criteria
+        }
+        for q, criteria in zip(questions, INTERVIEW[stage_key], strict=True)
+    }
+
+
 def material(content, stage_key):
     phase = next(
         p
@@ -67,16 +81,10 @@ def material(content, stage_key):
 
     interview = None
     if stage_key in INTERVIEW:
-        sections = {}
-        for q, criteria in zip(phase["questions"], INTERVIEW[stage_key], strict=True):
-            sections[q["id"]] = {}
-            for key, maximum, label in criteria:
-                line(q["id"] + "." + key, label, maximum, q["id"])
-                sections[q["id"]][key] = dict(
-                    anchor=label,
-                    maximum=maximum,
-                    evidence_required=key in {"check", "coverage"},
-                )
+        sections = interview_sections(stage_key, phase["questions"])
+        for qid, criteria in sections.items():
+            for key, c in criteria.items():
+                line(qid + "." + key, c["anchor"], c["maximum"], qid)
         interview = Rubric(
             version="r2-interview-v1",
             prompt_version="r2-subjective-v1",

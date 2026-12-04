@@ -33,6 +33,7 @@ from app.db.models import (
 from app.exam_flow.types import ExamDefinition, digest
 from app.exams.postgres import PostgresEntryStore
 from app.exams.store import digest as token_digest
+from app.grading.paper_rules import lookup_rule
 
 router = APIRouter(
     prefix="/api/v1/admin/r2/rooms",
@@ -231,10 +232,7 @@ def list_rooms(
                     if s["receipt"]["id"] == review_id
                 )
                 d = target_stage["definition"]
-                if (
-                    d["question_version_id"],
-                    d["grading_ref"],
-                ) not in request.app.state.paper_rules:
+                if lookup_rule(db, request.app.state.paper_rules, d) is None:
                     review_id = None
             item["grading"] = {
                 "graded": sum(s["score"] is not None for s in stages),
@@ -429,11 +427,7 @@ def scores(request, stage, db, session_id):
             if row["submission_id"] == stage["receipt"]["id"]
         )
         definition = stage["definition"]
-        if (
-            mode == "r2-custom-paper"
-            and (definition["question_version_id"], definition["grading_ref"])
-            not in rules
-        ):
+        if mode == "r2-custom-paper" and lookup_rule(db, rules, definition) is None:
             return {
                 "state": "pending",
                 "final": result["score"],

@@ -244,13 +244,19 @@ class ExamFlowService:
             raise FlowError("AUTHORIZATION_REVOKED", 403)
         return self._context(state)
 
-    def _read_questions(self, context, reference):
+    def _read_questions(self, context, reference, stage):
         try:
+            if isinstance(
+                stage, PaperStageDefinition
+            ) and stage.resource_ref.startswith("paper-resource:"):
+                public = self.resources.paper_questions(stage, reference)
+            else:
+                public = self.questions.questions(context, reference)
             values = [
                 PublicQuestion.model_validate(
                     q.model_dump(mode="json") if isinstance(q, PublicQuestion) else q
                 )
-                for q in self.questions.questions(context, reference)
+                for q in public
             ]
             if len(values) > 100 or len({q.id for q in values}) != len(values):
                 raise ValueError("invalid public question list")
@@ -278,7 +284,9 @@ class ExamFlowService:
         ):
             return True
         values = self._read_questions(
-            self._context(state), state.phase.definition.question_ref
+            self._context(state),
+            state.phase.definition.question_ref,
+            state.stage.definition,
         )
         with self.store.edit(session_id) as current:
             if operation is not None:
@@ -635,6 +643,11 @@ class ExamFlowService:
                 "workspace_id": state.stage.workspace_id,
             },
             "current_phase": {
+                "public_test_profile": (
+                    getattr(state.stage.definition, "public_test_profile", None)
+                    if active and "use_terminal" in state.phase.definition.capabilities
+                    else None
+                ),
                 "id": state.phase.id,
                 "key": state.phase.definition.key,
                 "title": state.phase.definition.title,

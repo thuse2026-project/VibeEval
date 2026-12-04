@@ -169,7 +169,7 @@ def propose(loaded, client=None, *, retry_unavailable_after=None):
                     break
             from app.admin.stage_evaluation import rule_for
 
-            baseline = rule_for(meta)["baseline"]
+            baseline = rule_for(meta, db=db)["baseline"]
             changes = []
             import difflib
 

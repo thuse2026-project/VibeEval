@@ -22,7 +22,10 @@ class Questions:
         self.items = items
 
     def questions(self, context, reference):
-        return [self.items[context.task_version, reference]]
+        return self.published_questions(context.task_version, reference)
+
+    def published_questions(self, task_version, reference):
+        return [self.items[task_version, reference]]
 
     def validate_answer(self, context, question, value):
         raise ValueError(

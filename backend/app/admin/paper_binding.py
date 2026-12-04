@@ -1,0 +1,257 @@
+"""Bind the first supported imported Datasette release inside the bank's transaction."""
+
+import ast
+import hashlib
+import json
+import os
+from typing import Annotated, Literal
+
+from pydantic import ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+
+from app.db.models import PaperVersionBinding
+from app.exam_flow.types import Contract, Identifier, PaperStageDefinition, digest
+from app.grading.datasette import load_rule
+from app.grading.four_rules import interview_sections
+from app.grading.paper_rules import AnswerCriterion, PaperRule
+from app.sandbox.runtime import SandboxOperationFailed
+
+
+class DatasetteImport(Contract):
+    """The bank resolves references to these values after validating the ZIP."""
+
+    model_config = ConfigDict(revalidate_instances="always")
+    question_version_id: Identifier
+    kind: Literal["feature_extension"]
+    title: str = Field(min_length=1, max_length=200)
+    repository_id: str = Field(min_length=1)
+    source_commit: str = Field(pattern=r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
+    task_text: str = Field(min_length=1, max_length=50000)
+    interview: tuple[str, str]
+    files: tuple[str, ...] = Field(min_length=1, max_length=200)
+    writable: tuple[str, ...] = Field(max_length=200)
+    public_test_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    grading_profile: Identifier
+
+
+class PaperBindingError(ValueError):
+    def __init__(self, code, field):
+        super().__init__(f"{code}: {field}")
+        self.code, self.field = code, field
+
+
+def require_match(condition, field):
+    if not condition:
+        raise PaperBindingError("MATERIAL_MISMATCH", field)
+
+
+def resolve_bound_versions(db, visible_ready_ids):
+    """Call only after the bank has checked the examiner's visibility and status."""
+    result = dict.fromkeys(visible_ready_ids)
+    rows = db.execute(
+        select(
+            PaperVersionBinding.question_version_id, PaperVersionBinding.stage
+        ).where(PaperVersionBinding.question_version_id.in_(result))
+    )
+    for version_id, stage in rows:
+        result[version_id] = PaperStageDefinition.model_validate(stage)
+    return result
+
+
+def _approved_materials(app):
+    key = "column-statistics"
+    definition = getattr(app.state, "datasette_definition", None)
+    resources = app.state.stage_resources
+    stage = (
+        next((s for s in definition.stages if s.key == key), None)
+        if definition
+        else None
+    )
+    if (
+        not stage
+        or not resources
+        or [p.key for p in stage.phases] != ["coding", "interview"]
+    ):
+        raise PaperBindingError("RELEASE_UNAVAILABLE", "workspace")
+    try:
+        spec = resources.specs[stage.resource_ref]
+        provider = app.state.exam_flow.questions
+        (task,) = provider.published_questions(
+            stage.task_version, stage.phases[0].question_ref
+        )
+        questions = provider.published_questions(
+            stage.task_version, stage.phases[1].question_ref
+        )
+        source = json.loads(os.environ["VIBEEVAL_DATASETTE_PAPER_SOURCES"])[
+            stage.task_version
+        ]
+        repo, commit = source["repository_id"], source["source_commit"]
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise PaperBindingError("RELEASE_UNAVAILABLE", "workspace") from exc
+    if (
+        spec.task_version != stage.task_version
+        or [q.id for q in questions] != ["q1", "q2"]
+        or not all(
+            q.body.strip() and q.answer_schema == {"type": "string", "maxLength": 1500}
+            for q in questions
+        )
+    ):
+        raise PaperBindingError("RELEASE_UNAVAILABLE", "candidate")
+    return stage, spec, repo, commit, task, questions
+
+
+def _test_methods(sources):
+    return {
+        (module, cls.name, method.name)
+        for module, text in sources.items()
+        for cls in ast.parse(text).body
+        if isinstance(cls, ast.ClassDef)
+        for method in cls.body
+        if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+
+def _objective_for(spec, task):
+    try:
+        objective = load_rule(
+            os.environ["VIBEEVAL_DATASETTE_GRADING_BUNDLE"],
+            spec.task_version,
+            spec.image_ref,
+        )
+        baseline = objective["baseline"]
+        methods = _test_methods(objective["sources"])
+        if (
+            not objective.get("rule_version")
+            or set(baseline) != set(spec.files)
+            or set(objective["writable"]) != set(spec.writable)
+            or baseline["README.md"].replace("\r\n", "\n")
+            != task.body.replace("\r\n", "\n")
+            or {"README.md", "tests/test_public.py"}.intersection(spec.writable)
+            or not all(
+                hashlib.sha256(baseline[p].encode()).hexdigest() == value
+                for p, value in spec.file_sha256.items()
+            )
+            or not all(
+                (c["module"], c["case"], c["method"]) in methods
+                for c in objective["criteria"]
+            )
+            or not {"column-statistics-public.py", "column-statistics-private.py"}
+            <= {c["module"] for c in objective["criteria"]}
+            or baseline["tests/test_public.py"]
+            != objective["sources"]["column-statistics-public.py"]
+        ):
+            raise ValueError("inconsistent grading resources")
+    except (
+        KeyError,
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        SyntaxError,
+    ) as exc:
+        raise PaperBindingError("GRADING_UNAVAILABLE", "grading") from exc
+    return objective
+
+
+def bind_datasette_version(db, app, imported: DatasetteImport) -> PaperStageDefinition:
+    """The caller owns visibility, import status, commit and rollback."""
+    data = DatasetteImport.model_validate(imported)
+    require_match(bool(data.title.strip()) and "\x00" not in data.title, "title")
+    version_id = data.question_version_id
+    values = data.model_dump(mode="json")
+    for field in ("files", "writable"):
+        values[field].sort()
+    values["task_text"] = data.task_text.replace("\r\n", "\n")
+    values["interview"] = [s.replace("\r\n", "\n") for s in data.interview]
+    fingerprint = digest(values)
+
+    def existing(row):
+        if row.input_sha256 != fingerprint:
+            raise PaperBindingError("VERSION_CONFLICT", "question_version_id")
+        return PaperStageDefinition.model_validate(row.stage)
+
+    row = db.get(PaperVersionBinding, version_id)
+    if row is not None:
+        return existing(row)
+
+    stage, spec, repo, commit, task, questions = _approved_materials(app)
+    require_match(data.repository_id == repo, "source.repository")
+    require_match(data.source_commit == commit, "source.commit")
+    require_match(
+        values["task_text"] == task.body.replace("\r\n", "\n"), "candidate.task"
+    )
+    require_match(
+        values["interview"] == [q.body.replace("\r\n", "\n") for q in questions],
+        "candidate.interview",
+    )
+    require_match(values["files"] == sorted(spec.files), "workspace.files")
+    require_match(values["writable"] == sorted(spec.writable), "workspace.writable")
+    objective = _objective_for(spec, task)
+    require_match(data.grading_profile == objective["rule_version"], "grading.profile")
+    require_match(
+        data.public_test_sha256 == objective["modules"]["column-statistics-public.py"],
+        "candidate.public_test",
+    )
+    check_image = getattr(app.state.stage_resources.sandbox, "check_paper_image", None)
+    if not callable(check_image):
+        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image")
+    try:
+        ready = check_image(spec.image_ref)
+    except (SandboxOperationFailed, TimeoutError, OSError) as exc:
+        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image") from exc
+    if not ready:
+        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image")
+
+    answers = [q.model_dump(mode="json") for q in questions]
+    public, phases = {}, []
+    for phase, items in zip(
+        stage.phases, ([task.model_dump(mode="json")], answers), strict=True
+    ):
+        reference = digest(items)
+        public[reference] = items
+        phases.append(phase.model_copy(update={"question_ref": reference}))
+    marking = PaperRule(
+        questions_sha256=digest(answers),
+        objective_sha256=objective["fingerprint"],
+        criteria=tuple(
+            AnswerCriterion(
+                key=key,
+                label=c["anchor"],
+                maximum=c["maximum"],
+                evidence_required=c["evidence_required"],
+                answer_id=qid,
+            )
+            for qid, criteria in interview_sections(stage.key, answers).items()
+            for key, c in criteria.items()
+        ),
+    )
+    spec_json = spec.model_dump(mode="json")
+    bound = PaperStageDefinition.model_validate(
+        {
+            **stage.model_dump(),
+            "phases": phases,
+            "title": data.title,
+            "question_version_id": version_id,
+            "kind": data.kind,
+            "repository_id": repo,
+            "source_commit": commit,
+            "resource_ref": "paper-resource:" + digest(spec_json),
+            "grading_ref": "paper-rule:" + marking.fingerprint,
+            "public_test_profile": "datasette_unittest_v1",
+        }
+    )
+    db.execute(
+        insert(PaperVersionBinding)
+        .values(
+            question_version_id=version_id,
+            input_sha256=fingerprint,
+            stage=bound.model_dump(mode="json"),
+            spec=spec_json,
+            questions=public,
+            marking=marking.model_dump(mode="json"),
+            objective=objective,
+        )
+        .on_conflict_do_nothing(index_elements=["question_version_id"])
+    )
+    return existing(db.get(PaperVersionBinding, version_id))
