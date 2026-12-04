@@ -1,17 +1,41 @@
 export type Receipt = { id: string; close_reason: string }
-export type Stage = { id: string; title: string; status: string; receipt: Receipt | null }
+export type QuestionKind = 'repository_understanding' | 'code_review' | 'feature_extension' | 'bug_fix'
+export type Stage = {
+  id: string; key?: string; kind?: QuestionKind; title: string; status: string; receipt: Receipt | null
+}
+export type CurrentStage = Omit<Stage, 'receipt'> & { ordinal?: number }
+
+const legacyKinds: Record<string, QuestionKind> = {
+  'tinydb-understanding': 'repository_understanding',
+  'tinydb-review': 'code_review',
+  'column-statistics': 'feature_extension',
+  'facet-pagination': 'bug_fix',
+  practice: 'feature_extension',
+}
+
+export function questionKind(stage: Pick<Stage, 'kind' | 'key'>): QuestionKind | null {
+  return stage.kind ?? (stage.key ? legacyKinds[stage.key] ?? null : null)
+}
+
+export function isReadingKind(kind: QuestionKind | null) {
+  return kind === 'repository_understanding' || kind === 'code_review'
+}
+
+export function isProgrammingKind(kind: QuestionKind | null) {
+  return kind === 'feature_extension' || kind === 'bug_fix'
+}
 export type Attempt = {
   attempt_id: string; status: string; server_now: number; state_version: number
   transition_deadline_at: number | null; error_code: string | null
   next_action: 'finish_phase' | 'submit_stage' | 'submit_exam' | null
-  current_stage: { id: string; key: string; ordinal?: number; status: string; title: string }
+  current_stage: CurrentStage
   current_phase: { id: string; key: string; title: string; status: string; deadline_at: number | null }
   capabilities: string[]; stages: Stage[]
 }
 
 export function stageTitle(state: Attempt) {
   const ordinal = state.current_stage.ordinal ?? state.stages.findIndex(item => item.id === state.current_stage.id) + 1
-  return ordinal > 0 ? `第 ${ordinal} 题 / ${state.current_stage.title}` : state.current_stage.title
+  return ordinal > 0 ? `第 ${ordinal} / ${state.stages.length} 题 · ${state.current_stage.title}` : state.current_stage.title
 }
 
 export class RequestError extends Error {

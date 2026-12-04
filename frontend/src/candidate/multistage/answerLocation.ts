@@ -4,7 +4,6 @@ export type ReferenceTab = 'files' | 'notes' | 'evidence'
 
 // Navigation belongs to one browser tab, attempt and phase. Answers and evidence come from the server.
 export function locationKey(state: Attempt, phase = state.current_phase.id) {
-  if (state.current_stage.key !== 'column-statistics') return null
   return ['vibeeval', 'answer-view', state.attempt_id, state.current_stage.id, phase].map(encodeURIComponent).join(':')
 }
 
