@@ -15,7 +15,7 @@ const kinds: Record<string, string> = {
 type Task = { id: string; created_at: number };
 type Item = {
   task_id: string; item_key: string; title: string; kind: string; repository: string;
-  source_version: string; status: 'imported' | 'failed'; message: string;
+  source_version: string; status: 'imported' | 'failed'; message: string; selectable: boolean; question_version_id: string | null;
 };
 type Home = { tasks: Task[]; questions: Item[] };
 type Detail = Task & { items: Item[] };
@@ -40,8 +40,19 @@ async function readFailure(response: Response) {
   throw new ApiError(response.status, typeof payload.detail === 'string' ? payload.detail : '请求未完成，请重试。');
 }
 
-export default function QuestionAuthoring({ taskId, onNavigate, onExpired }: {
+function safeReturn(search: string) {
+  const value = new URLSearchParams(search).get('return_to');
+  if (!value?.startsWith('/') || value.startsWith('//')) return null;
+  try {
+    const url = new URL(value, window.location.origin);
+    if (url.origin !== window.location.origin || !['/admin/r2', '/admin/r2/rooms', '/admin/r2/questions'].includes(url.pathname)) return null;
+    return url.pathname + url.search;
+  } catch { return null; }
+}
+
+export default function QuestionAuthoring({ taskId, search, onNavigate, onExpired }: {
   taskId: string | null;
+  search: string;
   onNavigate: (url: string) => void;
   onExpired: () => void;
 }) {
@@ -92,11 +103,13 @@ export default function QuestionAuthoring({ taskId, onNavigate, onExpired }: {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  const returnTo = safeReturn(search);
+  const returnQuery = returnTo ? `?${new URLSearchParams({ return_to: returnTo })}` : '';
   const recordedItems = task?.items.map(item =>
     `- ${item.item_key} · ${item.status === 'imported' ? '已入库，新增题目请换编号' : '待修正，原因见任务页'}`
   ).join('\n');
   const launch = taskId
-    ? `请读取命题 Skill 中的 SKILL.md，帮我规划本次出题。\n任务编号：${taskId}\n上传页面：${window.location.origin}${page}/${taskId}\n我会告诉你想用的仓库、版本和考查内容。每道题使用独立题目编号，完成后单独成包。修正上传失败的题时沿用原编号。${recordedItems ? `\n\n以下是平台状态记录：\n${recordedItems}` : ''}`
+    ? `请读取命题 Skill 中的 SKILL.md，帮我规划本次出题。\n任务编号：${taskId}\n上传页面：${window.location.origin}${page}/${taskId}${returnQuery}\n我会告诉你想用的仓库、版本和考查内容。每道题使用独立题目编号，完成后单独成包。修正上传失败的题时沿用原编号。${recordedItems ? `\n\n以下是平台状态记录：\n${recordedItems}` : ''}`
     : '';
 
   return <section className="examiner-rooms">
@@ -104,7 +117,7 @@ export default function QuestionAuthoring({ taskId, onNavigate, onExpired }: {
       <div><h1>{taskId ? '出题任务' : '我的题库'}</h1>
         <p>{taskId ? '在自己的 Agent 中完成命题，再回到这里逐题上传。' : '创建出题任务，或继续处理此前上传的题目。'}</p>
       </div>
-      <a href={taskId ? page : '/admin/r2'}>{taskId ? '返回我的题库' : '返回考试房间'}</a>
+      <a href={taskId ? page + returnQuery : '/admin/r2/questions?scope=mine'}>{taskId ? '返回出题任务列表' : '返回我的题库'}</a>
     </div>
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
@@ -116,18 +129,18 @@ export default function QuestionAuthoring({ taskId, onNavigate, onExpired }: {
         requestKey.current ||= crypto.randomUUID();
         const value = await api<Task>(authoring, { request_key: requestKey.current }, base);
         requestKey.current = '';
-        onNavigate(`${page}/${value.id}`);
+        onNavigate(`${page}/${value.id}${returnQuery}`);
       })}>新建出题任务</button></p>
       <section className="examiner-card">
         <h2>出题任务</h2>
         {home.tasks.length ? <ul>{home.tasks.map(item => <li key={item.id}>
-          <a href={`${page}/${item.id}`}>继续任务 · {date(item.created_at)}</a> <small>{item.id.slice(-8)}</small>
+          <a href={`${page}/${item.id}${returnQuery}`}>继续任务 · {date(item.created_at)}</a> <small>{item.id.slice(-8)}</small>
         </li>)}</ul> : <p>还没有出题任务。</p>}
       </section>
       <section className="examiner-card">
         <h2>已入库的题目</h2>
         {home.questions.length ? <ul>{home.questions.map(item => <li key={`${item.task_id}/${item.item_key}`}>
-          <a href={`${page}/${item.task_id}`}>{item.title}</a> · {kinds[item.kind]} · 待接入组卷
+          <a href={`${page}/${item.task_id}${returnQuery}`}>{item.title}</a> · {kinds[item.kind]} · {item.selectable ? '可组卷' : '待接入组卷'}
         </li>)}</ul> : <p>还没有通过导入检查的题目。</p>}
       </section>
     </>}
@@ -180,11 +193,14 @@ export default function QuestionAuthoring({ taskId, onNavigate, onExpired }: {
         </form>
       </section>
       <section className="examiner-card">
-        <h2>3. 查看导入结果</h2>
+        <div className="examiner-heading"><h2>3. 查看导入结果</h2>
+          {returnTo && task.items.some(item => item.status === 'imported') && <a href={returnTo}>{new URL(returnTo, window.location.origin).pathname === '/admin/r2/questions' ? '返回题库' : '返回组卷'}</a>}
+        </div>
         {task.items.length ? <ul>{task.items.map(item => <li key={item.item_key}>
           <div><strong>{item.title}</strong>{item.kind && ` · ${kinds[item.kind]}`} · <code>{item.item_key}</code></div>
           {item.repository && <small>{item.repository} · <code title={item.source_version}>{item.source_version.slice(0, 12)}</code></small>}
-          <div>{item.status === 'imported' ? '已入库 · 待接入组卷' : `待修正 — ${item.message}`}</div>
+          <div>{item.status === 'imported' ? (item.selectable ? '已入库 · 可组卷' : '已入库 · 待接入组卷') : `待修正 — ${item.message}`}</div>
+          {item.question_version_id && <small>题目版本 <code>{item.question_version_id}</code></small>}
           {item.status === 'imported' && <button type="button" disabled={busy} onClick={() => void run(() => download(
             `${taskId}/items/${item.item_key}/package`, `${item.item_key}.zip`,
           ))}>下载已入库题包</button>}

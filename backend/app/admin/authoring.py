@@ -16,6 +16,7 @@ from app.admin.authoring_package import (
     MAX_UPLOAD,
     PackageError,
     PackageManifest,
+    question_version_id,
     read_package,
 )
 from app.admin.router import current_session
@@ -65,7 +66,7 @@ def task_summary(task):
     return {"id": task.task_id, "created_at": task.created_at}
 
 
-def item_summary(item):
+def item_summary(item, bank):
     return {
         "task_id": item.task_id,
         "item_key": item.item_key,
@@ -74,6 +75,8 @@ def item_summary(item):
         "repository": item.repository,
         "source_version": item.source_version,
         "status": item.status,
+        "selectable": bool(bank.stage_for(item)),
+        "question_version_id": question_version_id(item.content_sha256),
         "message": item.message,
     }
 
@@ -98,7 +101,10 @@ def list_tasks(request: Request, examiner=Depends(current_session)):
         return response(
             {
                 "tasks": [task_summary(t) for t in tasks],
-                "questions": [item_summary(i) for i in items],
+                "questions": [
+                    item_summary(i, request.app.state.imported_question_bank)
+                    for i in items
+                ],
             }
         )
 
@@ -152,16 +158,23 @@ def detail(task_id: str, request: Request, examiner=Depends(current_session)):
             .order_by(AuthoringItem.updated_at, AuthoringItem.item_key)
         )
         return response(
-            {**task_summary(task), "items": [item_summary(i) for i in items]}
+            {
+                **task_summary(task),
+                "items": [
+                    item_summary(i, request.app.state.imported_question_bank)
+                    for i in items
+                ],
+            }
         )
 
 
-def store_upload(db_factory, task_id, examiner, data):
+def store_upload(db_factory, task_id, examiner, data, bank):
     with db_factory() as db:
         owned_task(db, task_id, examiner)
     message = None
+    fingerprint = None
     try:
-        manifest = read_package(data)
+        manifest, fingerprint = read_package(data)
     except PackageError as error:
         if error.manifest is None:
             raise HTTPException(422, str(error)) from error
@@ -177,7 +190,9 @@ def store_upload(db_factory, task_id, examiner, data):
         if item is not None and item.status == "imported":
             if checksum != item.package_sha256:
                 raise HTTPException(409, "此题已入库。创建另一道题时请使用新的题目编号")
-            return item_summary(item)
+            if not item.content_sha256 and fingerprint:
+                item.content_sha256 = fingerprint
+            return item_summary(item, bank)
         if item is None:
             item = AuthoringItem(
                 task_id=task_id,
@@ -197,8 +212,9 @@ def store_upload(db_factory, task_id, examiner, data):
         item.message = message or "已存入私有题库，等待运行资源与评分接入"
         item.package_sha256 = checksum if message is None else None
         item.package = data if message is None else None
+        item.content_sha256 = fingerprint
         item.updated_at = int(time.time())
-        return item_summary(item)
+        return item_summary(item, bank)
 
 
 @router.post("/{task_id}/items")
@@ -209,7 +225,12 @@ async def upload(task_id: str, request: Request, examiner=Depends(current_sessio
             raise HTTPException(413, "题目 ZIP 不得超过 1 MiB")
         data.extend(chunk)
     item = await run_in_threadpool(
-        store_upload, factory(request), task_id, examiner.username, bytes(data)
+        store_upload,
+        factory(request),
+        task_id,
+        examiner.username,
+        bytes(data),
+        request.app.state.imported_question_bank,
     )
     return response(item, status=422 if item["status"] == "failed" else 200)
 

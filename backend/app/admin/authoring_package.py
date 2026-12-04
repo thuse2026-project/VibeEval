@@ -1,5 +1,7 @@
 """Validate a single authored item without fetching repositories or extracting files."""
 
+import hashlib
+import json
 import re
 from io import BytesIO
 from pathlib import PurePosixPath
@@ -9,6 +11,7 @@ from zlib import error as CompressionError
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+VERSION_PREFIX = "authq_"
 MAX_UPLOAD = 1024 * 1024
 MAX_EXPANDED = 4 * MAX_UPLOAD
 MAX_FILES = 64
@@ -154,6 +157,18 @@ def _check_document(archive, manifest):
         raise PackageError(f"QUESTION.md 缺少必备信息：{', '.join(missing)}", manifest)
 
 
+def question_version_id(fingerprint):
+    return VERSION_PREFIX + fingerprint if fingerprint else None
+
+
+def content_digest(manifest, files):
+    metadata = manifest.model_dump(exclude={"task_id", "item_key"})
+    entries = sorted((name, hashlib.sha256(data).hexdigest()) for name, data in files)
+    return hashlib.sha256(
+        json.dumps([metadata, entries], sort_keys=True).encode()
+    ).hexdigest()
+
+
 def read_package(data):
     manifest = None
     try:
@@ -161,8 +176,14 @@ def read_package(data):
             _check_archive(archive)
             manifest = _read_manifest(archive)
             _check_document(archive, manifest)
-            if archive.testzip() is not None:
-                raise PackageError("题目包有损坏文件", manifest)
+            fingerprint = content_digest(
+                manifest,
+                (
+                    (name, archive.read(name))
+                    for name in archive.namelist()
+                    if name != "manifest.json"
+                ),
+            )
     except (
         BadZipFile,
         OSError,
@@ -172,4 +193,4 @@ def read_package(data):
         CompressionError,
     ) as error:
         raise PackageError("无法读取题目 ZIP，请重新打包", manifest) from error
-    return manifest
+    return manifest, fingerprint

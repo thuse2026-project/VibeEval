@@ -3,16 +3,14 @@
 import os
 import tempfile
 from pathlib import Path
-from typing import Literal
 
 from exam_flow_support import Questions, definition
-from fastapi import Depends
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from stage_resource_support import Model, Sandbox, Terminals, spec
 from test_examiner_papers import SampleBank
 
 from app.admin.accounts import hash_password
-from app.admin.router import current_session
-from app.core.security import require_browser_header
 from app.db.session import get_session_factory
 from app.exam_flow import ExamFlowService, PostgresFlowStore
 from app.exam_flow.types import PhaseDefinition, PublicQuestion, digest
@@ -139,17 +137,9 @@ def preview():
     app.state.examiner_exam_definition = fixed
     app.state.stage_terminal_factory = Terminals()
 
-    @app.get(
-        "/api/v1/admin/r2/questions", dependencies=[Depends(require_browser_header)]
-    )
-    def questions(
-        scope: Literal["public", "mine"],
-        import_status: Literal["ready", "validating", "failed"] | None = None,
-        examiner=Depends(current_session),
-    ):
+    def list_versions(db, examiner, scope):
         versions = ["B-v2", "C-v2"] if scope == "public" else ["A-v2", "preparing"]
-        with factory() as db:
-            visible = bank.resolve_versions(db, examiner.username, versions)
+        visible = bank.resolve_versions(db, examiner, versions)
         items = []
         for version, stage in visible.items():
             if stage is None:
@@ -178,8 +168,23 @@ def preview():
                         }
                     ),
                 }
-            if import_status is None or item["import_status"] == import_status:
-                items.append(item)
-        return {"items": items}
+            items.append(item)
+        return items
 
+    bank.list_versions = list_versions
+
+    return app
+
+
+def site():
+    """Serve the built frontend on the same local origin as the fixture API."""
+    app = preview()
+    dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+
+    def index(rest=""):
+        return FileResponse(dist / "index.html", headers={"Cache-Control": "no-store"})
+
+    for route in ("/admin/r2", "/admin/r2/{rest:path}", "/entry", "/r2-workspace"):
+        app.add_api_route(route, index, methods=["GET"], include_in_schema=False)
     return app

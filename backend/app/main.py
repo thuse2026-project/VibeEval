@@ -10,6 +10,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .admin.accounts import load_accounts
 from .admin.authoring import router as authoring_router
+from .admin.authoring_bank import ImportedQuestionBank
+from .admin.authoring_bank import router as authoring_bank_router
 from .admin.evaluation import router as evaluation_router
 from .admin.four_stage import router as four_stage_router
 from .admin.overview import router as overview_router
@@ -56,6 +58,7 @@ def create_app(
     stage_agent_worker=False,
     question_bank=None,
     paper_rules=None,
+    approved_authoring_stages=None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
@@ -71,8 +74,14 @@ def create_app(
             await task
 
     app = FastAPI(title="VibeEval API", version="0.1.0", lifespan=lifespan)
-    app.state.question_bank = question_bank
     app.state.paper_rules = {} if paper_rules is None else paper_rules
+    bank = ImportedQuestionBank(
+        question_bank, approved_authoring_stages, app.state.paper_rules
+    )
+    app.state.imported_question_bank = bank
+    app.state.question_bank = (
+        bank if question_bank is not None or approved_authoring_stages else None
+    )
     app.state.auth = AuthState(load_accounts() if accounts is None else accounts)
     app.state.entry = (
         entry_store if entry_store is not None else configured_store(entry_db)
@@ -97,6 +106,7 @@ def create_app(
         and getattr(exam_flow.resources, "supports_stage_resources", False)
     ):
         app.state.stage_resources = exam_flow.resources
+    bank.resources = app.state.stage_resources
     app.state.stage_agent_worker = (
         StageAgentWorker(
             app.state.stage_resources, clock=app.state.stage_resources.clock
@@ -123,6 +133,7 @@ def create_app(
     app.include_router(stage_evaluation_router)
     app.include_router(examiner_rooms_router)
     app.include_router(authoring_router)
+    app.include_router(authoring_bank_router)
     app.include_router(four_stage_router)
     app.include_router(llm_router)
     app.include_router(entry_router)

@@ -81,6 +81,7 @@ class AuthoringItem(Base):
     status: Mapped[str] = mapped_column(String(12))
     message: Mapped[str] = mapped_column(Text)
     package_sha256: Mapped[str | None] = mapped_column(String(64))
+    content_sha256: Mapped[str | None] = mapped_column(String(64))
     package: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
     updated_at: Mapped[int] = mapped_column(BigInteger)
 
