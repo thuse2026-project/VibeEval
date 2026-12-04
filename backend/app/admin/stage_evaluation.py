@@ -99,6 +99,12 @@ def context(
                 "task_version": workspace.spec_json["task_version"],
                 "image": workspace.sandbox_image_ref,
             }
+            if metadata["definition"] == "r2-custom-paper":
+                metadata.update(
+                    question_version_id=stage["definition"]["question_version_id"],
+                    grading_ref=stage["definition"]["grading_ref"],
+                    definition_version=attempt.state_json["definition"]["version"],
+                )
         if answer_sheet_only or (allow_text and metadata["kind"] == "text"):
             exported = flow.export_submission(
                 metadata["session_id"], metadata["stage_id"]
@@ -385,6 +391,17 @@ def grading_job(
         if row is None:
             raise HTTPException(404, "该答卷尚未创建评分任务")
         return stage_jobs.view(row)
+
+
+@router.get("/submissions/{submission_id}/sealed-code")
+def sealed_code(
+    request: Request, submission_id: str, examiner=Depends(current_session)
+):
+    _, exported, _ = context(request, submission_id, examiner)
+    return {
+        "files": exported["files"],
+        "sha256": exported["content"]["artifact"]["sha256"],
+    }
 
 
 @router.get("/submissions/{submission_id}/answer-sheet")

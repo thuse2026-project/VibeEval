@@ -12,7 +12,7 @@ type Stage = { id: string; title: string; receipt: { id: string } | null; decisi
 type Quote = { objective: number; original_subjective: number; subjective: number; raw: number; cap: number | null; final: number };
 type Decision = { score: Quote; delta: number; reason: string; examiner: string; at: number; action: string };
 type Listing = { items: Room[]; next_cursor: string | null; meta: { can_create_paper?: boolean; current_template: { title: string; version: string; can_create: boolean } | null } };
-type Detail = { title: string; receipt: { id: string; kind: string }; submission: { summary?: { value: string }; phases: { questions?: { id: string; title: string; body: string }[]; answers: Record<string, { value: unknown }> }[] }; grading: { state: string; final?: number | null; message?: string; revision: string; maximum?: number; subjective?: number; objective?: { score: number; cap?: number | null; groups: { key: string; name?: string; score: number; max: number }[] }; manual_criteria?: { key: string; name?: string; max: number }[]; review?: { scores: Record<string, number>; evidence?: Record<string, string> }; changes?: { path: string; diff: string; truncated: boolean }[] }; decision: Decision | null };
+type Detail = { title: string; receipt: { id: string; kind: string }; submission: { question_version_id?: string; summary?: { value: string }; phases: { id: string; definition?: { title: string }; questions?: { id: string; title: string; body: string }[]; answers: Record<string, { value: unknown }> }[] }; grading: { state: string; final?: number | null; message?: string; revision: string; maximum?: number; subjective?: number; objective?: { score: number; cap?: number | null; groups: { key: string; name?: string; score: number; max: number }[] }; manual_criteria?: { key: string; name?: string; max: number }[]; review?: { scores: Record<string, number>; evidence?: Record<string, string> }; changes?: { path: string; diff: string; truncated: boolean }[] }; decision: Decision | null };
 type Event = { id: string; actor: string; kind: string; text?: string; occurred_at: number; conversation_id: string; status?: string; approval?: string; path?: string; diff_id?: string; exit_code?: number; tool?: string };
 const eventLabel = (event: Event) => {
   if (event.kind === 'approval') return event.status === 'approved' ? '批准执行' : event.status === 'rejected' ? '拒绝执行' : '审批结束';
@@ -22,6 +22,27 @@ const eventLabel = (event: Event) => {
 };
 type Timeline = { items: Event[]; next_cursor: number | null; conversations: { id: string; title: string }[] };
 type Diff = { diff: string; truncated: boolean; next_cursor: number | null };
+
+type SealedCode = { files: { path: string; content: string }[]; sha256: string };
+
+function PaperCode({ receiptId, onExpired }: { receiptId: string; onExpired: () => void }) {
+  const [code, setCode] = useState<SealedCode | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function load() {
+    setBusy(true); setError('');
+    try { setCode(await request<SealedCode>(`submissions/${receiptId}/sealed-code`)); }
+    catch (e) {
+      if (e instanceof ApiError && e.status === 401) onExpired();
+      else setError(e instanceof Error ? e.message : '读取封存代码失败');
+    } finally { setBusy(false); }
+  }
+  return <section className="examiner-card"><h3>本题封存代码</h3>
+    {code ? code.files.map(file => <details key={file.path}><summary>{file.path}</summary><pre>{file.content}</pre></details>)
+      : <button disabled={busy} onClick={() => void load()}>{busy ? '正在读取…' : '查看封存文件'}</button>}
+    {error && <p role="alert">{error}</p>}
+  </section>;
+}
 
 export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomId: string | null; onNavigate: (p: string) => void; onExpired: () => void }) {
   const [list, setList] = useState<Listing | null>(null);
@@ -139,18 +160,21 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
         {tab === 'grades' ? <>
         <section className="examiner-card">
         <h3>考生答卷</h3>
-        {detail.submission.phases.flatMap(phase => (phase.questions ?? []).map(question => <details key={question.id}>
-          <summary>{question.title}</summary><pre>{question.body}</pre>
+        {detail.submission.question_version_id && <p>题目版本 {detail.submission.question_version_id}</p>}
+        {detail.submission.phases.flatMap(phase => (phase.questions ?? []).map(question => <details key={phase.id + ":" + question.id}>
+          <summary>{detail.submission.question_version_id && phase.definition && phase.definition.title + ' · '}{question.title}</summary><pre>{question.body}</pre>
           {phase.answers[question.id] && <pre>{typeof phase.answers[question.id].value === 'string' ? String(phase.answers[question.id].value) : JSON.stringify(phase.answers[question.id].value, null, 2)}</pre>}
         </details>))}
         {detail.submission.summary?.value && <p>提交说明：{detail.submission.summary.value}</p>}
         </section>
+        {detail.submission.question_version_id && detail.receipt.kind === 'code' &&
+          <PaperCode key={detail.receipt.id} receiptId={detail.receipt.id} onExpired={onExpired} />}
         <section className="examiner-card">
         <h3>评分</h3>
         {detail.grading.objective && <dl className="examiner-points">{detail.grading.objective.groups.map(part => <div key={part.key}><dt>{part.name ?? part.key}</dt><dd>{part.score} / {part.max}</dd></div>)}</dl>}
         {detail.grading.review && <dl className="examiner-points">{detail.grading.manual_criteria?.map(part => <div key={part.key}><dt>{part.name ?? part.key}{detail.grading.review?.evidence?.[part.key] && <small>{detail.grading.review.evidence[part.key]}</small>}</dt><dd>{detail.grading.review?.scores[part.key]} / {part.max}</dd></div>)}</dl>}
         {detail.grading.state !== 'scored' && <p>{detail.grading.message ?? '评分尚未齐全'}</p>}
-        {detail.grading.state === 'four_stage' ? <a href={`/admin/r2/four/${detail.receipt.id}?room=${encodeURIComponent(roomId)}`}>进入四题评定与发布</a> : detail.receipt.kind === 'code' && <a href={`/admin/r2/submissions/${detail.receipt.id}`}>查看评测与评分来源</a>}
+        {detail.grading.state === 'four_stage' ? <a href={`/admin/r2/four/${detail.receipt.id}?room=${encodeURIComponent(roomId)}`}>进入四题评定与发布</a> : !detail.submission.question_version_id && detail.receipt.kind === 'code' && <a href={`/admin/r2/submissions/${detail.receipt.id}`}>查看评测与评分来源</a>}
         {detail.grading.changes?.map(change => <details key={change.path}><summary>最终差异 · {change.path}</summary><pre>{change.diff}</pre>{change.truncated && <p>差异已截断</p>}</details>)}
         </section>
         </> : <section className="examiner-card">

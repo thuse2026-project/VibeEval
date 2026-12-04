@@ -7,6 +7,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from exam_flow_support import Questions, Resources, definition
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.admin.accounts import hash_password
@@ -14,6 +15,7 @@ from app.db.session import get_session_factory
 from app.exam_flow import ExamFlowService, PostgresFlowStore
 from app.exam_flow.types import PaperStageDefinition
 from app.exams.postgres import PostgresEntryStore
+from app.grading.stage_jobs import create_job
 from app.main import create_app
 
 
@@ -44,6 +46,25 @@ class SampleBank:
             for v in versions
             if v in self.stages and (examiner == "author" or v in {"B", "C"})
         }
+
+
+class GradingBindingTests(unittest.TestCase):
+    def test_rejects_mismatched_question_or_rule_before_creating_job(self):
+        content = {
+            "definition": "r2-custom-paper",
+            "definition_version": "paper-v1",
+            "task_version": "task-a",
+            "question_version_id": "A",
+            "grading_ref": "rule-a",
+        }
+        for field in content:
+            with self.subTest(field=field), self.assertRaises(HTTPException) as error:
+                create_job(
+                    {**content, field: "other"},
+                    {"content": content, "receipt": {}},
+                    None,
+                )
+            self.assertEqual(error.exception.status_code, 409)
 
 
 @unittest.skipUnless(
