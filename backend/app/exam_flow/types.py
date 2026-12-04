@@ -78,12 +78,27 @@ class StageDefinition(Contract):
         return self
 
 
+QuestionKind = Literal[
+    "repository_understanding", "code_review", "feature_extension", "bug_fix"
+]
+
+
+class PaperStageDefinition(StageDefinition):
+    question_version_id: Identifier
+    kind: QuestionKind
+    repository_id: str = Field(min_length=1)
+    source_commit: str = Field(min_length=1)
+    grading_ref: str = Field(min_length=1)
+
+
 class ExamDefinition(Contract):
     key: Identifier
     version: Identifier
     title: str = Field(min_length=1, max_length=200)
     transition_seconds: int = Field(strict=True, default=60, ge=0, le=3600)
-    stages: tuple[StageDefinition, ...] = Field(min_length=1, max_length=16)
+    stages: tuple[PaperStageDefinition | StageDefinition, ...] = Field(
+        min_length=1, max_length=16
+    )
 
     @model_validator(mode="after")
     def unique_keys(self):
@@ -219,7 +234,7 @@ class StageState(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: Identifier
     workspace_id: Identifier
-    definition: StageDefinition
+    definition: PaperStageDefinition | StageDefinition
     phases: list[PhaseState]
     phase_index: int = 0
     status: Literal[

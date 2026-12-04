@@ -50,8 +50,23 @@ def view(row):
 
 def create_job(metadata, exported, resources, *, event_ids=None):
     receipt, content = exported["receipt"], exported["content"]
-    if content["definition"] != "r2-four-stage":
-        raise HTTPException(409, "评分任务仅支持四题版答卷")
+    if metadata.get("definition", content["definition"]) != content["definition"]:
+        raise HTTPException(409, "封存答卷与本场试卷不一致")
+    binding = {}
+    if content["definition"] == "r2-custom-paper":
+        for field in (
+            "question_version_id",
+            "grading_ref",
+            "definition_version",
+            "task_version",
+        ):
+            if not metadata.get(field) or metadata[field] != content.get(field):
+                raise HTTPException(409, "封存答卷与本场题目版本或评分依据不一致")
+        binding = {
+            field: content[field] for field in ("question_version_id", "grading_ref")
+        }
+    elif content["definition"] != "r2-four-stage":
+        raise HTTPException(409, "该考试未配置按题评分任务")
     if (
         receipt["id"] != metadata["submission_id"]
         or content["stage_id"] != metadata["stage_id"]
@@ -59,6 +74,7 @@ def create_job(metadata, exported, resources, *, event_ids=None):
     ):
         raise HTTPException(409, "答卷内容与封存回执不一致")
     basis = {
+        **binding,
         "definition_version": content["definition_version"],
         "task_version": content["task_version"],
         "stage_id": content["stage_id"],

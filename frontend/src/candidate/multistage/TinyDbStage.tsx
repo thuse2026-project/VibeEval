@@ -394,7 +394,7 @@ export function TinyDbStage({
   return <AnswerWorkspace navigation={navigation} state={state} remaining={remaining} busy={locked} submit={finish}
     questions={problems} active={q?.id ?? ''} select={id => selectQuestion(problems.findIndex(p => p.id === id))}
     answered={id => { const v = values[id]; return typeof v === 'string' ? !!v.trim() : !!v && v.conclusion !== 'undecided' }}
-    alerts={alerts} initialNotes={readNotes} notes={readNotes ? String(values.notes ?? '') : undefined} files={<ReadonlyFiles phase={phase} initialPath={state.current_stage.key === 'tinydb-review' ? 'repository/tinydb/table.py' : undefined} />}>
+    alerts={alerts} initialNotes={readNotes} notes={readNotes ? String(values.notes ?? '') : undefined} files={<ReadonlyFiles phase={phase} />}>
     <fieldset disabled={!loaded || busy || remaining <= 0}>{q && (
             <section key={q.id} className="reading-answer">
               <h1>{q.title}</h1>

@@ -13,6 +13,7 @@ from .types import (
     FlowError,
     FlowState,
     Operation,
+    PaperStageDefinition,
     PhaseContext,
     PhaseState,
     PublicQuestion,
@@ -509,6 +510,9 @@ class ExamFlowService:
                     else result.model_dump(mode="json", exclude_none=True)
                 ),
             }
+            if isinstance(stage.definition, PaperStageDefinition):
+                content["question_version_id"] = stage.definition.question_version_id
+                content["grading_ref"] = stage.definition.grading_ref
             stage.submission = content
             stage.receipt = Receipt(
                 id=identifier("submission"),
@@ -624,6 +628,7 @@ class ExamFlowService:
             "current_stage": {
                 "id": state.stage.id,
                 "key": state.stage.definition.key,
+                "kind": getattr(state.stage.definition, "kind", None),
                 "ordinal": state.stage_index + 1,
                 "title": state.stage.definition.title,
                 "status": state.stage.status,
@@ -658,6 +663,7 @@ class ExamFlowService:
                 {
                     "id": s.id,
                     "ordinal": i + 1,
+                    "kind": getattr(s.definition, "kind", None),
                     "title": s.definition.title,
                     "status": s.status,
                     "receipt": s.receipt.model_dump(mode="json") if s.receipt else None,

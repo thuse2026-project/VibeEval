@@ -104,3 +104,10 @@
 .examiner-list td small { display: block; }
 .examiner-list .examiner-token td { background: var(--soft); }
 .examiner-token code { display: inline-block; margin-right: 10px; color: var(--accent); font: 13px var(--type-mono); }
+
+.paper-fieldset { width: min(100%, 46rem); min-width: 0; box-sizing: border-box; padding: 12px; border: 1px solid var(--line); }
+.paper-picker { display: grid; gap: 10px; }
+.paper-picker ul, .paper-picker ol { display: grid; gap: 6px; list-style: none; margin: 0; padding: 0; }
+.paper-picker li { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.paper-picker li small { display: block; }
+.paper-picker li div { display: flex; gap: 4px; }

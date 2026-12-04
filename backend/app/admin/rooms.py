@@ -9,10 +9,11 @@ from contextlib import contextmanager
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, text
 
 from app.admin import stage_evaluation as grading
+from app.admin.papers import Paper, build_exam
 from app.admin.router import current_session
 from app.core.security import require_browser_header
 from app.db.models import (
@@ -101,7 +102,9 @@ def attach_room(entry, flow, admitted):
         room = db.get(ExaminerRoom, room_id)
         if room is None:
             return False
-        config = ExamDefinition.model_validate(room.definition)
+        saved = dict(room.definition)
+        saved.pop("paper", None)
+        config = ExamDefinition.model_validate(saved)
     if not flow.manages(admitted["session_id"]):
         flow.attach(admitted["session_id"], config)
     return True
@@ -161,8 +164,15 @@ class CreateRoom(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     candidate_name: str = Field(min_length=1, max_length=80)
     admission_expires_at: int
-    template_version: str = Field(pattern=r"^[a-f0-9]{64}$")
+    template_version: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    paper: Paper | None = None
     request_key: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+
+    @model_validator(mode="after")
+    def one_exam_source(self):
+        if (self.template_version is None) == (self.paper is None):
+            raise ValueError("请选择固定试卷或自组试卷")
+        return self
 
 
 @router.get("")
@@ -224,6 +234,8 @@ def list_rooms(
         "items": rows[:limit],
         "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
         "meta": {
+            "can_create_paper": request.app.state.question_bank is not None
+            and len(os.environ.get("VIBEEVAL_ROOM_TOKEN_KEY", "").encode()) >= 32,
             "current_template": (
                 {
                     "title": config.title,
@@ -236,7 +248,7 @@ def list_rooms(
                 }
                 if config
                 else None
-            )
+            ),
         },
     }
 
@@ -258,9 +270,17 @@ def create_room(
             )
         )
         if previous is None:
-            config = definition(request)
-            if config is None or template_version(config) != body.template_version:
-                raise HTTPException(409, "试卷版本有变，请刷新并核对后创建")
+            if body.paper is not None:
+                config = build_exam(
+                    body.paper, request.app.state.question_bank, db, examiner.username
+                )
+            else:
+                config = definition(request)
+                if config is None or template_version(config) != body.template_version:
+                    raise HTTPException(409, "试卷版本有变，请刷新并核对后创建")
+            snapshot = config.model_dump(mode="json")
+            if body.paper is not None:
+                snapshot["paper"] = body.paper.model_dump(mode="json")
             if not now < body.admission_expires_at <= now + 365 * 86400:
                 raise HTTPException(422, "入场截止须在未来一年内")
             room_id = "room_" + uuid4().hex
@@ -286,7 +306,7 @@ def create_room(
                     creator=examiner.username,
                     request_key=body.request_key,
                     created_at=now,
-                    definition=config.model_dump(mode="json"),
+                    definition=snapshot,
                 )
             )
             db.flush()
@@ -294,10 +314,17 @@ def create_room(
             room_id = previous.room_id
         row = room_row(db, room_id, examiner)
         room, invite, _, _ = row
-        if (invite.candidate_name, invite.expires_at, digest(room.definition)) != (
-            body.candidate_name,
-            body.admission_expires_at,
-            body.template_version,
+        if "paper" in room.definition:
+            same_selection = (
+                body.paper is not None
+                and body.paper.model_dump(mode="json") == room.definition["paper"]
+            )
+        else:
+            same_selection = body.template_version == digest(room.definition)
+        if (
+            invite.candidate_name != body.candidate_name
+            or invite.expires_at != body.admission_expires_at
+            or not same_selection
         ):
             raise HTTPException(409, "创建请求已用于其他房间内容")
         item = summary(row, now)
@@ -375,6 +402,8 @@ def detail(room_id: str, request: Request, examiner=Depends(current_session)):
 
 
 def scores(request, stage):
+    if (stage.get("submission") or {}).get("definition") == "r2-custom-paper":
+        return {"state": "pending", "message": "已收到本题答卷，等待按题版本评阅"}
     if (stage.get("submission") or {}).get("definition") == "r2-four-stage":
         resources = request.app.state.stage_resources
         with resources.factory() as db:

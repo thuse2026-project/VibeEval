@@ -4,13 +4,21 @@ from typing import Literal
 
 from pydantic import JsonValue
 
-from .types import Capability, Contract, Identifier, PublicQuestion, Receipt
+from .types import (
+    Capability,
+    Contract,
+    Identifier,
+    PublicQuestion,
+    QuestionKind,
+    Receipt,
+)
 
 StageStatus = Literal["locked", "preparing", "ready", "active", "sealing", "submitted"]
 PhaseStatus = Literal["pending", "active", "closing", "closed"]
 
 
 class StageProgress(Contract):
+    kind: QuestionKind | None = None
     id: Identifier
     ordinal: int
     title: str
@@ -19,6 +27,7 @@ class StageProgress(Contract):
 
 
 class CurrentStage(Contract):
+    kind: QuestionKind | None = None
     id: Identifier
     key: Identifier
     ordinal: int
