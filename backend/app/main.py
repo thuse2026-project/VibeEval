@@ -9,6 +9,9 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from .admin.accounts import load_accounts
+from .admin.authoring import router as authoring_router
+from .admin.authoring_bank import ImportedQuestionBank
+from .admin.authoring_bank import router as authoring_bank_router
 from .admin.evaluation import router as evaluation_router
 from .admin.four_stage import router as four_stage_router
 from .admin.overview import router as overview_router
@@ -70,8 +73,12 @@ def create_app(
             await task
 
     app = FastAPI(title="VibeEval API", version="0.1.0", lifespan=lifespan)
-    app.state.question_bank = question_bank
     app.state.paper_rules = {} if paper_rules is None else paper_rules
+    bank = ImportedQuestionBank(question_bank)
+    app.state.imported_question_bank = bank
+    app.state.question_bank = (
+        bank if question_bank is not None or exam_flow is not None else None
+    )
     app.state.auth = AuthState(load_accounts() if accounts is None else accounts)
     app.state.entry = (
         entry_store if entry_store is not None else configured_store(entry_db)
@@ -121,6 +128,8 @@ def create_app(
     app.include_router(evaluation_router)
     app.include_router(stage_evaluation_router)
     app.include_router(examiner_rooms_router)
+    app.include_router(authoring_router)
+    app.include_router(authoring_bank_router)
     app.include_router(four_stage_router)
     app.include_router(llm_router)
     app.include_router(entry_router)

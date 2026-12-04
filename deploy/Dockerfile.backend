@@ -12,6 +12,7 @@ RUN python -m pip install --no-cache-dir -r requirements.txt -r requirements-gvi
     && mkdir -p /opt/vibeeval/runtime \
     && chown vibeeval:vibeeval /opt/vibeeval/runtime
 COPY backend/app ./app
+COPY .agents/skills/vibeeval-question-authoring ../.agents/skills/vibeeval-question-authoring
 COPY backend/migrations ./migrations
 COPY backend/alembic.ini ./
 USER 1000:1000

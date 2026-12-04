@@ -10,6 +10,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     String,
     Text,
@@ -56,6 +57,34 @@ class Invitation(Base):
     duration_minutes: Mapped[int] = mapped_column(Integer)
     expires_at: Mapped[int] = mapped_column(BigInteger)
     session: Mapped[ExamSession | None] = relationship(back_populates="invitation")
+
+
+class AuthoringTask(Base):
+    __tablename__ = "authoring_tasks"
+
+    task_id: Mapped[str] = mapped_column(String(39), primary_key=True)
+    creator: Mapped[str] = mapped_column(String(64), index=True)
+    created_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class AuthoringItem(Base):
+    __tablename__ = "authoring_items"
+
+    task_id: Mapped[str] = mapped_column(
+        ForeignKey("authoring_tasks.task_id"), primary_key=True
+    )
+    item_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    title: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(40))
+    repository: Mapped[str] = mapped_column(String(512))
+    source_version: Mapped[str] = mapped_column(String(71))
+    status: Mapped[str] = mapped_column(String(12))
+    message: Mapped[str] = mapped_column(Text)
+    package_sha256: Mapped[str | None] = mapped_column(String(64))
+    content_sha256: Mapped[str | None] = mapped_column(String(64))
+    binding_status: Mapped[str] = mapped_column(String(12), server_default="pending")
+    package: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    updated_at: Mapped[int] = mapped_column(BigInteger)
 
 
 class ExaminerRoom(Base):

@@ -7,6 +7,7 @@ import Detail from '../admin/submissions/Detail';
 import StageReview from '../admin/submissions/StageReview';
 import ExaminerRooms from '../admin/submissions/ExaminerRooms';
 import QuestionBank from '../admin/submissions/QuestionBank';
+import QuestionAuthoring from '../admin/submissions/QuestionAuthoring';
 import { bankPath } from '../admin/submissions/paperDraft';
 import { api, ApiError, type Examiner } from '../shared/api';
 import './style.css';
@@ -46,6 +47,8 @@ function App() {
   const fourId = pathname.match(/^\/admin\/r2\/four\/([^/]+)$/)?.[1] ?? null;
   const roomId = pathname.match(/^\/admin\/r2\/rooms\/([^/]+)$/)?.[1] ?? null;
   const bankAdmin = pathname === bankPath;
+  const authoringTask = pathname.match(/^\/admin\/r2\/authoring\/(author_[a-f0-9]{32})$/)?.[1] ?? null;
+  const authoringAdmin = pathname === '/admin/r2/authoring' || authoringTask !== null;
   const roomAdmin = pathname === '/admin/r2' || pathname === '/admin/r2/rooms' || roomId !== null;
   const stagedId = pathname.match(/^\/admin\/r2\/submissions\/([^/]+)$/)?.[1] ?? null;
   const source = new URLSearchParams(search).get('source') === 'demo' ? 'demo' : 'live';
@@ -113,7 +116,9 @@ function App() {
   const content = loading ? <div className="status-panel" role="status">正在确认登录状态…</div>
         : connectionError ? <div className="status-panel"><h1>暂时无法连接服务</h1><p role="alert">{connectionError}</p><button className="primary" onClick={() => void checkSession()}>重新连接</button></div>
         : user ? stagedAdmin
-          ? bankAdmin
+          ? authoringAdmin
+            ? <QuestionAuthoring key={user.username + ':' + (authoringTask ?? 'home')} taskId={authoringTask} search={search} onNavigate={navigate} onExpired={expireSession} />
+            : bankAdmin
             ? <QuestionBank key={user.username} account={user.username} search={search} onNavigate={navigate} onExpired={expireSession} />
             : roomAdmin
             ? <ExaminerRooms key={user.username + ':' + (roomId ?? 'list')} account={user.username} roomId={roomId} onNavigate={navigate} onExpired={expireSession} />

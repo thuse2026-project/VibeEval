@@ -7,10 +7,12 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
+from zipfile import ZipFile
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -249,6 +251,106 @@ class BindingTests(unittest.TestCase):
             self.assertIsNone(
                 db.get(PaperVersionBinding, self.data.question_version_id)
             )
+
+    def test_legacy_authoring_upload_retries_binding_on_same_version(self):
+        headers = {"X-VibeEval-Request": "1"}
+        admin = self.enterContext(TestClient(self.app, headers=headers))
+        self.assertTrue(
+            admin.post(
+                "/api/v1/admin/login",
+                json={"username": "author", "password": "fixture"},
+            ).is_success
+        )
+        root = "/api/v1/admin/r2/authoring"
+        task = admin.post(root, json={"request_key": str(uuid4())}).json()["id"]
+        document = (
+            Path(__file__).resolve().parents[2]
+            / "docs/examples/column-statistics-question.md"
+        ).read_text(encoding="utf-8")
+        manifest = {
+            "schema_version": 1,
+            "task_id": task,
+            "item_key": "column-statistics",
+            "title": "Datasette 业务拓展 · 补齐列统计 " + uuid4().hex,
+            "repository": "Datasette",
+            "kind": "feature_extension",
+            "source_version": "sha256:0e4fc9e17bc9e49077183b4a7fb9622fdad3e45718c09a485ce95fbdff084070",
+        }
+        output = BytesIO()
+        with ZipFile(output, "w") as archive:
+            archive.writestr("manifest.json", json.dumps(manifest))
+            archive.writestr("QUESTION.md", document)
+            files = self.release_files["column-statistics"]
+            archive.writestr("materials/README.md", files["README.md"])
+            archive.writestr(
+                "materials/test_public.py", files["tests/test_public.py"]
+            )
+        upload = f"{root}/{task}/items"
+
+        def submit():
+            reply = admin.post(upload, content=output.getvalue())
+            self.assertEqual(reply.status_code, 200, reply.text)
+            return reply.json()
+
+        pending = submit()
+        version = pending["question_version_id"]
+        self.assertRegex(version, r"^authq_[a-f0-9]{64}$")
+        self.assertEqual(pending["binding_status"], "pending")
+        catalogue = "/api/v1/admin/r2/questions?scope=mine&import_status=ready"
+
+        def ready_ids():
+            return [
+                q["question_version_id"] for q in admin.get(catalogue).json()["items"]
+            ]
+
+        self.assertNotIn(version, ready_ids())
+        reference = self.data.model_dump(
+            include={
+                "repository_id",
+                "source_commit",
+                "files",
+                "writable",
+                "grading_profile",
+            }
+        )
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {
+                    "VIBEEVAL_AUTHORING_DATASETTE_BINDINGS": json.dumps(
+                        {version: reference}
+                    )
+                },
+            )
+        )
+        self.sandbox.check_paper_image.return_value = False
+        self.assertIn("SANDBOX_UNAVAILABLE", submit()["message"])
+        self.assertNotIn(version, ready_ids())
+        self.sandbox.check_paper_image.return_value = True
+        ready = submit()
+        self.assertEqual(ready["question_version_id"], version)
+        self.assertEqual(ready["binding_status"], "ready", ready)
+        self.assertIn(version, ready_ids())
+        with self.factory() as db:
+            self.assertIsNotNone(db.get(PaperVersionBinding, version))
+            self.assertEqual(
+                self.app.state.question_bank.resolve_versions(db, "other", [version]),
+                {},
+            )
+        response = admin.post(
+            "/api/v1/admin/r2/rooms",
+            json={
+                "candidate_name": "进口版本联调",
+                "admission_expires_at": int(time.time()) + 3600,
+                "request_key": uuid4().hex,
+                "paper": {
+                    "same_repository_only": False,
+                    "items": [{"question_version_id": version}],
+                },
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["room"]["stage_count"], 1)
 
     def test_concurrent_retries_preserve_version(self):
         with ThreadPoolExecutor(2) as pool:

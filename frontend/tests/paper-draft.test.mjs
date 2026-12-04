@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bankUrl, composeUrl, loadDraft, removeDraft, saveDraft } from '../src/admin/submissions/paperDraft.ts';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+const source = readFileSync(new URL('../src/admin/submissions/paperDraft.ts', import.meta.url), 'utf8');
+const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } });
+const { bankUrl, composeUrl, loadDraft, removeDraft, saveDraft } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
 
 test('returning from authoring restores only this examiner’s draft and keeps question order and retry identity', () => {
   const data = new Map();

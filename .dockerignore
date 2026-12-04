@@ -1,5 +1,9 @@
 # Build contexts contain application sources only, never secrets or exam data.
 **
+!.agents/
+!.agents/skills/
+!.agents/skills/vibeeval-question-authoring/
+!.agents/skills/vibeeval-question-authoring/**
 !backend/
 !backend/app/
 !backend/app/**
