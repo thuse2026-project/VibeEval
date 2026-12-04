@@ -1,4 +1,4 @@
-"""Examiner-only four-stage marking and atomic publication of the four results."""
+"""Examiner marking and atomic publication for fixed and custom papers."""
 
 import time
 from typing import Annotated, Literal
@@ -19,6 +19,7 @@ from app.exam_flow.types import EvidenceCutoff, digest
 from app.grading import stage_jobs
 from app.grading.four_rules import material
 from app.grading.four_worker import propose, propose_process, unavailable_retry_after
+from app.grading.paper_rules import bound_rule
 from app.stage_resources.evidence import (
     page,
     related_approvals_and_operations,
@@ -89,17 +90,28 @@ def fixed_answer_scores(component, rubric):
 
 def load(request, sid, examiner):
     metadata, exported, resources = context(request, sid, examiner, allow_text=True)
-    if metadata["definition"] != "r2-four-stage":
-        raise HTTPException(409, "此入口仅适用于四题考试")
+    if metadata["definition"] == "r2-custom-paper":
+        rule = bound_rule(request, metadata)
+        questions, answers, rubric, interview = rule.material(
+            exported["content"], metadata["kind"] == "code"
+        )
+        metadata["objective_sha256"] = rule.objective_sha256
+        metadata["marking_rule_hash"] = rule.fingerprint
+    elif metadata["definition"] == "r2-four-stage":
+        questions, answers, rubric, interview = material(
+            exported["content"], metadata["stage_key"]
+        )
+    else:
+        raise HTTPException(409, "此考试未配置逐题评阅")
     job = stage_jobs.create_job(metadata, exported, resources)
-    questions, answers, rubric, interview = material(
-        exported["content"], metadata["stage_key"]
-    )
     return metadata, exported, resources, job, questions, answers, rubric, interview
 
 
-def revision(row, rubric):
-    return digest({"basis": row.basis, "components": row.components, "rubric": rubric})
+def revision(row, rubric, marking_rule_hash=None):
+    inputs = {"basis": row.basis, "components": row.components, "rubric": rubric}
+    if marking_rule_hash is not None:
+        inputs["marking_rule_hash"] = marking_rule_hash
+    return digest(inputs)
 
 
 def review_criteria(rubric, interview):
@@ -117,17 +129,46 @@ def review_criteria(rubric, interview):
     ]
 
 
-def exam_state(db, session_id):
+def score_inputs(job):
+    return digest(
+        {key: job.components.get(key) for key in ("objective", "answers", "process")}
+    )
+
+
+def exam_state(db, session_id, paper_rules=None):
     attempt = db.scalar(
         select(ExamFlowAttempt).where(ExamFlowAttempt.session_id == session_id)
     )
     stages = attempt.state_json["stages"]
     published = db.get(ExamGradePublication, session_id)
+    custom = attempt.state_json.get("definition", {}).get("key") == "r2-custom-paper"
+    if custom and published:
+        return {**published.record, "ready": True, "publication": published.record}
     rows = []
     for stage in stages:
         sid = (stage.get("receipt") or {}).get("id")
         job = db.get(StageGradingJob, sid) if sid else None
         review = job.components.get("examiner_review") if job else None
+        binding_changed = False
+        if custom and review:
+            definition = stage["definition"]
+            rule = (paper_rules or {}).get(
+                (definition["question_version_id"], definition["grading_ref"])
+            )
+            binding_changed = (
+                rule is None
+                or review.get("marking_rule_hash") != rule.fingerprint
+                or job.basis.get("question_version_id")
+                != definition["question_version_id"]
+                or job.basis.get("grading_ref") != definition["grading_ref"]
+                or job.basis.get("task_version") != definition["task_version"]
+                or job.basis.get("definition_version")
+                != attempt.state_json["definition"]["version"]
+                or job.basis.get("stage_id") != stage["id"]
+                or job.basis.get("content_sha256") != stage["receipt"]["content_sha256"]
+                or review.get("basis") != digest(job.basis)
+                or review.get("components_hash") != score_inputs(job)
+            )
         needs_gap_review = (
             review
             and not published
@@ -137,7 +178,11 @@ def exam_state(db, session_id):
         needs_new_review = (
             review
             and not published
-            and stage["definition"]["key"] in STAGES[2:]
+            and (
+                stage["definition"]["key"] in STAGES[2:]
+                or custom
+                and stage["definition"]["submission_kind"] == "code"
+            )
             and review.get("policy") != "fixed-answers-process-v1"
         )
         rows.append(
@@ -146,11 +191,15 @@ def exam_state(db, session_id):
                 submission_id=sid,
                 score=(
                     review["final"]
-                    if review and not needs_gap_review and not needs_new_review
+                    if review
+                    and not binding_changed
+                    and not needs_gap_review
+                    and not needs_new_review
                     else None
                 ),
                 needs_review=bool(
-                    needs_gap_review
+                    binding_changed
+                    or needs_gap_review
                     or needs_new_review
                     or (review and review["final"] is None)
                     or (
@@ -164,10 +213,12 @@ def exam_state(db, session_id):
         )
     ready = (
         attempt.state_json["status"] == "completed"
-        and [s["definition"]["key"] for s in stages] == STAGES
+        and bool(stages)
+        and (custom or [s["definition"]["key"] for s in stages] == STAGES)
         and all(r["score"] is not None for r in rows)
     )
     return dict(
+        total=round(sum(r["score"] for r in rows), 2) if ready else None,
         stages=rows,
         ready=ready,
         revision=digest(rows),
@@ -183,7 +234,11 @@ def materials(request: Request, sid: str, examiner=Depends(current_session)):
     rubric = review_criteria(rubric, interview)
     with resources.factory() as db:
         job = db.get(StageGradingJob, sid)
-        exam = exam_state(db, meta["session_id"])
+        exam = exam_state(
+            db,
+            meta["session_id"],
+            getattr(request.app.state, "paper_rules", None),
+        )
         return dict(
             metadata=meta,
             questions=questions,
@@ -204,7 +259,7 @@ def materials(request: Request, sid: str, examiner=Depends(current_session)):
                 if interview
                 else None
             ),
-            revision=revision(job, rubric),
+            revision=revision(job, rubric, meta.get("marking_rule_hash")),
             exam=exam,
             retry_unavailable_after=(
                 unavailable_retry_after(job.components["answers"])
@@ -306,7 +361,7 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
         row = db.get(StageGradingJob, sid, with_for_update=True)
         if db.get(ExamGradePublication, meta["session_id"]):
             raise HTTPException(409, "这场成绩已发布")
-        if revision(row, rubric) != body.revision:
+        if revision(row, rubric, meta.get("marking_rule_hash")) != body.revision:
             raise HTTPException(409, "分项或依据已更新，请刷新后核对")
         base_scores = {}
         if interview:
@@ -339,6 +394,16 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
             )
         ):
             raise HTTPException(409, "可信客观评测尚未完成")
+        if (
+            interview
+            and meta.get("definition") == "r2-custom-paper"
+            and (
+                objective.get("rule_sha256") != meta["objective_sha256"]
+                or objective.get("snapshot_sha256") != row.basis.get("code_sha256")
+                or objective.get("submission_id") != sid
+            )
+        ):
+            raise HTTPException(409, "客观分与本题封存代码或评分规则不一致")
         all_scores = {**base_scores, **body.scores}
         values = list(all_scores.values())
         raw = None
@@ -360,6 +425,9 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
             cap=cap,
             final=min(raw, cap) if raw is not None and cap is not None else raw,
         )
+        if meta.get("definition") == "r2-custom-paper":
+            result["components_hash"] = score_inputs(row)
+            result["marking_rule_hash"] = meta["marking_rule_hash"]
         if interview:
             result["policy"] = "fixed-answers-process-v1"
         previous = row.components.get("examiner_review")
@@ -389,8 +457,11 @@ def publish(
             .where(ExamFlowAttempt.session_id == meta["session_id"])
             .with_for_update()
         )
-        if attempt.state_json["definition"]["key"] != "r2-four-stage":
-            raise HTTPException(409, "此入口仅适用于四题考试")
+        if attempt.state_json["definition"]["key"] not in (
+            "r2-four-stage",
+            "r2-custom-paper",
+        ):
+            raise HTTPException(409, "此考试未配置整场发布")
         ids = [(s.get("receipt") or {}).get("id") for s in attempt.state_json["stages"]]
         db.scalars(
             select(StageGradingJob)
@@ -398,14 +469,19 @@ def publish(
             .order_by(StageGradingJob.submission_id)
             .with_for_update()
         ).all()
-        state = exam_state(db, meta["session_id"])
+        state = exam_state(
+            db,
+            meta["session_id"],
+            getattr(request.app.state, "paper_rules", None),
+        )
         if not state["ready"] or body.revision != state["revision"]:
-            raise HTTPException(409, "需要四题均已评定，且确认的四份成绩仍为当前版本")
+            raise HTTPException(409, "请逐题完成评定，并刷新核对本场最新成绩")
         if state["publication"]:
             return state["publication"]
         record = dict(
             revision=state["revision"],
             stages=state["stages"],
+            total=state["total"],
             examiner=examiner.username,
             published_at=int(time.time()),
         )

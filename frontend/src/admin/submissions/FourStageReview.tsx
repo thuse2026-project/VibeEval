@@ -52,7 +52,7 @@ type ProcessSuggestion = {
   review_note?: string;
 };
 type Material = {
-  metadata: { title: string; candidate_name: string; kind: string };
+  metadata: { question_version_id?: string; title: string; candidate_name: string; kind: string };
   revision: string;
   fixed_answers?: Record<string, number> | null;
   retry_unavailable_after?: number | null;
@@ -93,6 +93,7 @@ type Material = {
     stages: Stage[];
     revision: string;
     ready: boolean;
+    total?: number | null;
     publication: { examiner: string; published_at: number } | null;
   };
 };
@@ -303,7 +304,7 @@ export default function FourStageReview({
       <h2>本场考试</h2>
       <p>{data.exam.stages.filter(stage => stage.score != null).length} / {data.exam.stages.length} 已评</p>
       <ol className="review-stages">
-        {data.exam.stages.map((stage, index) => <li key={stage.title}>
+        {data.exam.stages.map((stage, index) => <li key={stage.submission_id ?? index}>
           {stage.submission_id
             ? <a aria-current={stage.submission_id === sid ? "page" : undefined} href={"/admin/r2/four/" + stage.submission_id + roomQuery}>
                 <b>{String(index + 1).padStart(2, "0")}</b><span>{stage.title}</span><small>{stage.score ?? "待评"}</small>
@@ -337,6 +338,7 @@ export default function FourStageReview({
       <header className="review-paper-heading">
         <p>{data.metadata.candidate_name}</p>
         <h1>{data.metadata.title}</h1>
+        {data.metadata.question_version_id && <p>题目版本 {data.metadata.question_version_id}</p>}
       </header>
       {error && <p className="flow-error" role="alert">{error}</p>}
       <div className="review-main">
@@ -615,13 +617,16 @@ export default function FourStageReview({
           </form>
           <section>
             <h2>整场发布</h2>
+            {data.exam.total != null && <p>整场总分 {data.exam.total} 分</p>}
+            {!data.exam.ready && <p>待评题目：{data.exam.stages.flatMap((stage, i) =>
+              stage.score == null ? [`第 ${i + 1} 题 · ${stage.title}`] : []).join("、")}</p>}
             {data.exam.publication ? (
               <p>已由 {data.exam.publication.examiner} 确认发布</p>
             ) : confirm ? (
               <>
-                <p>将锁定上方四份评定。考生端继续显示离场页。</p>
+                <p>发布后将锁定本场 {data.exam.stages.length} 道题的成绩。</p>
                 <button
-                  disabled={busy}
+                  disabled={busy || dirty || !data.exam.ready}
                   onClick={() =>
                     void action(path + "/publish", {
                       revision: data.exam.revision,
@@ -629,7 +634,7 @@ export default function FourStageReview({
                     })
                   }
                 >
-                  确认发布四题成绩
+                  确认发布整场成绩
                 </button>{" "}
                 <button onClick={() => setConfirm(false)}>返回核对</button>
               </>

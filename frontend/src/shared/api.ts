@@ -9,12 +9,13 @@ export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-export async function api<T>(path: string, body?: unknown, base = '/api/v1/admin', timeoutMs = 10000): Promise<T> {
+export async function api<T>(path: string, body?: unknown, base = '/api/v1/admin', timeoutMs = 10000, cache?: RequestCache): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`${base}/${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       credentials: 'same-origin',
+      cache,
       headers: { 'Content-Type': 'application/json', 'X-VibeEval-Request': '1' },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),

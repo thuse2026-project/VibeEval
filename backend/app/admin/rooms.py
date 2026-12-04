@@ -25,13 +25,10 @@ from app.db.models import (
     AgentOperation,
     AgentScope,
     ExamFlowAttempt,
-    ExamGradePublication,
     ExaminerRoom,
     ExaminerRoomReview,
     ExamSession,
     Invitation,
-    StageGradingJob,
-    StageWorkspace,
 )
 from app.exam_flow.types import ExamDefinition, digest
 from app.exams.postgres import PostgresEntryStore
@@ -216,11 +213,29 @@ def list_rooms(
             if item["exam_status"] != "completed":
                 continue
             _, _, session, attempt = room_row(db, item["id"], examiner)
-            if attempt.state_json["definition"]["key"] != "r2-four-stage":
+            if attempt.state_json["definition"]["key"] not in (
+                "r2-four-stage",
+                "r2-custom-paper",
+            ):
                 continue
-            grading_state = exam_state(db, session.session_id)
+            grading_state = exam_state(
+                db, session.session_id, request.app.state.paper_rules
+            )
             stages = grading_state["stages"]
             target = next((s for s in stages if s["score"] is None), stages[0])
+            review_id = target["submission_id"]
+            if attempt.state_json["definition"]["key"] == "r2-custom-paper":
+                target_stage = next(
+                    s
+                    for s in attempt.state_json["stages"]
+                    if s["receipt"]["id"] == review_id
+                )
+                d = target_stage["definition"]
+                if (
+                    d["question_version_id"],
+                    d["grading_ref"],
+                ) not in request.app.state.paper_rules:
+                    review_id = None
             item["grading"] = {
                 "graded": sum(s["score"] is not None for s in stages),
                 "total": len(stages),
@@ -228,7 +243,7 @@ def list_rooms(
                 "needs_review": any(
                     s["needs_review"] and s["score"] is None for s in stages
                 ),
-                "review_submission_id": target["submission_id"],
+                "review_submission_id": review_id,
             }
     return {
         "items": rows[:limit],
@@ -401,29 +416,40 @@ def detail(room_id: str, request: Request, examiner=Depends(current_session)):
         }
 
 
-def scores(request, stage):
-    if (stage.get("submission") or {}).get("definition") == "r2-custom-paper":
-        return {"state": "pending", "message": "已收到本题答卷，等待按题版本评阅"}
-    if (stage.get("submission") or {}).get("definition") == "r2-four-stage":
-        resources = request.app.state.stage_resources
-        with resources.factory() as db:
-            row = db.get(StageGradingJob, stage["receipt"]["id"])
-            review = row.components.get("examiner_review") if row else None
-            workspace = db.scalar(
-                select(StageWorkspace).where(StageWorkspace.stage_id == stage["id"])
-            )
-            published = (
-                db.get(ExamGradePublication, workspace.session_id)
-                if workspace
-                else None
-            )
+def scores(request, stage, db, session_id):
+    mode = (stage.get("submission") or {}).get("definition")
+    if mode in ("r2-four-stage", "r2-custom-paper"):
+        from app.admin.four_stage import exam_state
+
+        rules = request.app.state.paper_rules
+        exam = exam_state(db, session_id, rules)
+        result = next(
+            row
+            for row in exam["stages"]
+            if row["submission_id"] == stage["receipt"]["id"]
+        )
+        definition = stage["definition"]
+        if (
+            mode == "r2-custom-paper"
+            and (definition["question_version_id"], definition["grading_ref"])
+            not in rules
+        ):
+            return {
+                "state": "pending",
+                "final": result["score"],
+                "message": (
+                    "整场成绩已发布"
+                    if exam["publication"]
+                    else "本题评分材料尚未接入，可先核对封存答卷。"
+                ),
+            }
         return {
             "state": "four_stage",
-            "final": review["final"] if review else None,
+            "final": result["score"],
             "message": (
                 "整场成绩已发布"
-                if published
-                else "进入四题评定，核对分项并确认整场发布"
+                if exam["publication"]
+                else "进入评阅页核对本题分项和整场成绩"
             ),
         }
     if stage["receipt"]["kind"] != "code":
@@ -458,13 +484,18 @@ def stage_detail(
     room_id: str, stage_id: str, request: Request, examiner=Depends(current_session)
 ):
     with factory(request)() as db:
-        stage = find_stage(room_row(db, room_id, examiner), stage_id)
+        room = room_row(db, room_id, examiner)
+        stage = find_stage(room, stage_id)
         saved = db.get(ExaminerRoomReview, stage["receipt"]["id"])
         return {
             "title": stage["definition"]["title"],
             "receipt": stage["receipt"],
             "submission": stage["submission"],
-            "grading": saved.decision["basis"] if saved else scores(request, stage),
+            "grading": (
+                saved.decision["basis"]
+                if saved
+                else scores(request, stage, db, room[2].session_id)
+            ),
             "decision": saved.decision if saved else None,
         }
 
@@ -503,10 +534,11 @@ def preview_review(
     examiner=Depends(current_session),
 ):
     with factory(request)() as db:
-        stage = find_stage(room_row(db, room_id, examiner), stage_id)
+        room = room_row(db, room_id, examiner)
+        stage = find_stage(room, stage_id)
         if db.get(ExaminerRoomReview, stage["receipt"]["id"]):
             raise HTTPException(409, "该题复核已锁定")
-    return quote(scores(request, stage), body)
+        return quote(scores(request, stage, db, room[2].session_id), body)
 
 
 class Decision(Preview):
@@ -531,7 +563,8 @@ def lock_review(
     ):
         raise HTTPException(422, "确认原分的差值须为零，调分须填写理由")
     with factory(request).begin() as db:
-        stage = find_stage(room_row(db, room_id, examiner), stage_id)
+        room = room_row(db, room_id, examiner)
+        stage = find_stage(room, stage_id)
         sid = stage["receipt"]["id"]
         advisory_lock(db, sid)
         saved = db.get(ExaminerRoomReview, sid)
@@ -543,7 +576,7 @@ def lock_review(
             ):
                 return saved.decision
             raise HTTPException(409, "该题复核已锁定")
-        basis = scores(request, stage)
+        basis = scores(request, stage, db, room[2].session_id)
         value = {
             "score": quote(basis, body),
             "basis": basis,

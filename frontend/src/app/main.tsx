@@ -6,7 +6,9 @@ import Overview from '../admin/submissions/Overview';
 import Detail from '../admin/submissions/Detail';
 import StageReview from '../admin/submissions/StageReview';
 import ExaminerRooms from '../admin/submissions/ExaminerRooms';
+import QuestionBank from '../admin/submissions/QuestionBank';
 import QuestionAuthoring from '../admin/submissions/QuestionAuthoring';
+import { bankPath } from '../admin/submissions/paperDraft';
 import { api, ApiError, type Examiner } from '../shared/api';
 import './style.css';
 import { CandidateAppearance } from '../shared/components/CandidateAppearance';
@@ -44,9 +46,10 @@ function App() {
   const stagedAdmin = pathname === '/admin/r2' || pathname.startsWith('/admin/r2/');
   const fourId = pathname.match(/^\/admin\/r2\/four\/([^/]+)$/)?.[1] ?? null;
   const roomId = pathname.match(/^\/admin\/r2\/rooms\/([^/]+)$/)?.[1] ?? null;
-  const roomAdmin = pathname === '/admin/r2' || pathname === '/admin/r2/rooms' || roomId !== null;
+  const bankAdmin = pathname === bankPath;
   const authoringTask = pathname.match(/^\/admin\/r2\/authoring\/(author_[a-f0-9]{32})$/)?.[1] ?? null;
   const authoringAdmin = pathname === '/admin/r2/authoring' || authoringTask !== null;
+  const roomAdmin = pathname === '/admin/r2' || pathname === '/admin/r2/rooms' || roomId !== null;
   const stagedId = pathname.match(/^\/admin\/r2\/submissions\/([^/]+)$/)?.[1] ?? null;
   const source = new URLSearchParams(search).get('source') === 'demo' ? 'demo' : 'live';
   const expireSession = useCallback(() => {
@@ -72,11 +75,11 @@ function App() {
 
   useEffect(() => { void checkSession(); }, [checkSession]);
   useEffect(() => {
-    document.title = user ? (detailId ? '答卷详情 · VibeEval' : '管理首页 · VibeEval') : '考官登录 · VibeEval';
+    document.title = user ? (bankAdmin ? '题库 · VibeEval' : detailId ? '答卷详情 · VibeEval' : '管理首页 · VibeEval') : '考官登录 · VibeEval';
     if (loading || connectionError || detailId || stagedAdmin) return;
     if (user && pathname === '/admin/login') navigate(`/admin${search}`, true);
     else if (!user && pathname !== '/admin/login') navigate(`/admin/login${search}`, true);
-  }, [user, loading, connectionError, detailId, stagedAdmin, pathname, search, navigate]);
+  }, [user, loading, connectionError, detailId, stagedAdmin, bankAdmin, pathname, search, navigate]);
 
   useEffect(() => {
     if (!user) return;
@@ -114,9 +117,11 @@ function App() {
         : connectionError ? <div className="status-panel"><h1>暂时无法连接服务</h1><p role="alert">{connectionError}</p><button className="primary" onClick={() => void checkSession()}>重新连接</button></div>
         : user ? stagedAdmin
           ? authoringAdmin
-            ? <QuestionAuthoring key={authoringTask ?? 'home'} taskId={authoringTask} onNavigate={navigate} onExpired={expireSession} />
+            ? <QuestionAuthoring key={user.username + ':' + (authoringTask ?? 'home')} taskId={authoringTask} search={search} onNavigate={navigate} onExpired={expireSession} />
+            : bankAdmin
+            ? <QuestionBank key={user.username} account={user.username} search={search} onNavigate={navigate} onExpired={expireSession} />
             : roomAdmin
-            ? <ExaminerRooms key={roomId ?? 'list'} roomId={roomId} onNavigate={navigate} onExpired={expireSession} />
+            ? <ExaminerRooms key={user.username + ':' + (roomId ?? 'list')} account={user.username} roomId={roomId} onNavigate={navigate} onExpired={expireSession} />
             : fourId ? <Suspense fallback={<p className="examiner-frame-alert" role="status">正在加载阅卷工作台…</p>}>
               <FourStageReview key={fourId} sid={fourId} onExpired={expireSession} />
             </Suspense>

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../shared/api';
 import { formatTime } from './types';
 
-type Row = { definition?:string; submission_id: string; submitted_at: number; close_reason: string; title: string; candidate_id: string; candidate_name: string; exam_title: string };
+type Row = { definition?: string; exam_id: string; submission_id: string; submitted_at: number; close_reason: string; title: string; candidate_id: string; candidate_name: string; exam_title: string };
 type Criterion = { key: string; name: string; max: number; category?: string; full?: string; partial?: string; zero?: string };
 type Objective = { status: string; score: number | null; cap: number | null; groups: (Criterion & { passed: boolean; score: number })[]; output: string; message?: string };
 type Review = { revision: number; scores: Record<string, number>; note: string; reviewer: string; reviewed_at: number; evidence?: Record<string, string>; novel_tests_confirmed?: boolean };
@@ -12,6 +12,14 @@ type Detail = Row & { task_version: string; rule_version: string; summary: { val
 type List = { items: Row[]; total: number; page: number; page_size: number };
 const base = '/api/v1/admin/r2';
 const outcomeNames: Record<string, string> = { passed: '通过', failed: '断言失败', error: '测试运行错误', skipped: '已跳过', expected_failure: '预期失败（非通过）', unexpected_success: '意外通过（需核查）', completed: '运行完成', infrastructure_failed: '平台未完成', timed_out: '运行超时', unconfirmed: '运行结果待核查', truncated: '测试条目已截断（证据不完整，不据此扣分）' };
+
+function reviewPath(row: Row) {
+  const id = encodeURIComponent(row.submission_id);
+  if (row.definition === 'r2-custom-paper') {
+    return `/admin/r2/rooms/${encodeURIComponent(row.exam_id)}?submission=${id}`;
+  }
+  return `/admin/r2/${row.definition === 'r2-four-stage' ? 'four' : 'submissions'}/${id}`;
+}
 
 export default function StageReview({ submissionId, search, onNavigate, onExpired }: { submissionId: string | null; search: string; onNavigate: (path: string) => void; onExpired: () => void }) {
   const page = Math.max(1, Number(new URLSearchParams(search).get('page')) || 1);
@@ -87,7 +95,7 @@ export default function StageReview({ submissionId, search, onNavigate, onExpire
     {list && <>
       <p>共 {list.total} 份阶段答卷；每道题独立评阅。</p>
       <div className="r2-review-table"><table><thead><tr><th>考生</th><th>题目 / 场次</th><th>交卷时间</th><th>评阅</th></tr></thead><tbody>
-        {list.items.map(row => <tr key={row.submission_id}><td>{row.candidate_name}<small>{row.candidate_id}</small></td><td>{row.title}<small>{row.exam_title}</small></td><td>{formatTime(row.submitted_at)}<small>{row.close_reason === 'manual' ? '手动交卷' : '到时交卷'}</small></td><td><button className="secondary" onClick={() => onNavigate(`/admin/r2/${row.definition === "r2-four-stage" ? "four" : "submissions"}/${encodeURIComponent(row.submission_id)}`)}>查看与评分</button></td></tr>)}
+        {list.items.map(row => <tr key={row.submission_id}><td>{row.candidate_name}<small>{row.candidate_id}</small></td><td>{row.title}<small>{row.exam_title}</small></td><td>{formatTime(row.submitted_at)}<small>{row.close_reason === 'manual' ? '手动交卷' : '到时交卷'}</small></td><td><button className="secondary" onClick={() => onNavigate(reviewPath(row))}>查看与评分</button></td></tr>)}
       </tbody></table></div>
       {list.total === 0 && <p>暂无已交卷的多阶段答卷。</p>}
       <div className="r2-review-actions"><button className="secondary" disabled={page <= 1} onClick={() => onNavigate(`/admin/r2/submissions?page=${page - 1}`)}>上一页</button><span>第 {page} 页</span><button className="secondary" disabled={page * list.page_size >= list.total} onClick={() => onNavigate(`/admin/r2/submissions?page=${page + 1}`)}>下一页</button></div>

@@ -120,7 +120,14 @@ def create_job(metadata, exported, resources, *, event_ids=None):
             )
             .on_conflict_do_nothing(index_elements=["submission_id"])
         )
-        row = db.get(StageGradingJob, sid)
+        rule_hash = metadata.get("marking_rule_hash")
+        row = db.get(StageGradingJob, sid, with_for_update=bool(rule_hash))
         if row.basis != basis:
             raise HTTPException(409, "已建任务的评分依据与本次读取不一致")
+        if rule_hash:
+            previous_hash = row.components.get("marking_rule_hash")
+            if previous_hash is None:
+                row.components = {**row.components, "marking_rule_hash": rule_hash}
+            elif previous_hash != rule_hash:
+                raise HTTPException(409, "当前评分材料与本题已绑定的版本不一致")
         return view(row)
