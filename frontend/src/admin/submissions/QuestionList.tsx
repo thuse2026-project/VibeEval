@@ -1,0 +1,44 @@
+import { useEffect, useState } from 'react';
+import { api, ApiError } from '../../shared/api';
+import type { Question, Scope } from './paperDraft';
+
+const kinds: Record<string, string> = {
+  feature_extension: '业务拓展', bug_fix: '缺陷修复',
+  repository_understanding: '仓库理解', code_review: '代码审阅',
+};
+const statuses: Record<string, string> = { ready: '已就绪', validating: '准备中', failed: '准备失败' };
+
+export default function QuestionList({ scope, onScope, readyOnly = false, action, disabled, onSelect, onExpired }: {
+  scope: Scope; onScope: (scope: Scope) => void; readyOnly?: boolean; action: string; disabled?: boolean;
+  onSelect: (q: Question) => void; onExpired: () => void;
+}) {
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState<{ query: string; items: Question[]; error?: string } | null>(null);
+  const query = 'questions?' + new URLSearchParams(readyOnly ? { scope, import_status: 'ready' } : { scope });
+  useEffect(() => {
+    let active = true;
+    void api<{ items: Question[] }>(query, undefined, '/api/v1/admin/r2')
+      .then(({ items }) => { if (active) setResult({ query, items: readyOnly ? items.filter(q => q.import_status === 'ready') : items }); })
+      .catch(error => {
+        if (!active) return;
+        if (error instanceof ApiError && error.status === 401) onExpired();
+        else setResult({ query, items: [], error: '题库读取失败，请重试。' });
+      });
+    return () => { active = false; };
+  }, [query, readyOnly, retry, onExpired]);
+  const current = result?.query === query ? result : null;
+  return <>
+    <label>题库<select value={scope} onChange={e => onScope(e.target.value as Scope)}>
+      <option value="public">公共题库</option><option value="mine">我的题库</option>
+    </select></label>
+    {!current ? <p role="status">正在读取题目…</p> : current.error
+      ? <p role="alert">{current.error} <button type="button" onClick={() => { setResult(null); setRetry(i => i + 1); }}>重试</button></p>
+      : !current.items.length ? <p>{readyOnly ? '当前题库没有就绪的题目。' : '当前题库还没有题目。'}</p>
+      : <ul className="bank-items" aria-label={readyOnly ? '可选题目' : '题目列表'}>{current.items.map(q => <li key={q.question_version_id}>
+        <div><strong>{q.title}</strong><small>{kinds[q.kind] ?? q.kind} · {q.repository_name || q.repository_id} · {q.source_commit.slice(0, 8)}</small>
+          <small>题目版本 {q.question_version_id}{!readyOnly && ' · ' + (statuses[q.import_status] ?? '尚未就绪')}</small></div>
+        <button type="button" disabled={disabled || q.import_status !== 'ready'} aria-label={action + ' ' + q.title}
+          onClick={() => onSelect(q)}>{action}</button>
+      </li>)}</ul>}
+  </>;
+}

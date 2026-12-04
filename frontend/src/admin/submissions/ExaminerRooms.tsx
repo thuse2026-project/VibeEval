@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../../shared/api';
-import PaperPicker, { canCreatePaper, type PaperSelection } from './PaperPicker';
+import PaperPicker, { canCreatePaper } from './PaperPicker';
+import { authoringUrl, bankUrl, composeUrl, loadDraft, removeDraft, roomsPath, saveDraft, type PaperSelection, type Scope } from './paperDraft';
 import './examiner-rooms.css';
 
 const request = <T,>(path: string, body?: unknown) => api<T>(path, body, '/api/v1/admin/r2');
@@ -44,7 +45,7 @@ function PaperCode({ receiptId, onExpired }: { receiptId: string; onExpired: () 
   </section>;
 }
 
-export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomId: string | null; onNavigate: (p: string) => void; onExpired: () => void }) {
+export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }: { account: string; roomId: string | null; onNavigate: (p: string, replace?: boolean) => void; onExpired: () => void }) {
   const [list, setList] = useState<Listing | null>(null);
   const [room, setRoom] = useState<(Room & { stages: Stage[] }) | null>(null);
   const [stage, setStage] = useState('');
@@ -52,14 +53,17 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('');
   const [query, setQuery] = useState('');
-  const [customPaper, setCustomPaper] = useState(false);
-  const [selection, setSelection] = useState<PaperSelection>({ items: [], sameRepository: null });
-  const [creating, setCreating] = useState(false);
-  const [name, setName] = useState('');
-  const [expiry, setExpiry] = useState('');
-  const [createKey, setCreateKey] = useState('');
+  const params = new URLSearchParams(window.location.search);
+  const draftId = roomId ? null : params.get('draft');
+  const [initial] = useState(() => loadDraft(account, draftId));
+  const [customPaper, setCustomPaper] = useState(!!initial);
+  const [selection, setSelection] = useState<PaperSelection>(initial?.selection ?? { items: [], sameRepository: null });
+  const [creating, setCreating] = useState(!!initial);
+  const [name, setName] = useState(initial?.name ?? '');
+  const [expiry, setExpiry] = useState(initial?.expiry ?? '');
+  const [createKey, setCreateKey] = useState(initial?.requestKey ?? '');
   const [credential, setCredential] = useState<{ id: string; token: string; entry_url: string } | null>(null);
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState(draftId && !initial ? '当前标签页没有这份组卷草稿，可以重新创建房间。' : '');
   const [busy, setBusy] = useState(false);
   const [timeline, setTimeline] = useState<Timeline | null>(null);
   const [tab, setTab] = useState<'grades' | 'timeline'>('grades');
@@ -70,6 +74,36 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
   const [preview, setPreview] = useState<{ body: { score_revision: string; delta: number; reason: string; action: string; request_key: string }; score: Quote } | null>(null);
   const [reload, refresh] = useState(0);
   const endpoint = `${rooms}/${roomId}/stages/${stage}`;
+
+  const [scope, setScope] = useState<Scope>(params.get('scope') === 'mine' ? 'mine' : 'public');
+  const authoringEnabled = authoringUrl(roomsPath) !== null;
+
+  useEffect(() => {
+    if (!draftId || !creating || !customPaper || !initial) return;
+    try { saveDraft(account, draftId, { name, expiry, selection, requestKey: createKey }); }
+    catch (e) { setError((e as Error).message); }
+  }, [account, draftId, creating, customPaper, initial, name, expiry, selection, createKey]);
+
+  function leaveWithDraft(destination: 'bank' | 'authoring') {
+    const id = draftId ?? crypto.randomUUID();
+    const target = destination === 'bank' ? bankUrl(scope, id) : authoringUrl(composeUrl(id, 'mine'));
+    if (!target) return;
+    try {
+      saveDraft(account, id, { name, expiry, selection, requestKey: createKey });
+      onNavigate(composeUrl(id, scope), true);
+      if (destination === 'bank') onNavigate(target);
+      else window.location.assign(target);
+    } catch (e) { setError((e as Error).message); }
+  }
+
+  function closeForm() {
+    removeDraft(account, draftId);
+    setCreating(false);
+    setName('');
+    setExpiry('');
+    setSelection({ items: [], sameRepository: null });
+    if (draftId) onNavigate(roomsPath, true);
+  }
 
   function failed(value: unknown) {
     if (value instanceof ApiError && value.status === 401) onExpired();
@@ -224,12 +258,15 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
     </> : <>
       <div className="examiner-heading">
         <div><h1>考试房间</h1><p>查看入场状态、各题成绩与作答过程。</p></div>
-        <button className="flow-primary" aria-expanded={creating} disabled={busy || !(list?.meta.current_template?.can_create || list?.meta.can_create_paper)} onClick={() => { setCreating(true); setCustomPaper(!list?.meta.current_template?.can_create); setSelection({ items: [], sameRepository: null }); setCreateKey(crypto.randomUUID()); }}>创建房间</button>
+        <button className="flow-primary" aria-expanded={creating} disabled={busy || creating || !(list?.meta.current_template?.can_create || list?.meta.can_create_paper)} onClick={() => { setCreating(true); setCustomPaper(!list?.meta.current_template?.can_create); setSelection({ items: [], sameRepository: null }); setCreateKey(crypto.randomUUID()); }}>创建房间</button>
       </div>
       <section className="examiner-card examiner-list">
       <div className="examiner-toolbar examiner-filters">
         <input aria-label="搜索考生" placeholder="搜索考生姓名" value={query} onChange={e => { setQuery(e.target.value); setCredential(null); }} />
         <select aria-label="考试状态" value={filter} onChange={e => { setFilter(e.target.value); setCredential(null); }}><option value="">全部状态</option>{Object.entries(states).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+        {creating && customPaper
+          ? <button type="button" disabled={busy} onClick={() => leaveWithDraft('bank')}>题库</button>
+          : <a href={bankUrl('public', null)}>题库</a>}
         <a href="/admin/r2/submissions">历史答卷与评分</a>
       </div>
       {list && !list.meta.current_template?.can_create && !list.meta.can_create_paper && <p>房间创建需要启用试卷与凭证配置。</p>}
@@ -241,7 +278,7 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
           request_key: createKey,
         });
         setCredential(created.token ? { id: created.room.id, token: created.token, entry_url: created.entry_url } : null);
-        setCreating(false); setFilter(''); setQuery(''); setName(''); setExpiry(''); refresh(v => v + 1);
+        closeForm(); setFilter(''); setQuery(''); refresh(v => v + 1);
       }); }}>
         {list?.meta.can_create_paper && <label>试卷<select disabled={busy} value={customPaper ? 'custom' : 'fixed'}
           onChange={e => { setCustomPaper(e.target.value === 'custom'); setCreateKey(crypto.randomUUID()); }}>
@@ -249,12 +286,15 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
           <option value="custom">自选题目</option>
         </select></label>}
         {customPaper ? <fieldset className="paper-fieldset" disabled={busy}><legend>组卷选题</legend>
-          <PaperPicker value={selection} onExpired={onExpired} onChange={v => { setSelection(v); setCreateKey(crypto.randomUUID()); }} />
+          <PaperPicker scope={scope} onScope={setScope} value={selection} onExpired={onExpired} onChange={v => { setSelection(v); setCreateKey(crypto.randomUUID()); }} />
+          {authoringEnabled
+            ? <button type="button" onClick={() => leaveWithDraft('authoring')}>出题</button>
+            : <button type="button" disabled>出题（待接入）</button>}
         </fieldset> : <p className="flow-note">{list?.meta.current_template?.title}</p>}
-        <label>考生姓名 <input required maxLength={80} value={name} onChange={e => { setName(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
-        <label>入场截止（本地时间） <input required type="datetime-local" value={expiry} onChange={e => { setExpiry(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
+        <label>考生姓名 <input required disabled={busy} maxLength={80} value={name} onChange={e => { setName(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
+        <label>入场截止（本地时间） <input required disabled={busy} type="datetime-local" value={expiry} onChange={e => { setExpiry(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
         <p className="flow-note">截止时间用于首次入场，作答时间另计。</p>
-        <div className="flow-actions"><button className="flow-primary" disabled={busy || (customPaper && !canCreatePaper(selection))}>{busy ? '正在创建…' : '生成凭证'}</button><button className="flow-link" type="button" disabled={busy} onClick={() => setCreating(false)}>取消</button></div>
+        <div className="flow-actions"><button className="flow-primary" disabled={busy || (customPaper ? !list?.meta.can_create_paper || !canCreatePaper(selection) : !list?.meta.current_template?.can_create)}>{busy ? '正在创建…' : '生成凭证'}</button><button className="flow-link" type="button" disabled={busy} onClick={closeForm}>取消</button></div>
       </form>}
       <div className="examiner-scroll"><table><thead><tr><th>考生</th><th>试卷</th><th>状态</th><th>入场截止</th><th>操作</th></tr></thead>
         <tbody>{list?.items.flatMap(item => [

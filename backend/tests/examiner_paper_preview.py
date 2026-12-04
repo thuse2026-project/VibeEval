@@ -116,7 +116,11 @@ def preview():
             "author": {
                 "name": "联调考官",
                 "password_hash": hash_password(os.environ["PAPER_PREVIEW_PASSWORD"]),
-            }
+            },
+            "reader": {
+                "name": "第二位联调考官",
+                "password_hash": hash_password(os.environ["PAPER_PREVIEW_PASSWORD"]),
+            },
         },
         entry_store=PostgresEntryStore(factory),
         exam_flow=ExamFlowService(
@@ -138,14 +142,30 @@ def preview():
     @app.get(
         "/api/v1/admin/r2/questions", dependencies=[Depends(require_browser_header)]
     )
-    def questions(scope: Literal["public", "mine"], examiner=Depends(current_session)):
-        versions = ["B-v2", "C-v2"] if scope == "public" else ["A-v2"]
+    def questions(
+        scope: Literal["public", "mine"],
+        import_status: Literal["ready", "validating", "failed"] | None = None,
+        examiner=Depends(current_session),
+    ):
+        versions = ["B-v2", "C-v2"] if scope == "public" else ["A-v2", "preparing"]
         with factory() as db:
             visible = bank.resolve_versions(db, examiner.username, versions)
-        return {
-            "items": [
-                {
-                    "question_id": version,
+        items = []
+        for version, stage in visible.items():
+            if stage is None:
+                item = {
+                    "question_id": "preparing",
+                    "question_version_id": version,
+                    "title": "待准备的业务拓展题",
+                    "kind": "feature_extension",
+                    "scope": scope,
+                    "repository_id": "sample",
+                    "source_commit": "4" * 40,
+                    "import_status": "validating",
+                }
+            else:
+                item = {
+                    "question_id": stage.task_version,
                     "scope": scope,
                     "import_status": "ready",
                     **stage.model_dump(
@@ -158,9 +178,8 @@ def preview():
                         }
                     ),
                 }
-                for version, stage in visible.items()
-                if stage is not None
-            ]
-        }
+            if import_status is None or item["import_status"] == import_status:
+                items.append(item)
+        return {"items": items}
 
     return app
