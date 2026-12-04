@@ -1,9 +1,9 @@
 export type Receipt = { id: string; close_reason: string }
 export type QuestionKind = 'repository_understanding' | 'code_review' | 'feature_extension' | 'bug_fix'
 export type Stage = {
-  id: string; key?: string; kind?: QuestionKind; title: string; status: string; receipt: Receipt | null
+  id: string; key?: string; kind?: QuestionKind; ordinal?: number; title: string; status: string; receipt: Receipt | null
 }
-export type CurrentStage = Omit<Stage, 'receipt'> & { ordinal?: number }
+export type CurrentStage = Omit<Stage, 'receipt'> & { workspace_id?: string | null }
 
 const legacyKinds: Record<string, QuestionKind> = {
   'tinydb-understanding': 'repository_understanding',

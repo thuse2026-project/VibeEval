@@ -73,7 +73,7 @@ test('an unknown question kind fails closed instead of exposing a workspace', as
 
 test('the admission notice uses the paper length instead of assuming four questions', async ({ page }) => {
   const stages = Array.from({ length: 6 }, (_, index) => ({
-    id: `stage-${index + 1}`, kind: 'code_review', title: `题目 ${index + 1}`, status: index ? 'pending' : 'ready', receipt: null,
+    id: `stage-${index + 1}`, kind: 'code_review', ordinal: index + 3, title: `题目 ${index + 1}`, status: index ? 'pending' : 'ready', receipt: null,
   }))
   const now = Math.floor(Date.now() / 1000)
   const state = {
@@ -87,5 +87,6 @@ test('the admission notice uses the paper length instead of assuming four questi
   await page.goto('/r2-workspace')
   await expect(page.getByLabel('考试须知')).toContainText('本场共 6 题')
   await expect(page.locator('.exam-outline li')).toHaveCount(6)
+  await expect(page.locator('.exam-outline .stage-number').first()).toHaveText('03')
   await expect(page.getByText('第三、四题各有主观题')).toHaveCount(0)
 })

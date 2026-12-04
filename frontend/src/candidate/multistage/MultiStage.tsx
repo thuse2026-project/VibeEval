@@ -362,7 +362,7 @@ export default function MultiStage() {
     </section>
     {state && <aside className="exam-outline"><h2>考试进度</h2><ol>{state.stages.map((item, index) =>
       <li key={item.id} aria-current={item.id === state.current_stage.id && !item.receipt ? 'step' : undefined}>
-        <span className="stage-number">{item.receipt ? <WorkspaceIcon name="check" /> : String(index+1).padStart(2,'0')}</span>
+        <span className="stage-number">{item.receipt ? <WorkspaceIcon name="check" /> : String(item.ordinal ?? index + 1).padStart(2,'0')}</span>
         <div><strong>{item.title}</strong>{item.receipt && <small>回执 <code>{item.receipt.id}</code>{item.receipt.close_reason === 'expired' && ' · 到时提交'}</small>}</div>
         <span>{item.receipt ? '已提交' : item.id === state.current_stage.id ? '当前阶段' : '待开始'}</span>
       </li>)}</ol></aside>}
