@@ -9,7 +9,7 @@ import { WorkspaceScreen } from '../workspace/WorkspaceScreen'
 import { DatasetteVerification, hasDatasetteVerification } from './DatasetteVerification'
 import '../workspace/workspace.css'
 import type { AgentFileChange } from '../workspace/AgentPanelV2'
-import { command, current, examRequest, type Attempt, type Receipt, stageTitle, v2 } from './api'
+import { command, current, examRequest, isProgrammingKind, isReadingKind, questionKind, type Attempt, type Receipt, stageTitle, v2 } from './api'
 import { locationKey, remember } from './answerLocation'
 import { QuestionStage } from './QuestionStage'
 import './multistage.css'
@@ -239,8 +239,8 @@ function CodeStage({ state, modelReady, refresh, remaining }: {
         </section>}
         {!taskDocument && <pre>{question || '正在读取题目…'}</pre>}
       </div>}
-      verification={hasDatasetteVerification(state.current_stage.key) ? (openTerminal, selectFile, panel) =>
-        <DatasetteVerification panel={panel} phaseId={phase} task={state.current_stage.key} disabled={locked || !terminalAvailable}
+      verification={state.current_stage.key && hasDatasetteVerification(state.current_stage.key) ? (openTerminal, selectFile, panel) =>
+        <DatasetteVerification panel={panel} phaseId={phase} task={state.current_stage.key!} disabled={locked || !terminalAvailable}
           flush={() => queue.flush()} openTerminal={openTerminal} openFile={selectFile} onRunningChange={setTestRunning} /> : undefined}
       agentScope={remaining > 0 && state.capabilities.includes('use_agent') ? phase : null}
       initialAgentOpen={state.capabilities.includes('use_agent')}
@@ -325,9 +325,14 @@ export default function MultiStage() {
   const deadline = active ? state?.current_phase.deadline_at : state?.transition_deadline_at
   const remaining = deadline == null ? 0 : Math.max(0, Math.ceil(deadline - (state?.server_now ?? 0) - (clock - sync.current) / 1000))
   if (state?.current_phase.status === 'active' && state.current_stage.status === 'active') {
-    if (state.current_stage.key.startsWith('tinydb-')) {
+    const kind = questionKind(state.current_stage)
+    if (isReadingKind(kind)) {
       return <TinyDbStage key={state.current_phase.id} state={state} remaining={remaining} refresh={refresh} modelReady={modelReady} />
     }
+    if (!isProgrammingKind(kind)) return <CandidateFrame><section className="exam-departure">
+      <h1>暂不支持此题型</h1>
+      <p className="flow-error" role="alert">题目没有提供可识别的安全题型，工作台未打开。请联系考务人员检查题目配置。</p>
+    </section></CandidateFrame>
     const answering = state.current_phase.key === 'answer' || state.current_phase.key === 'interview' || state.capabilities.includes('read_frozen_code')
     return answering
       ? <QuestionStage key={state.current_phase.id} state={state} refresh={refresh} remaining={remaining} />
@@ -344,8 +349,8 @@ export default function MultiStage() {
   return <CandidateFrame>
     <div className="exam-overview"><section className="exam-next">
       <h1>{state ? firstStage && state.status === 'admitted' ? '考前准备' : stageTitle(state) : error ? '无法进入工作台' : '正在进入工作台'}</h1>
-      {state?.stages.length === 4 && firstStage && <section className="exam-notice" aria-label="考试须知">
-        <h2>考试须知</h2><p>第三、四题各有主观题。每题编程结束后显示完整题干，另有 10 分钟独立作答。</p>
+      {state && firstStage && <section className="exam-notice" aria-label="考试须知">
+        <h2>考试须知</h2><p>本场共 {state.stages.length} 题，请按页面顺序完成。部分编程题结束后会进入独立问答，最后一题提交后整场考试结束。</p>
       </section>}
       {error && <p className="flow-error" role="alert">{error} <a href="/entry?mode=r2">返回入场</a></p>}
       {state?.error_code && <p className="flow-error" role="alert">环境处理中：{state.error_code}</p>}
