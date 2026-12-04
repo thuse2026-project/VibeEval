@@ -12,7 +12,7 @@ from app.grading.interview import Criterion, Rubric, Text
 
 
 class AnswerCriterion(Contract):
-    key: Identifier
+    key: str = Field(max_length=128, pattern=r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$")
     label: Text
     maximum: int = Field(strict=True, ge=1, le=100)
     answer_id: Identifier

@@ -129,7 +129,8 @@ def context(
 def archived_objective(db, metadata):
     row = archived_binding(db, metadata)
     if row is not None and (
-        row.stage["task_version"] == metadata["task_version"]
+        row.marking["objective_sha256"] is not None
+        and row.stage["task_version"] == metadata["task_version"]
         and row.spec["image_ref"] == metadata["image"]
         and matches_archived_rule(row.objective, row.marking["objective_sha256"])
     ):

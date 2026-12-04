@@ -1,4 +1,4 @@
-"""Adapt a validated single-question archive to the published Datasette binder."""
+"""Route validated single-question archives to their published exam resources."""
 
 import hashlib
 import json
@@ -16,6 +16,7 @@ from app.admin.paper_binding import (
     PaperBindingError,
     bind_datasette_version,
 )
+from app.admin.tinydb_binding import bind_understanding
 
 
 class DatasetteReference(BaseModel):
@@ -63,6 +64,13 @@ def _reference(archive, manifest, version):
 def bind_import(db, app, manifest, fingerprint, content):
     version = question_version_id(fingerprint)
     with ZipFile(BytesIO(content)) as archive:
+        if (
+            manifest.kind == "repository_understanding"
+            and manifest.item_key == "tinydb-understanding"
+        ):
+            if "materials/tinydb-binding.json" not in archive.namelist():
+                return None
+            return bind_understanding(db, app, manifest, fingerprint, version, archive)
         has_reference = "materials/datasette-binding.json" in archive.namelist()
         stage_key = DATASETTE_STAGES.get(manifest.kind)
         if stage_key is None or (manifest.item_key != stage_key and not has_reference):

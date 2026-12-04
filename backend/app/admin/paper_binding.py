@@ -51,6 +51,15 @@ def require_match(condition, field):
         raise PaperBindingError("MATERIAL_MISMATCH", field)
 
 
+def existing_binding(db, version, fingerprint):
+    row = db.get(PaperVersionBinding, version)
+    if row is None:
+        return None
+    if row.input_sha256 != fingerprint:
+        raise PaperBindingError("VERSION_CONFLICT", "question_version_id")
+    return PaperStageDefinition.model_validate(row.stage)
+
+
 def resolve_bound_versions(db, visible_ready_ids):
     """Call only after the bank has checked the examiner's visibility and status."""
     result = dict.fromkeys(visible_ready_ids)
@@ -187,14 +196,9 @@ def bind_datasette_version(db, app, imported: DatasetteImport) -> PaperStageDefi
     values["interview"] = [s.replace("\r\n", "\n") for s in data.interview]
     fingerprint = digest(values)
 
-    def existing(row):
-        if row.input_sha256 != fingerprint:
-            raise PaperBindingError("VERSION_CONFLICT", "question_version_id")
-        return PaperStageDefinition.model_validate(row.stage)
-
-    row = db.get(PaperVersionBinding, version_id)
-    if row is not None:
-        return existing(row)
+    previous = existing_binding(db, version_id, fingerprint)
+    if previous is not None:
+        return previous
 
     stage, spec, repo, commit, task, questions = _approved_materials(
         app, DATASETTE_STAGES[data.kind]
@@ -216,24 +220,7 @@ def bind_datasette_version(db, app, imported: DatasetteImport) -> PaperStageDefi
         data.public_test_sha256 == objective["modules"][f"{stage.key}-public.py"],
         "candidate.public_test",
     )
-    check_image = getattr(app.state.stage_resources.sandbox, "check_paper_image", None)
-    if not callable(check_image):
-        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image")
-    try:
-        ready = check_image(spec.image_ref)
-    except (SandboxOperationFailed, TimeoutError, OSError) as exc:
-        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image") from exc
-    if not ready:
-        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image")
-
     answers = [q.model_dump(mode="json") for q in questions]
-    public, phases = {}, []
-    for phase, items in zip(
-        stage.phases, ([task.model_dump(mode="json")], answers), strict=True
-    ):
-        reference = digest(items)
-        public[reference] = items
-        phases.append(phase.model_copy(update={"question_ref": reference}))
     marking = PaperRule(
         questions_sha256=digest(answers),
         objective_sha256=objective["fingerprint"],
@@ -249,19 +236,69 @@ def bind_datasette_version(db, app, imported: DatasetteImport) -> PaperStageDefi
             for key, c in criteria.items()
         ),
     )
+    return save_binding(
+        db,
+        app,
+        stage,
+        spec,
+        marking,
+        {
+            stage.phases[0].key: [task.model_dump(mode="json")],
+            stage.phases[1].key: answers,
+        },
+        metadata=data.model_dump(
+            include={
+                "question_version_id",
+                "title",
+                "kind",
+                "repository_id",
+                "source_commit",
+            }
+        ),
+        fingerprint=fingerprint,
+        objective=objective,
+        test_profile="datasette_unittest_v1",
+    )
+
+
+def save_binding(
+    db,
+    app,
+    stage,
+    spec,
+    marking,
+    phase_questions,
+    *,
+    metadata,
+    fingerprint,
+    objective=None,
+    test_profile=None,
+):
+    check_image = getattr(app.state.stage_resources.sandbox, "check_paper_image", None)
+    if not callable(check_image):
+        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image")
+    try:
+        ready = check_image(spec.image_ref)
+    except (SandboxOperationFailed, TimeoutError, OSError) as exc:
+        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image") from exc
+    if not ready:
+        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image")
+    public, phases = {}, []
+    for phase in stage.phases:
+        items = phase_questions[phase.key]
+        reference = digest(items)
+        public[reference] = items
+        phases.append(phase.model_copy(update={"question_ref": reference}))
     spec_json = spec.model_dump(mode="json")
+    version_id = metadata["question_version_id"]
     bound = PaperStageDefinition.model_validate(
         {
             **stage.model_dump(),
             "phases": phases,
-            "title": data.title,
-            "question_version_id": version_id,
-            "kind": data.kind,
-            "repository_id": repo,
-            "source_commit": commit,
+            **metadata,
             "resource_ref": "paper-resource:" + digest(spec_json),
             "grading_ref": "paper-rule:" + marking.fingerprint,
-            "public_test_profile": "datasette_unittest_v1",
+            "public_test_profile": test_profile,
         }
     )
     db.execute(
@@ -273,8 +310,8 @@ def bind_datasette_version(db, app, imported: DatasetteImport) -> PaperStageDefi
             spec=spec_json,
             questions=public,
             marking=marking.model_dump(mode="json"),
-            objective=objective,
+            objective=objective or {},
         )
         .on_conflict_do_nothing(index_elements=["question_version_id"])
     )
-    return existing(db.get(PaperVersionBinding, version_id))
+    return existing_binding(db, version_id, fingerprint)

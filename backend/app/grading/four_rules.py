@@ -60,6 +60,17 @@ def interview_sections(stage_key, questions):
     }
 
 
+def onboarding_criteria(rules):
+    for question in rules["onboarding"]:
+        for criterion in question["criteria"]:
+            yield (
+                criterion["id"],
+                criterion["description"],
+                criterion["points"],
+                question["id"].lower(),
+            )
+
+
 def material(content, stage_key):
     phase = next(
         p
@@ -97,9 +108,8 @@ def material(content, stage_key):
     else:
         rules = json.loads((ROOT / "rubric-v1.json").read_bytes())
         if stage_key == "tinydb-understanding":
-            for q in rules["onboarding"]:
-                for c in q["criteria"]:
-                    line(c["id"], c["description"], c["points"], q["id"].lower())
+            for criterion in onboarding_criteria(rules):
+                line(*criterion)
         elif stage_key == "tinydb-review":
             for r in rules["review"]:
                 for c in r["criteria"]:

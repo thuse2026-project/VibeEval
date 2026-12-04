@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from manual.build_datasette_grading_bundle import TASKS as GRADING_TASKS
 from manual.build_datasette_grading_bundle import build
 from stage_resource_support import IMAGE, Model, Sandbox
+from test_question_authoring import document
 
 from app.admin.accounts import hash_password
 from app.admin.paper_binding import (
@@ -38,6 +39,7 @@ from app.main import create_app
 from app.stage_resources import StageResources
 from app.stage_resources.sandbox import StageSandboxAdapter
 from app.submissions.storage import SnapshotStore
+from examples import r2_exam
 from examples.datasette_exam import TASKS
 from examples.r2_exam import INTERVIEW_DRAFT, assemble
 
@@ -253,6 +255,13 @@ class BindingTests(unittest.TestCase):
             )
 
     def test_legacy_authoring_upload_retries_binding_on_same_version(self):
+        self.check_authoring_retry("column-statistics")
+
+    def test_facet_authoring_upload_retries_binding_on_same_version(self):
+        self.check_authoring_retry("facet-pagination")
+
+    def check_authoring_retry(self, stage_key):
+        sample = self.imports[stage_key]
         headers = {"X-VibeEval-Request": "1"}
         admin = self.enterContext(TestClient(self.app, headers=headers))
         self.assertTrue(
@@ -263,28 +272,35 @@ class BindingTests(unittest.TestCase):
         )
         root = "/api/v1/admin/r2/authoring"
         task = admin.post(root, json={"request_key": str(uuid4())}).json()["id"]
-        document = (
-            Path(__file__).resolve().parents[2]
-            / "docs/examples/column-statistics-question.md"
-        ).read_text(encoding="utf-8")
+        if stage_key == "column-statistics":
+            body = (
+                Path(__file__).resolve().parents[2]
+                / "docs/examples/column-statistics-question.md"
+            ).read_text(encoding="utf-8")
+        else:
+            questions = "\n".join(
+                f"- Q{i} {body}" for i, body in enumerate(sample.interview, 1)
+            )
+            body = document("bug_fix").replace(
+                "## 阶段二公开材料\n", f"## 阶段二公开材料\n{questions}\n"
+            )
         manifest = {
             "schema_version": 1,
             "task_id": task,
-            "item_key": "column-statistics",
-            "title": "Datasette 业务拓展 · 补齐列统计 " + uuid4().hex,
+            "item_key": stage_key,
+            "title": sample.title + " " + uuid4().hex,
             "repository": "Datasette",
-            "kind": "feature_extension",
-            "source_version": "sha256:0e4fc9e17bc9e49077183b4a7fb9622fdad3e45718c09a485ce95fbdff084070",
+            "kind": sample.kind,
+            "source_version": "sha256:"
+            + hashlib.sha256(stage_key.encode()).hexdigest(),
         }
         output = BytesIO()
         with ZipFile(output, "w") as archive:
             archive.writestr("manifest.json", json.dumps(manifest))
-            archive.writestr("QUESTION.md", document)
-            files = self.release_files["column-statistics"]
+            archive.writestr("QUESTION.md", body)
+            files = self.release_files[stage_key]
             archive.writestr("materials/README.md", files["README.md"])
-            archive.writestr(
-                "materials/test_public.py", files["tests/test_public.py"]
-            )
+            archive.writestr("materials/test_public.py", files["tests/test_public.py"])
         upload = f"{root}/{task}/items"
 
         def submit():
@@ -304,7 +320,7 @@ class BindingTests(unittest.TestCase):
             ]
 
         self.assertNotIn(version, ready_ids())
-        reference = self.data.model_dump(
+        reference = sample.model_dump(
             include={
                 "repository_id",
                 "source_commit",
@@ -415,12 +431,23 @@ class BindingTests(unittest.TestCase):
                 [v for v in ids if user == "author" and v == stage.question_version_id],
             )
         )
-        headers = {"X-VibeEval-Request": "1"}
-        admin = self.enterContext(TestClient(self.app, headers=headers))
-        candidate = self.enterContext(TestClient(self.app, headers=headers))
+        admin = self.admin_client()
+        candidate, session = self.admit(admin, stage.question_version_id)
+        return self.finish_code_room(admin, candidate, session, data, task)
+
+    def admin_client(self):
+        admin = self.enterContext(
+            TestClient(self.app, headers={"X-VibeEval-Request": "1"})
+        )
         admin.post(
             "/api/v1/admin/login", json={"username": "author", "password": "fixture"}
         ).raise_for_status()
+        return admin
+
+    def admit(self, admin, version):
+        candidate = self.enterContext(
+            TestClient(self.app, headers={"X-VibeEval-Request": "1"})
+        )
         room = admin.post(
             "/api/v1/admin/r2/rooms",
             json={
@@ -429,7 +456,7 @@ class BindingTests(unittest.TestCase):
                 "request_key": uuid4().hex,
                 "paper": {
                     "same_repository_only": True,
-                    "items": [{"question_version_id": stage.question_version_id}],
+                    "items": [{"question_version_id": version}],
                 },
             },
         )
@@ -441,6 +468,9 @@ class BindingTests(unittest.TestCase):
         admitted.raise_for_status()
         session = admitted.json()["session_id"]
         candidate.post(f"/api/v1/sessions/{session}/exam-access").raise_for_status()
+        return candidate, session
+
+    def finish_code_room(self, admin, candidate, session, data, task):
         self.enterContext(
             patch.dict(
                 "stage_resource_support.FILES", self.release_files[task], clear=True
@@ -511,6 +541,119 @@ class BindingTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as error:
                 rule_for(meta, db=db)
             self.assertEqual(error.exception.status_code, 409)
+
+    def test_tinydb_authored_room_preserves_reading_answers_and_text_rubric(self):
+        admin = self.admin_client()
+        root = "/api/v1/admin/r2/authoring"
+        release = json.loads(r2_exam.MANIFEST.read_bytes())
+        files = r2_exam.source_files("01-explore")
+
+        def upload(commit, hashes):
+            task = admin.post(root, json={"request_key": str(uuid4())}).json()["id"]
+            manifest = dict(
+                task_id=task,
+                item_key="tinydb-understanding",
+                schema_version=1,
+                title="仓库理解 " + uuid4().hex,
+                kind="repository_understanding",
+                repository="TinyDB",
+                source_version=commit,
+            )
+            data = BytesIO()
+            with ZipFile(data, "w") as z:
+                z.writestr("manifest.json", json.dumps(manifest))
+                z.writestr("QUESTION.md", document())
+                z.writestr(
+                    "materials/START.md",
+                    (r2_exam.PACKAGE / "01-explore/START.md").read_bytes(),
+                )
+                z.writestr(
+                    "materials/QUESTIONS.md",
+                    (r2_exam.PACKAGE / "02-answer/QUESTIONS.md").read_bytes(),
+                )
+                z.writestr(
+                    "materials/tinydb-binding.json",
+                    json.dumps(
+                        {
+                            "grading_profile": "tinydb-pilot-v1/onboarding",
+                            "file_sha256": hashes,
+                        }
+                    ),
+                )
+            reply = admin.post(f"{root}/{task}/items", content=data.getvalue())
+            reply.raise_for_status()
+            return reply.json()
+
+        for commit, hashes, field in [
+            ("0" * 40, files, "source.commit"),
+            (release["source_commit"], {}, "workspace.files"),
+        ]:
+            item = upload(commit, hashes)
+            self.assertEqual(item["binding_status"], "failed")
+            self.assertIn(field, item["message"])
+        ready = upload(release["source_commit"], files)
+        self.assertEqual(ready["binding_status"], "ready", ready)
+        version = ready["question_version_id"]
+        self.resources.specs.clear()
+        self.flow.questions.items.clear()
+        candidate, session = self.admit(admin, version)
+        state = self.flow.prepare(
+            session, self.flow.current(session)["state_version"], "prepare"
+        )
+        stage = state["current_stage"]["id"]
+        state = self.flow.start(session, stage, state["state_version"], "start")
+        phase = state["current_phase"]["id"]
+        self.assertEqual(state["current_stage"]["kind"], "repository_understanding")
+        self.assertTrue(self.sandbox.calls[0][1].read_only)
+        self.assertEqual(set(self.sandbox.calls[0][1].allowed_files), set(files))
+        self.assertEqual(
+            set(state["capabilities"]),
+            {"read_repository", "read_notes", "edit_notes", "use_agent"},
+        )
+        reading = candidate.get(f"/api/v2/phases/{phase}/questions").json()["items"]
+        self.assertEqual([q["id"] for q in reading], ["explore"])
+        self.flow.save_notes(session, phase, 0, "我的阅读笔记")
+        state = self.flow.finish_phase(
+            session, phase, self.flow.current(session)["state_version"], "finish"
+        )
+        phase = state["current_phase"]["id"]
+        self.assertEqual(
+            set(state["capabilities"]),
+            {"read_repository", "read_notes", "edit_answers"},
+        )
+        self.assertEqual(self.flow.notes(session, phase)["value"], "我的阅读笔记")
+        questions = self.flow.get_questions(session, phase)
+        self.assertEqual([q["id"] for q in questions], ["q1", "q2", "q3", "q4", "q5"])
+        for q in questions:
+            self.flow.save_answer(session, phase, q["id"], 0, "已回答 " + q["title"])
+        receipt = self.flow.submit(
+            session, stage, self.flow.current(session)["state_version"], "submit"
+        )
+        marking = f"/api/v1/admin/r2/submissions/{receipt['id']}/four-stage/"
+        response = admin.post(marking + "materials")
+        response.raise_for_status()
+        materials = response.json()
+        self.assertEqual(materials["metadata"]["question_version_id"], version)
+        self.assertEqual(materials["metadata"]["kind"], "text")
+        self.assertEqual(materials["answers"]["q1"], "已回答 " + questions[0]["title"])
+        scores = {c["key"]: c["maximum"] for c in materials["rubric"]}
+        self.assertEqual(sum(scores.values()), 100)
+        scores["Q1.1"] -= 1
+        body = {
+            "revision": materials["revision"],
+            "scores": scores,
+            "reason": "逐项核对文字答卷",
+        }
+        review = admin.post(marking + "review", json=body)
+        review.raise_for_status()
+        self.assertEqual(review.json()["final"], 99)
+        revision = admin.post(marking + "materials").json()["exam"]["revision"]
+        published = admin.post(
+            marking + "publish", json={"confirm": True, "revision": revision}
+        )
+        published.raise_for_status()
+        self.assertEqual(published.json()["total"], 99)
+        self.assertEqual(admin.post(marking + "review", json=body).status_code, 409)
 
     def test_facet_public_regressions_and_published_score(self):
         admin, endpoint, meta = self.run_archived_room("facet-pagination")
