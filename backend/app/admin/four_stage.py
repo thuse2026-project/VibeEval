@@ -19,7 +19,7 @@ from app.exam_flow.types import EvidenceCutoff, digest
 from app.grading import stage_jobs
 from app.grading.four_rules import material
 from app.grading.four_worker import propose, propose_process, unavailable_retry_after
-from app.grading.paper_rules import bound_rule
+from app.grading.paper_rules import bound_rule, lookup_rule
 from app.stage_resources.evidence import (
     page,
     related_approvals_and_operations,
@@ -152,9 +152,7 @@ def exam_state(db, session_id, paper_rules=None):
         binding_changed = False
         if custom and review:
             definition = stage["definition"]
-            rule = (paper_rules or {}).get(
-                (definition["question_version_id"], definition["grading_ref"])
-            )
+            rule = lookup_rule(db, paper_rules or {}, definition)
             binding_changed = (
                 rule is None
                 or review.get("marking_rule_hash") != rule.fingerprint

@@ -135,7 +135,7 @@ def save_file(
 
 class TestRun(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    command: str = Field(min_length=1, max_length=1000)
+    command: str | None = Field(default=None, min_length=1, max_length=1000)
 
 
 @router.post("/{phase_id}/test-run")

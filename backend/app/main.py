@@ -58,7 +58,6 @@ def create_app(
     stage_agent_worker=False,
     question_bank=None,
     paper_rules=None,
-    approved_authoring_stages=None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
@@ -75,12 +74,10 @@ def create_app(
 
     app = FastAPI(title="VibeEval API", version="0.1.0", lifespan=lifespan)
     app.state.paper_rules = {} if paper_rules is None else paper_rules
-    bank = ImportedQuestionBank(
-        question_bank, approved_authoring_stages, app.state.paper_rules
-    )
+    bank = ImportedQuestionBank(question_bank)
     app.state.imported_question_bank = bank
     app.state.question_bank = (
-        bank if question_bank is not None or approved_authoring_stages else None
+        bank if question_bank is not None or exam_flow is not None else None
     )
     app.state.auth = AuthState(load_accounts() if accounts is None else accounts)
     app.state.entry = (
@@ -106,7 +103,6 @@ def create_app(
         and getattr(exam_flow.resources, "supports_stage_resources", False)
     ):
         app.state.stage_resources = exam_flow.resources
-    bank.resources = app.state.stage_resources
     app.state.stage_agent_worker = (
         StageAgentWorker(
             app.state.stage_resources, clock=app.state.stage_resources.clock

@@ -113,6 +113,12 @@ sys.stderr.write(json.dumps(result,separators=(',',':'))+'\n')
 class StageSandboxAdapter(BoundSandboxAdapter):
     write_script = WRITE_SCRIPT
 
+    def check_paper_image(self, image_ref):
+        image = self.client.images.get(image_ref)
+        return image.id == image_ref and "runsc" in self.client.info().get(
+            "Runtimes", {}
+        )
+
     def validate_path(self, path, *, write=False):
         return validate_file(self.view, path, write=write)
 
@@ -420,6 +426,9 @@ def _operate(pipe, settings, method, view, args):
 
 
 class StageSandboxRuntime(SandboxRuntime):
+    def check_paper_image(self, image_ref):
+        return self._call("check_paper_image", image_ref)
+
     def _call(self, method, view, *args):
         # Reuse the bounded process runner, selecting only a trusted adapter.
         return self._spawn_call(_operate, method, view, args)

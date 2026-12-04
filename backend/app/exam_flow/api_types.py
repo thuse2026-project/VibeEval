@@ -37,6 +37,7 @@ class CurrentStage(Contract):
 
 
 class CurrentPhase(Contract):
+    public_test_profile: Literal["datasette_unittest_v1"] | None = None
     id: Identifier
     key: Identifier
     title: str

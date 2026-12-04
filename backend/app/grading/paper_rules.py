@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import HTTPException
 from pydantic import Field
 
+from app.db.models import PaperVersionBinding
 from app.exam_flow.types import Contract, Identifier, digest
 from app.grading.four_rules import PROCESS
 from app.grading.interview import Criterion, Rubric, Text
@@ -94,11 +95,28 @@ class PaperRule(Contract):
         return questions, answers, lines, interview
 
 
+def archived_binding(db, metadata):
+    row = db.get(PaperVersionBinding, metadata["question_version_id"])
+    ref = metadata["grading_ref"]
+    if (
+        row
+        and row.stage["grading_ref"] == ref
+        and "paper-rule:" + digest(row.marking) == ref
+    ):
+        return row
+    return None
+
+
+def lookup_rule(db, rules, metadata):
+    if metadata["grading_ref"].startswith("paper-rule:"):
+        row = archived_binding(db, metadata)
+        return PaperRule.model_validate(row.marking) if row else None
+    return rules.get((metadata["question_version_id"], metadata["grading_ref"]))
+
+
 def bound_rule(request, metadata):
-    # This store is supplied by the trusted importing service. Old bindings must stay addressable.
-    rule = request.app.state.paper_rules.get(
-        (metadata["question_version_id"], metadata["grading_ref"])
-    )
+    with request.app.state.stage_resources.factory() as db:
+        rule = lookup_rule(db, request.app.state.paper_rules, metadata)
     if rule is None:
         raise HTTPException(409, "本题版本绑定的评分材料尚未就绪")
     return rule

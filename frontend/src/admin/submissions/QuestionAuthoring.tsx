@@ -200,6 +200,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
           <div><strong>{item.title}</strong>{item.kind && ` · ${kinds[item.kind]}`} · <code>{item.item_key}</code></div>
           {item.repository && <small>{item.repository} · <code title={item.source_version}>{item.source_version.slice(0, 12)}</code></small>}
           <div>{item.status === 'imported' ? (item.selectable ? '已入库 · 可组卷' : '已入库 · 待接入组卷') : `待修正 — ${item.message}`}</div>
+          {item.status === 'imported' && !item.selectable && <p>{item.message}</p>}
           {item.question_version_id && <small>题目版本 <code>{item.question_version_id}</code></small>}
           {item.status === 'imported' && <button type="button" disabled={busy} onClick={() => void run(() => download(
             `${taskId}/items/${item.item_key}/package`, `${item.item_key}.zip`,

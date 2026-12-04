@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
+from app.admin.authoring_binding import bind_import
 from app.admin.authoring_package import (
     MAX_UPLOAD,
     PackageError,
@@ -19,6 +20,7 @@ from app.admin.authoring_package import (
     question_version_id,
     read_package,
 )
+from app.admin.paper_binding import PaperBindingError
 from app.admin.router import current_session
 from app.core.security import require_browser_header
 from app.db.models import AuthoringItem, AuthoringTask
@@ -66,7 +68,7 @@ def task_summary(task):
     return {"id": task.task_id, "created_at": task.created_at}
 
 
-def item_summary(item, bank):
+def item_summary(item):
     return {
         "task_id": item.task_id,
         "item_key": item.item_key,
@@ -75,7 +77,8 @@ def item_summary(item, bank):
         "repository": item.repository,
         "source_version": item.source_version,
         "status": item.status,
-        "selectable": bool(bank.stage_for(item)),
+        "binding_status": item.binding_status,
+        "selectable": item.status == "imported" and item.binding_status == "ready",
         "question_version_id": question_version_id(item.content_sha256),
         "message": item.message,
     }
@@ -101,10 +104,7 @@ def list_tasks(request: Request, examiner=Depends(current_session)):
         return response(
             {
                 "tasks": [task_summary(t) for t in tasks],
-                "questions": [
-                    item_summary(i, request.app.state.imported_question_bank)
-                    for i in items
-                ],
+                "questions": [item_summary(i) for i in items],
             }
         )
 
@@ -160,15 +160,28 @@ def detail(task_id: str, request: Request, examiner=Depends(current_session)):
         return response(
             {
                 **task_summary(task),
-                "items": [
-                    item_summary(i, request.app.state.imported_question_bank)
-                    for i in items
-                ],
+                "items": [item_summary(i) for i in items],
             }
         )
 
 
-def store_upload(db_factory, task_id, examiner, data, bank):
+def _try_binding(db, app, item, manifest, fingerprint, data):
+    item.binding_status = "pending"
+    item.message = "已存入私有题库，等待运行资源与评分接入"
+    try:
+        with db.begin_nested():
+            stage = bind_import(db, app, manifest, fingerprint, data)
+    except PaperBindingError as error:
+        if error.code in {"MATERIAL_MISMATCH", "VERSION_CONFLICT"}:
+            item.binding_status = "failed"
+        item.message = f"题目资源绑定未完成（{error.code} · {error.field}）"
+    else:
+        if stage is not None:
+            item.binding_status = "ready"
+            item.message = "运行资源与评分已绑定，可以组卷。"
+
+
+def store_upload(db_factory, task_id, examiner, data, app):
     with db_factory() as db:
         owned_task(db, task_id, examiner)
     message = None
@@ -192,7 +205,9 @@ def store_upload(db_factory, task_id, examiner, data, bank):
                 raise HTTPException(409, "此题已入库。创建另一道题时请使用新的题目编号")
             if not item.content_sha256 and fingerprint:
                 item.content_sha256 = fingerprint
-            return item_summary(item, bank)
+            if fingerprint and item.binding_status != "ready":
+                _try_binding(db, app, item, manifest, fingerprint, data)
+            return item_summary(item)
         if item is None:
             item = AuthoringItem(
                 task_id=task_id,
@@ -214,7 +229,10 @@ def store_upload(db_factory, task_id, examiner, data, bank):
         item.package = data if message is None else None
         item.content_sha256 = fingerprint
         item.updated_at = int(time.time())
-        return item_summary(item, bank)
+        item.binding_status = "pending"
+        if fingerprint:
+            _try_binding(db, app, item, manifest, fingerprint, data)
+        return item_summary(item)
 
 
 @router.post("/{task_id}/items")
@@ -230,7 +248,7 @@ async def upload(task_id: str, request: Request, examiner=Depends(current_sessio
         task_id,
         examiner.username,
         bytes(data),
-        request.app.state.imported_question_bank,
+        request.app,
     )
     return response(item, status=422 if item["status"] == "failed" else 200)
 

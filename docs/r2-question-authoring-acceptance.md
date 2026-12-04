@@ -24,7 +24,7 @@
 
 ## 验收出题任务与上传
 
-在已启用共享数据库并执行 `alembic upgrade head`（当前为 `0018_authoring_version`）的考官预览里，从考试房间进入「我的题库」。创建任务后下载并解压 Skill，复制本次任务说明到自己的 Agent。可以同时规划不同仓库的多道题。已完成的题目分别保存命题文档并按 [上传格式](../.agents/skills/vibeeval-question-authoring/references/authoring-task.md) 打成单题 ZIP。
+在已启用共享数据库并执行 `alembic upgrade head`（当前为 `0019_authoring_paper_bind`）的考官预览里，从考试房间进入「我的题库」。创建任务后下载并解压 Skill，复制本次任务说明到自己的 Agent。可以同时规划不同仓库的多道题。已完成的题目分别保存命题文档并按 [上传格式](../.agents/skills/vibeeval-question-authoring/references/authoring-task.md) 打成单题 ZIP。
 
 1. 回到原任务页，分别上传两道不同仓库的题，确认每题有自己的编号和状态。退出后用同一账号重新登录，直接打开任务页，记录仍在。
 2. 传一份有效任务和题号、缺评分章节的题包，确认任务内出现「待修正」。补齐并沿用题号重传，失败记录原位更新。已有入库项仍能下载原包。
@@ -39,6 +39,10 @@
 
 [Datasette 补齐列统计命题原件](examples/column-statistics-question.md)对应 `column-statistics`。题包附件只有公开题面和 `test_public.py`，私有评测由插件化组登记。按当前环境创建任务。若共享环境使用不同任务编号，解压交付的 ZIP，用其中原样的题面和附件重新打包，只替换任务编号。题目版本 ID 由题名、题型、仓库、固定版本和材料共同生成，重打包不会因任务编号变化而变化。
 
-导入响应、命题任务详情和私人题库都返回 `question_version_id`。样例初始状态为「待接入组卷」。共享服务准备好题面/问答提供器、`ResourceSpec` 与可信评分规则后，配置 `approved_authoring_stages`，键取版本 ID 去掉 `authq_` 的摘要，值是可运行的阶段定义，并在 `paper_rules[(question_version_id, grading_ref)]` 登记规则。三者匹配后，`GET /api/v1/admin/r2/questions?scope=mine&import_status=ready` 才会列出它。组卷端刷新即可使用。
+导入响应和命题任务详情返回 `question_version_id`、`binding_status` 和 `selectable`。导入事务调用 `bind_datasette_version`，成功后同事务将考官版本标为 `ready`，保留原 ID。发布、评分或沙箱暂时不可用时，记录保持待绑定。题面等材料不符时展示具体字段。相同 ZIP 重新上传可重试绑定。
+
+这版列统计 ZIP 使用本机候选工作区的 SHA-256 快照，完整上游提交待正式发布负责人核对。对方可以保持 ZIP 材料不变，在正式环境用 `VIBEEVAL_AUTHORING_DATASETTE_BINDINGS` 登记这份内容版本的已核对资料。键是完整 `question_version_id`，值包含 `repository_id`、`source_commit`、`files`、`writable`、`grading_profile`。其中完整提交来自发布记录，`files` 与 `writable` 来自实际 `ResourceSpec`。交接清单的本机文件摘要仅用于核对。此映射补足旧 ZIP 缺失的发布元数据，不改题包和题目版本。
+
+新题包也可包含相同字段的 `materials/datasette-binding.json`。直接引用 Git 提交时，字段 `source_commit` 应与包清单的 `source_version` 一致；使用快照别名时仍须由可信环境映射确认。绑定器另核对启用的题面和两道问答、公开测试摘要、`VIBEEVAL_DATASETTE_PAPER_SOURCES`、可信评分目录及 runsc 镜像。就绪后才会出现在 `GET /api/v1/admin/r2/questions?scope=mine&import_status=ready`。
 
 本机可在已迁移的独立数据库上运行 `python -m uvicorn examiner_paper_preview:site --factory --app-dir tests --host 127.0.0.1 --port 5847`，需要先构建前端，并按对方联调文档提供数据库、测试口令和房间凭证密钥。该入口用于联调，真实 Datasette 运行与评分取决于共享环境资源。

@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from uuid import uuid4
 from zipfile import ZipFile
 
-from exam_flow_support import definition
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -14,7 +13,6 @@ from sqlalchemy.orm import sessionmaker
 from app.admin.accounts import hash_password
 from app.admin.authoring_package import DOCUMENT_SECTIONS, MAX_UPLOAD, TYPE_FIELDS
 from app.db.models import AuthoringItem, AuthoringTask
-from app.exam_flow.types import PaperStageDefinition
 from app.exams.postgres import PostgresEntryStore
 from app.main import create_app
 
@@ -233,46 +231,6 @@ def test_authoring_task_round_trip(tmp_path):
             )
             == 1
         )
-
-        # A registered definition and grading rule are insufficient without its active resource.
-        bank = app.state.imported_question_bank
-        stage = PaperStageDefinition.model_validate(
-            {
-                **definition().stages[2].model_dump(),
-                "question_version_id": version,
-                "grading_ref": "column-review-rule",
-                "kind": "feature_extension",
-                "repository_id": "datasette-example",
-                "source_commit": "e" * 40,
-            }
-        )
-        bank.approved_stages[version.removeprefix("authq_")] = stage
-        bank.paper_rules[version, stage.grading_ref] = SimpleNamespace(
-            fingerprint=stage.grading_ref
-        )
-        assert owner.get(catalogue + "&import_status=ready").json()["items"] == []
-        bank.resources = SimpleNamespace(
-            specs={stage.resource_ref: SimpleNamespace(task_version=stage.task_version)}
-        )
-        assert [
-            q["question_version_id"]
-            for q in owner.get(catalogue + "&import_status=ready").json()["items"]
-        ] == [version]
-        bank.approved_stages[version.removeprefix("authq_")] = stage.model_copy(
-            update={"source_commit": "f" * 40}
-        )
-        assert owner.get(catalogue + "&import_status=ready").json()["items"] == []
-        bank.approved_stages[version.removeprefix("authq_")] = stage
-        bank.paper_rules[version, stage.grading_ref] = SimpleNamespace(
-            fingerprint="other"
-        )
-        assert owner.get(catalogue + "&import_status=ready").json()["items"] == []
-        bank.paper_rules[version, stage.grading_ref] = SimpleNamespace(
-            fingerprint=stage.grading_ref
-        )
-        with app.state.entry.factory() as db:
-            assert bank.resolve_versions(db, "owner", [version])[version] == stage
-            assert bank.resolve_versions(db, "other", [version]) == {}
 
         assert (
             owner.post(

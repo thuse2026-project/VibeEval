@@ -1,4 +1,4 @@
-"""Expose authenticated imported questions to the R2 paper builder."""
+"""Expose private authored versions only to their owning examiner."""
 
 from typing import Literal
 
@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from app.admin import authoring
 from app.admin.authoring_package import VERSION_PREFIX, question_version_id
+from app.admin.paper_binding import resolve_bound_versions
 from app.admin.router import current_session
 from app.core.security import require_browser_header
 from app.db.models import AuthoringItem, AuthoringTask
@@ -25,38 +26,25 @@ def _owned_imports(examiner):
     )
 
 
-class ImportedQuestionBank:
-    def __init__(self, base, approved_stages, paper_rules):
-        self.base = base
-        self.approved_stages = dict(approved_stages or {})
-        self.paper_rules = paper_rules
-        self.resources = None
+def _stages(db, items):
+    ready = {
+        question_version_id(item.content_sha256)
+        for item in items
+        if item.content_sha256 and item.binding_status == "ready"
+    }
+    return resolve_bound_versions(db, ready) if ready else {}
 
-    def stage_for(self, item):
-        stage = self.approved_stages.get(item.content_sha256)
-        version = question_version_id(item.content_sha256)
-        if (
-            stage is None
-            or not version
-            or stage.kind != item.kind
-            or stage.source_commit != item.source_version
-        ):
-            return None
-        rule = self.paper_rules.get((version, stage.grading_ref))
-        if getattr(rule, "fingerprint", None) != stage.grading_ref:
-            return None
-        specs = getattr(self.resources, "specs", {})
-        resource = specs.get(stage.resource_ref)
-        if resource is None or resource.task_version != stage.task_version:
-            return None
-        return stage.model_copy(update={"question_version_id": version})
+
+class ImportedQuestionBank:
+    def __init__(self, base):
+        self.base = base
 
     def resolve_versions(self, db, examiner, versions):
         ordinary = [
             version for version in versions if not version.startswith(VERSION_PREFIX)
         ]
         result = (
-            self.base.resolve_versions(db, examiner, ordinary)
+            dict(self.base.resolve_versions(db, examiner, ordinary))
             if ordinary and self.base
             else {}
         )
@@ -68,13 +56,11 @@ class ImportedQuestionBank:
         if hashes:
             rows = db.scalars(
                 _owned_imports(examiner).where(AuthoringItem.content_sha256.in_(hashes))
-            )
-            result.update(
-                {
-                    question_version_id(item.content_sha256): self.stage_for(item)
-                    for item in rows
-                }
-            )
+            ).all()
+            stages = _stages(db, rows)
+            for item in rows:
+                version = question_version_id(item.content_sha256)
+                result[version] = stages.get(version)
         return result
 
     def list_versions(self, db, examiner, scope, status):
@@ -85,12 +71,18 @@ class ImportedQuestionBank:
         if scope != "mine":
             return items
         known = {item["question_version_id"] for item in items}
-        for item in db.scalars(
+        rows = db.scalars(
             _owned_imports(examiner).order_by(AuthoringItem.updated_at.desc())
-        ):
+        ).all()
+        stages = _stages(db, rows)
+        for item in rows:
             version = question_version_id(item.content_sha256)
-            stage = self.stage_for(item)
-            item_status = "ready" if stage else "validating"
+            stage = stages.get(version)
+            item_status = (
+                "ready"
+                if stage
+                else "failed" if item.binding_status == "failed" else "validating"
+            )
             if not version or version in known or (status and status != item_status):
                 continue
             known.add(version)
@@ -102,7 +94,9 @@ class ImportedQuestionBank:
                     "kind": item.kind,
                     "repository_id": stage.repository_id if stage else item.repository,
                     "repository_name": item.repository,
-                    "source_commit": item.source_version,
+                    "source_commit": (
+                        stage.source_commit if stage else item.source_version
+                    ),
                     "import_status": item_status,
                     "scope": "mine",
                 }

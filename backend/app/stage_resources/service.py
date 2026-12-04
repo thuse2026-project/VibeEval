@@ -19,10 +19,18 @@ from app.db.models import (
     AgentScope,
     ExamFlowAttempt,
     ExamSession,
+    PaperVersionBinding,
     StageFileRevision,
     StageWorkspace,
 )
-from app.exam_flow.types import Artifact, EvidenceCutoff, FlowError, FlowState
+from app.exam_flow.types import (
+    Artifact,
+    EvidenceCutoff,
+    FlowError,
+    FlowState,
+    PaperStageDefinition,
+    digest,
+)
 from app.llm.config import load_settings
 from app.submissions.storage import SnapshotStore
 from app.workspace.files import encode_content
@@ -133,6 +141,24 @@ class StageResources:
             file_sha256=spec.file_sha256,
         )
 
+    @staticmethod
+    def _paper_binding(db, stage):
+        row = db.get(PaperVersionBinding, stage.question_version_id)
+        if (
+            row is None
+            or row.stage["resource_ref"] != stage.resource_ref
+            or row.stage["task_version"] != stage.task_version
+        ):
+            raise FlowError("RESOURCE_SPEC_UNAVAILABLE", 503)
+        return row
+
+    def paper_questions(self, stage, reference):
+        with self.factory() as db:
+            questions = self._paper_binding(db, stage).questions[reference]
+            if digest(questions) != reference:
+                raise FlowError("QUESTION_PROVIDER_UNAVAILABLE", 503)
+            return questions
+
     def prepare(self, context, definition, operation_id):
         if any(
             "use_terminal" in p.capabilities
@@ -140,10 +166,18 @@ class StageResources:
             for p in definition.phases
         ):
             raise FlowError("RESOURCE_POLICY_INVALID", 503)
-        spec = self.specs.get(definition.resource_ref)
-        if spec is None or spec.task_version != definition.task_version:
-            raise FlowError("RESOURCE_SPEC_UNAVAILABLE", 503)
         with self._locked(context.session_id) as (db, state, row):
+            if isinstance(
+                definition, PaperStageDefinition
+            ) and definition.resource_ref.startswith("paper-resource:"):
+                saved = self._paper_binding(db, definition).spec
+                if "paper-resource:" + digest(saved) != definition.resource_ref:
+                    raise FlowError("RESOURCE_SPEC_UNAVAILABLE", 503)
+                spec = ResourceSpec.model_validate(saved)
+            else:
+                spec = self.specs.get(definition.resource_ref)
+            if spec is None or spec.task_version != definition.task_version:
+                raise FlowError("RESOURCE_SPEC_UNAVAILABLE", 503)
             self._operation(state, context, operation_id, "prepare")
             if row is None:
                 row = StageWorkspace(
@@ -660,6 +694,14 @@ class StageResources:
         return {"path": path, "new_version": version, "saved_at": int(self.clock())}
 
     def run_test(self, session_id, phase_id, command):
+        with self.guard(session_id, phase_id, "use_terminal") as (_, state, _, view):
+            if (
+                getattr(state.stage.definition, "public_test_profile", None)
+                == "datasette_unittest_v1"
+            ):
+                if command is not None:
+                    raise FlowError("TEST_COMMAND_FIXED", 422)
+                command = 'python -m unittest discover -s tests -p "test_*.py" -v'
         if (
             not isinstance(command, str)
             or not command.strip()
@@ -671,8 +713,6 @@ class StageResources:
         if not callable(runner):
             raise FlowError("TEST_RUN_UNAVAILABLE", 503)
 
-        with self.guard(session_id, phase_id, "use_terminal") as (_, _, _, view):
-            pass
         files = self.sandbox.read_files(view)
         code = hashlib.sha256()
         for path, content in sorted(files.items()):

@@ -48,11 +48,14 @@ class Questions:
         return reference
 
     def questions(self, context, reference):
-        items = self.items.get((context.task_version, reference))
+        return self.published_questions(context.task_version, reference)
+
+    def published_questions(self, task_version, reference):
+        items = self.items.get((task_version, reference))
         return (
             items
             if items is not None
-            else self.code_questions.questions(context, reference)
+            else self.code_questions.published_questions(task_version, reference)
         )
 
     def validate_answer(self, context, question, value):
