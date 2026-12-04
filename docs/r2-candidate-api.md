@@ -27,7 +27,7 @@
 
 ## 一、当前在哪个环节，按钮做什么
 
-自组卷的 Datasette 列统计题在编程阶段开放时会返回 `current_phase.public_test_profile = "datasette_unittest_v1"`。考生点击「运行公开测试」后，向 `POST /phases/{current_phase.id}/test-run` 发送 `{}`。后端从已绑定的配置选择命令，结果沿用原有格式。传入自定义命令会返回 422。结束编程后此字段为 `null`，独立问答阶段不能再运行测试。下文带 `command` 的请求适用于原有固定卷。
+自组卷的 Datasette 列统计题和筛选分页修复题在编程阶段开放时都会返回 `current_phase.public_test_profile = "datasette_unittest_v1"`。考生点击「运行公开测试」后，向 `POST /phases/{current_phase.id}/test-run` 发送 `{}`。后端在当前题次的工作区执行已绑定的测试命令，结果沿用原有格式。传入自定义命令会返回 422。结束编程后此字段为 `null`，独立问答阶段不能再运行测试。下文带 `command` 的请求适用于原有固定卷。
 
 **已有** `GET /attempts/current` 用于首次进入、刷新、断线恢复和切换后核对状态。取 `current_stage.ordinal/title` 显示题号，取 `current_phase.key/title` 选择页面，取 `capabilities` 开放工具。倒计时按 `deadline_at - server_now` 计算，题间过渡使用 `transition_deadline_at`。过期后刷新状态，由服务端决定下一步。响应可以含四题名称和进度，不含未来问答的题干、评分维度或私有规则。
 

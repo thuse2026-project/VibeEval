@@ -26,10 +26,11 @@ from app.admin.paper_binding import (
     resolve_bound_versions,
 )
 from app.admin.stage_evaluation import rule_for
-from app.db.models import PaperVersionBinding
+from app.db.models import PaperVersionBinding, StageGradingJob
 from app.db.session import get_session_factory
 from app.exam_flow import ExamFlowService, PostgresFlowStore
 from app.exams.postgres import PostgresEntryStore
+from app.grading.datasette import trusted_tests
 from app.llm.config import LLMSettings
 from app.main import create_app
 from app.stage_resources import StageResources
@@ -53,6 +54,39 @@ class ImageChecks(unittest.TestCase):
         self.assertFalse(adapter.check_paper_image(IMAGE))
 
 
+class FacetResponses:
+    """Return controlled second-page results to the published test cases."""
+
+    def __init__(self, failed):
+        self.failed = failed
+
+    def call(self, operation, identity, **args):
+        if operation in {"create", "close"}:
+            return None
+        if operation != "get":
+            raise AssertionError(operation)
+        if "_next" not in args["path"]:
+            contents = {"next_url": "http://localhost/data/items.json?_next=2"}
+        else:
+            buckets = []
+            for value, count in (("A", 2), ("B", 1), ("C", 1)):
+                url = f"/data/items?category={value}&_size=2"
+                if self.failed == "links":
+                    url += "&_next=2"
+                buckets.append(
+                    {
+                        "value": value,
+                        "count": 1 if self.failed == "counts" else count,
+                        "toggle_url": url,
+                        "selected": False,
+                    }
+                )
+            contents = {
+                "facet_results": {"results": {"category": {"results": buckets}}}
+            }
+        return {"status_code": 200, "text": json.dumps(contents)}
+
+
 @unittest.skipUnless(
     os.getenv("VIBEEVAL_TEST_EXAMINER_ROOMS") == "1", "requires isolated PostgreSQL"
 )
@@ -64,9 +98,14 @@ class BindingTests(unittest.TestCase):
         private = root / "private"
         private.mkdir()
         self.bundle = root / "grading"
-        writable = ("datasette/views/table.py", "tests/test_candidate.py")
+        sources = {}
+        self.imports, self.release_files = {}, {}
+        interview = json.loads(INTERVIEW_DRAFT.read_bytes())
         images = {}
-        for key, _, _ in TASKS:
+        for key, title, _ in TASKS:
+            writable = ("datasette/views/table.py", "tests/test_candidate.py")
+            if key == "facet-pagination":
+                writable += ("datasette/facets.py", "datasette/views/table_extras.py")
             src = public / key
             workspace = root / key / "workspace"
             files = {
@@ -102,9 +141,27 @@ class BindingTests(unittest.TestCase):
             (private / ("test_" + key.replace("-", "_") + ".py")).write_bytes(
                 private_source.encode()
             )
-            images[key] = IMAGE
-            if key == "column-statistics":
-                self.files = files
+            images[key] = "sha256:" + "b" * 64 if key == "facet-pagination" else IMAGE
+            source = {
+                "repository_id": "datasette",
+                "source_commit": ("b" if key == "facet-pagination" else "a") * 40,
+            }
+            sources[key + "-fixture"] = source
+            self.release_files[key] = files
+            self.imports[key] = DatasetteImport(
+                question_version_id="binding-" + uuid4().hex,
+                kind="bug_fix" if key == "facet-pagination" else "feature_extension",
+                title=title,
+                **source,
+                task_text=files["README.md"],
+                interview=interview[key],
+                files=tuple(files),
+                writable=writable,
+                public_test_sha256=hashlib.sha256(
+                    files["tests/test_public.py"].encode()
+                ).hexdigest(),
+                grading_profile=key + "-70-30-v2",
+            )
         build(root, private, self.bundle, images)
         images.update({"tinydb-understanding": IMAGE, "tinydb-review": IMAGE})
         provider, specs, self.exam = assemble(root, images, INTERVIEW_DRAFT)
@@ -130,33 +187,17 @@ class BindingTests(unittest.TestCase):
             agent_enabled=False,
         )
         self.app.state.datasette_definition = self.exam
-        self.source = {"repository_id": "datasette", "source_commit": "a" * 40}
         self.enterContext(
             patch.dict(
                 os.environ,
                 {
-                    "VIBEEVAL_DATASETTE_PAPER_SOURCES": json.dumps(
-                        {"column-statistics-fixture": self.source}
-                    ),
+                    "VIBEEVAL_DATASETTE_PAPER_SOURCES": json.dumps(sources),
                     "VIBEEVAL_DATASETTE_GRADING_BUNDLE": str(self.bundle),
                     "VIBEEVAL_ROOM_TOKEN_KEY": "x" * 64,
                 },
             )
         )
-        self.data = DatasetteImport(
-            question_version_id="binding-" + uuid4().hex,
-            kind="feature_extension",
-            title="补齐列统计",
-            **self.source,
-            task_text=self.files["README.md"],
-            interview=json.loads(INTERVIEW_DRAFT.read_bytes())["column-statistics"],
-            files=tuple(self.files),
-            writable=writable,
-            public_test_sha256=hashlib.sha256(
-                self.files["tests/test_public.py"].encode()
-            ).hexdigest(),
-            grading_profile="column-statistics-70-30-v2",
-        )
+        self.data = self.imports["column-statistics"]
 
     def bind(self, data=None):
         with self.factory.begin() as db:
@@ -219,8 +260,47 @@ class BindingTests(unittest.TestCase):
         with self.factory() as db:
             self.assertEqual(resolve_bound_versions(db, ["pending"]), {"pending": None})
 
-    def test_room_uses_archived_workspace_questions_and_marking(self):
-        stage = self.bind()
+    def test_facet_binding_rejects_crossed_materials_and_changed_cap(self):
+        facet = self.imports["facet-pagination"]
+        for field in (
+            "source_commit",
+            "task_text",
+            "interview",
+            "writable",
+            "grading_profile",
+            "public_test_sha256",
+        ):
+            with (
+                self.subTest(field=field),
+                self.assertRaises(PaperBindingError) as error,
+            ):
+                self.bind(facet.model_copy(update={field: getattr(self.data, field)}))
+            self.assertEqual(error.exception.code, "MATERIAL_MISMATCH")
+
+        path = self.bundle / "manifest.json"
+        original = path.read_bytes()
+        for invalid in ("cap", "missing_core", "extra_core"):
+            manifest = json.loads(original)
+            objective = manifest["rules"]["facet-pagination-fixture"]
+            if invalid == "cap":
+                objective["failure_cap"] = None
+            else:
+                key = "links" if invalid == "missing_core" else "regression"
+                criterion = next(c for c in objective["criteria"] if c["key"] == key)
+                criterion["core"] = invalid == "extra_core"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            with (
+                self.subTest(invalid=invalid),
+                self.assertRaises(PaperBindingError) as error,
+            ):
+                self.bind(facet)
+            self.assertEqual(error.exception.code, "GRADING_UNAVAILABLE")
+        with self.factory() as db:
+            self.assertIsNone(db.get(PaperVersionBinding, facet.question_version_id))
+
+    def run_archived_room(self, task):
+        data = self.imports[task]
+        stage = self.bind(data)
         # Retire the original in-memory release and private grading directory.
         self.resources.specs.clear()
         self.flow.questions.items.clear()
@@ -260,7 +340,9 @@ class BindingTests(unittest.TestCase):
         session = admitted.json()["session_id"]
         candidate.post(f"/api/v1/sessions/{session}/exam-access").raise_for_status()
         self.enterContext(
-            patch.dict("stage_resource_support.FILES", self.files, clear=True)
+            patch.dict(
+                "stage_resource_support.FILES", self.release_files[task], clear=True
+            )
         )
         state = self.flow.prepare(
             session, self.flow.current(session)["state_version"], "prepare"
@@ -269,6 +351,7 @@ class BindingTests(unittest.TestCase):
         state = self.flow.start(session, stage_id, state["state_version"], "start")
         phase = state["current_phase"]["id"]
         current = candidate.get("/api/v2/attempts/current").json()
+        self.assertEqual(current["current_stage"]["kind"], data.kind)
         self.assertEqual(
             current["current_phase"]["public_test_profile"], "datasette_unittest_v1"
         )
@@ -283,11 +366,9 @@ class BindingTests(unittest.TestCase):
             'python -m unittest discover -s tests -p "test_*.py" -v',
         )
         self.assertEqual(
-            self.flow.get_questions(session, phase)[0]["body"], self.data.task_text
+            self.flow.get_questions(session, phase)[0]["body"], data.task_text
         )
-        self.assertEqual(
-            tuple(self.sandbox.calls[0][1].writable_files), self.data.writable
-        )
+        self.assertEqual(tuple(self.sandbox.calls[0][1].writable_files), data.writable)
         state = self.flow.finish_phase(session, phase, state["state_version"], "finish")
         phase = state["current_phase"]["id"]
         self.assertIsNone(state["current_phase"]["public_test_profile"])
@@ -295,7 +376,7 @@ class BindingTests(unittest.TestCase):
             candidate.post(f"/api/v2/phases/{phase}/test-run", json={}).status_code, 403
         )
         questions = self.flow.get_questions(session, phase)
-        self.assertEqual(tuple(q["body"] for q in questions), self.data.interview)
+        self.assertEqual(tuple(q["body"] for q in questions), data.interview)
         for q in questions:
             self.flow.save_answer(session, phase, q["id"], 0, "答复")
         receipt = self.flow.submit(
@@ -305,12 +386,16 @@ class BindingTests(unittest.TestCase):
         materials = admin.post(endpoint + "/four-stage/materials")
         materials.raise_for_status()
         meta = materials.json()["metadata"]
-        self.assertEqual(meta["question_version_id"], self.data.question_version_id)
+        self.assertEqual(meta["question_version_id"], data.question_version_id)
         self.assertEqual(
             rule_for(meta, self.resources)["fingerprint"], meta["objective_sha256"]
         )
         self.assertEqual(admin.get(endpoint).json()["objective_max"], 70)
         self.assertNotIn("private fixture", materials.text + str(questions))
+        return admin, endpoint, meta
+
+    def test_room_uses_archived_workspace_questions_and_marking(self):
+        _, _, meta = self.run_archived_room("column-statistics")
         with self.factory() as db:
             row = db.get(PaperVersionBinding, self.data.question_version_id)
             row.objective = {
@@ -324,3 +409,73 @@ class BindingTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as error:
                 rule_for(meta, db=db)
             self.assertEqual(error.exception.status_code, 409)
+
+    def test_facet_public_regressions_and_published_score(self):
+        admin, endpoint, meta = self.run_archived_room("facet-pagination")
+        self.sandbox.check_paper_image.assert_called_once_with("sha256:" + "b" * 64)
+        rule = rule_for(meta, self.resources)
+        for failed, score, cap in (
+            ("counts", 50, 50),
+            ("links", 45, 50),
+            (None, 70, None),
+        ):
+            with self.subTest(failed=failed):
+                report = trusted_tests(FacetResponses(failed), rule)
+                self.assertEqual(
+                    (report["status"], report["score"], report["cap"]),
+                    ("completed", score, cap),
+                )
+
+        # Run the examiner endpoint with the real assertions and a controlled sandbox response.
+        with patch(
+            "app.admin.stage_evaluation.evaluate",
+            side_effect=lambda files, bound, image, url: trusted_tests(
+                FacetResponses("links"), bound
+            ),
+        ):
+            objective = admin.post(endpoint + "/evaluate")
+            objective.raise_for_status()
+        self.assertEqual(objective.json()["score"], 45)
+        sid = meta["submission_id"]
+        with self.factory.begin() as db:
+            row = db.get(StageGradingJob, sid)
+            # The AI service's two answer scores are fixture inputs to this publication test.
+            marks = {
+                "q1": {"trigger": 4, "cause": 4, "check": 2},
+                "q2": {"coverage": 4, "risk": 3, "followup": 3},
+            }
+            answers = {
+                "status": "suggested",
+                "suggestion": {
+                    "questions": [
+                        {
+                            "question_id": qid,
+                            "marks": [
+                                {"criterion_id": criterion, "score": points}
+                                for criterion, points in criteria.items()
+                            ],
+                        }
+                        for qid, criteria in marks.items()
+                    ]
+                },
+            }
+            row.components = {**row.components, "answers": answers}
+        marking = endpoint + "/four-stage/"
+        revision = admin.post(marking + "materials").json()["revision"]
+        review = admin.post(
+            marking + "review",
+            json={
+                "revision": revision,
+                "scores": {"process.total": 10},
+                "reason": "核对历史缺陷封顶",
+            },
+        )
+        review.raise_for_status()
+        result = review.json()
+        self.assertEqual((result["raw"], result["cap"], result["final"]), (75, 50, 50))
+        revision = admin.post(marking + "materials").json()["exam"]["revision"]
+        publication = admin.post(
+            marking + "publish", json={"revision": revision, "confirm": True}
+        )
+        publication.raise_for_status()
+        self.assertEqual(publication.json()["total"], 50)

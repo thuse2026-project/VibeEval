@@ -1,4 +1,4 @@
-"""Bind the first supported imported Datasette release inside the bank's transaction."""
+"""Bind published Datasette coding tasks inside the question bank's transaction."""
 
 import ast
 import hashlib
@@ -17,13 +17,18 @@ from app.grading.four_rules import interview_sections
 from app.grading.paper_rules import AnswerCriterion, PaperRule
 from app.sandbox.runtime import SandboxOperationFailed
 
+DATASETTE_STAGES = {
+    "feature_extension": "column-statistics",
+    "bug_fix": "facet-pagination",
+}
+
 
 class DatasetteImport(Contract):
     """The bank resolves references to these values after validating the ZIP."""
 
     model_config = ConfigDict(revalidate_instances="always")
     question_version_id: Identifier
-    kind: Literal["feature_extension"]
+    kind: Literal["feature_extension", "bug_fix"]
     title: str = Field(min_length=1, max_length=200)
     repository_id: str = Field(min_length=1)
     source_commit: str = Field(pattern=r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
@@ -59,8 +64,7 @@ def resolve_bound_versions(db, visible_ready_ids):
     return result
 
 
-def _approved_materials(app):
-    key = "column-statistics"
+def _approved_materials(app, key):
     definition = getattr(app.state, "datasette_definition", None)
     resources = app.state.stage_resources
     stage = (
@@ -112,7 +116,23 @@ def _test_methods(sources):
     }
 
 
-def _objective_for(spec, task):
+def _check_facet_cap(objective, public_module):
+    core_tests = {
+        (c["module"], c["case"], c["method"])
+        for c in objective["criteria"]
+        if c.get("core")
+    }
+    expected = {
+        (public_module, "FacetPagination", "test_second_page_counts_all_matching_rows"),
+        (public_module, "FacetPagination", "test_toggle_restarts_at_first_page"),
+    }
+    if objective.get("failure_cap") != 50 or core_tests != expected:
+        raise ValueError("facet grading must cap either original regression at 50")
+
+
+def _objective_for(stage_key, spec, task):
+    public_module = f"{stage_key}-public.py"
+    private_module = f"{stage_key}-private.py"
     try:
         objective = load_rule(
             os.environ["VIBEEVAL_DATASETTE_GRADING_BUNDLE"],
@@ -136,12 +156,13 @@ def _objective_for(spec, task):
                 (c["module"], c["case"], c["method"]) in methods
                 for c in objective["criteria"]
             )
-            or not {"column-statistics-public.py", "column-statistics-private.py"}
+            or not {public_module, private_module}
             <= {c["module"] for c in objective["criteria"]}
-            or baseline["tests/test_public.py"]
-            != objective["sources"]["column-statistics-public.py"]
+            or baseline["tests/test_public.py"] != objective["sources"][public_module]
         ):
             raise ValueError("inconsistent grading resources")
+        if stage_key == "facet-pagination":
+            _check_facet_cap(objective, public_module)
     except (
         KeyError,
         OSError,
@@ -175,7 +196,9 @@ def bind_datasette_version(db, app, imported: DatasetteImport) -> PaperStageDefi
     if row is not None:
         return existing(row)
 
-    stage, spec, repo, commit, task, questions = _approved_materials(app)
+    stage, spec, repo, commit, task, questions = _approved_materials(
+        app, DATASETTE_STAGES[data.kind]
+    )
     require_match(data.repository_id == repo, "source.repository")
     require_match(data.source_commit == commit, "source.commit")
     require_match(
@@ -187,10 +210,10 @@ def bind_datasette_version(db, app, imported: DatasetteImport) -> PaperStageDefi
     )
     require_match(values["files"] == sorted(spec.files), "workspace.files")
     require_match(values["writable"] == sorted(spec.writable), "workspace.writable")
-    objective = _objective_for(spec, task)
+    objective = _objective_for(stage.key, spec, task)
     require_match(data.grading_profile == objective["rule_version"], "grading.profile")
     require_match(
-        data.public_test_sha256 == objective["modules"]["column-statistics-public.py"],
+        data.public_test_sha256 == objective["modules"][f"{stage.key}-public.py"],
         "candidate.public_test",
     )
     check_image = getattr(app.state.stage_resources.sandbox, "check_paper_image", None)
