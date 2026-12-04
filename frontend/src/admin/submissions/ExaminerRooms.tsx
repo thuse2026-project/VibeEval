@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../../shared/api';
+import PaperPicker, { canCreatePaper, type PaperSelection } from './PaperPicker';
 import './examiner-rooms.css';
 
 const request = <T,>(path: string, body?: unknown) => api<T>(path, body, '/api/v1/admin/r2');
@@ -10,7 +11,7 @@ type Room = { id: string; candidate_name: string; exam_title: string; exam_statu
 type Stage = { id: string; title: string; receipt: { id: string } | null; decision: Decision | null };
 type Quote = { objective: number; original_subjective: number; subjective: number; raw: number; cap: number | null; final: number };
 type Decision = { score: Quote; delta: number; reason: string; examiner: string; at: number; action: string };
-type Listing = { items: Room[]; next_cursor: string | null; meta: { current_template: { title: string; version: string; can_create: boolean } | null } };
+type Listing = { items: Room[]; next_cursor: string | null; meta: { can_create_paper?: boolean; current_template: { title: string; version: string; can_create: boolean } | null } };
 type Detail = { title: string; receipt: { id: string; kind: string }; submission: { summary?: { value: string }; phases: { questions?: { id: string; title: string; body: string }[]; answers: Record<string, { value: unknown }> }[] }; grading: { state: string; final?: number | null; message?: string; revision: string; maximum?: number; subjective?: number; objective?: { score: number; cap?: number | null; groups: { key: string; name?: string; score: number; max: number }[] }; manual_criteria?: { key: string; name?: string; max: number }[]; review?: { scores: Record<string, number>; evidence?: Record<string, string> }; changes?: { path: string; diff: string; truncated: boolean }[] }; decision: Decision | null };
 type Event = { id: string; actor: string; kind: string; text?: string; occurred_at: number; conversation_id: string; status?: string; approval?: string; path?: string; diff_id?: string; exit_code?: number; tool?: string };
 const eventLabel = (event: Event) => {
@@ -30,6 +31,8 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('');
   const [query, setQuery] = useState('');
+  const [customPaper, setCustomPaper] = useState(false);
+  const [selection, setSelection] = useState<PaperSelection>({ items: [], sameRepository: null });
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [expiry, setExpiry] = useState('');
@@ -197,7 +200,7 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
     </> : <>
       <div className="examiner-heading">
         <div><h1>考试房间</h1><p>查看入场状态、各题成绩与作答过程。</p></div>
-        <button className="flow-primary" aria-expanded={creating} disabled={busy || !list?.meta.current_template?.can_create} onClick={() => { setCreating(true); setCreateKey(crypto.randomUUID()); }}>创建房间</button>
+        <button className="flow-primary" aria-expanded={creating} disabled={busy || !(list?.meta.current_template?.can_create || list?.meta.can_create_paper)} onClick={() => { setCreating(true); setCustomPaper(!list?.meta.current_template?.can_create); setSelection({ items: [], sameRepository: null }); setCreateKey(crypto.randomUUID()); }}>创建房间</button>
       </div>
       <section className="examiner-card examiner-list">
       <div className="examiner-toolbar examiner-filters">
@@ -205,20 +208,29 @@ export default function ExaminerRooms({ roomId, onNavigate, onExpired }: { roomI
         <select aria-label="考试状态" value={filter} onChange={e => { setFilter(e.target.value); setCredential(null); }}><option value="">全部状态</option>{Object.entries(states).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
         <a href="/admin/r2/submissions">历史答卷与评分</a>
       </div>
-      {list && !list.meta.current_template?.can_create && <p>房间创建需要启用试卷与凭证配置。</p>}
+      {list && !list.meta.current_template?.can_create && !list.meta.can_create_paper && <p>房间创建需要启用试卷与凭证配置。</p>}
       {creating && <form className="examiner-create-form" aria-label="创建考试房间" onSubmit={e => { e.preventDefault(); void run(async () => {
         const created = await request<{ room: Room; token: string | null; entry_url: string }>(rooms, {
           candidate_name: name, admission_expires_at: Math.floor(new Date(expiry).getTime() / 1000),
-          template_version: list?.meta.current_template?.version, request_key: createKey,
+          ...(customPaper ? { paper: { items: selection.items.map(q => ({ question_version_id: q.question_version_id })), same_repository_only: selection.sameRepository } }
+            : { template_version: list?.meta.current_template?.version }),
+          request_key: createKey,
         });
         setCredential(created.token ? { id: created.room.id, token: created.token, entry_url: created.entry_url } : null);
         setCreating(false); setFilter(''); setQuery(''); setName(''); setExpiry(''); refresh(v => v + 1);
       }); }}>
-        <p className="flow-note">{list?.meta.current_template?.title}</p>
+        {list?.meta.can_create_paper && <label>试卷<select disabled={busy} value={customPaper ? 'custom' : 'fixed'}
+          onChange={e => { setCustomPaper(e.target.value === 'custom'); setCreateKey(crypto.randomUUID()); }}>
+          {list.meta.current_template?.can_create && <option value="fixed">原固定卷</option>}
+          <option value="custom">自选题目</option>
+        </select></label>}
+        {customPaper ? <fieldset className="paper-fieldset" disabled={busy}><legend>组卷选题</legend>
+          <PaperPicker value={selection} onExpired={onExpired} onChange={v => { setSelection(v); setCreateKey(crypto.randomUUID()); }} />
+        </fieldset> : <p className="flow-note">{list?.meta.current_template?.title}</p>}
         <label>考生姓名 <input required maxLength={80} value={name} onChange={e => { setName(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
         <label>入场截止（本地时间） <input required type="datetime-local" value={expiry} onChange={e => { setExpiry(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
         <p className="flow-note">截止时间用于首次入场，作答时间另计。</p>
-        <div className="flow-actions"><button className="flow-primary" disabled={busy}>{busy ? '正在创建…' : '生成凭证'}</button><button className="flow-link" type="button" disabled={busy} onClick={() => setCreating(false)}>取消</button></div>
+        <div className="flow-actions"><button className="flow-primary" disabled={busy || (customPaper && !canCreatePaper(selection))}>{busy ? '正在创建…' : '生成凭证'}</button><button className="flow-link" type="button" disabled={busy} onClick={() => setCreating(false)}>取消</button></div>
       </form>}
       <div className="examiner-scroll"><table><thead><tr><th>考生</th><th>试卷</th><th>状态</th><th>入场截止</th><th>操作</th></tr></thead>
         <tbody>{list?.items.flatMap(item => [

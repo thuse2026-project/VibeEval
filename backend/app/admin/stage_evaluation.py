@@ -119,6 +119,8 @@ def context(
 
 
 def rule_for(metadata):
+    if metadata.get("definition") == "r2-custom-paper":
+        raise HTTPException(409, "自组卷须使用建房时绑定的评分规则")
     root = os.environ.get("VIBEEVAL_DATASETTE_GRADING_BUNDLE", "")
     if not root:
         raise HTTPException(503, "尚未配置可信评测题包；客观分未评")

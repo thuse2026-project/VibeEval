@@ -53,6 +53,7 @@ def create_app(
     exam_flow=None,
     stage_resources=None,
     stage_agent_worker=False,
+    question_bank=None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
@@ -68,6 +69,7 @@ def create_app(
             await task
 
     app = FastAPI(title="VibeEval API", version="0.1.0", lifespan=lifespan)
+    app.state.question_bank = question_bank
     app.state.auth = AuthState(load_accounts() if accounts is None else accounts)
     app.state.entry = (
         entry_store if entry_store is not None else configured_store(entry_db)
