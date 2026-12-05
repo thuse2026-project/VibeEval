@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { FileTree } from '../../shared/components/FileTree'
 import type { FileEntry, SaveState } from '../../shared/types'
+import { renderMarkdown } from '../../shared/markdown'
 import { WorkspaceScreen } from '../workspace/WorkspaceScreen'
 import { examRequest, questionKind, stageTitle, v2, type Attempt } from './api'
 
@@ -19,6 +20,7 @@ export function ReadingWorkspace({ state, remaining, busy, modelReady, notes, ed
   const [files, setFiles] = useState<FileEntry[]>([])
   const [path, setPath] = useState<string | null>(null)
   const [documents, setDocuments] = useState<Record<string, string>>({})
+  const [reviewPrompt, setReviewPrompt] = useState('')
   const [opened, setOpened] = useState<string[]>([])
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
@@ -50,6 +52,16 @@ export function ReadingWorkspace({ state, remaining, busy, modelReady, notes, ed
   ]
   const agentAllowed = state.capabilities.includes('use_agent') && remaining > 0
   const legacyReview = state.current_stage.key === 'tinydb-review'
+  const dynamicInspect = state.current_phase.key === 'inspect' && !legacyReview
+  const kind = questionKind(state.current_stage)
+  useEffect(() => {
+    if (!dynamicInspect || kind !== 'code_review') return
+    const abort = new AbortController()
+    examRequest<{ items: { body: string }[] }>(prefix + '/questions', 'GET', undefined, abort.signal)
+      .then(({ items }) => { if (!abort.signal.aborted) setReviewPrompt(items[0]?.body ?? '') })
+      .catch(failure => { if (!abort.signal.aborted) setError(String(failure)) })
+    return () => abort.abort()
+  }, [dynamicInspect, kind, prefix, retry])
   return <div className="candidate-workspace workspace-active r2-workspace">
     {alerts}
     {error && <div role="alert" className="workspace-alert">{error}
@@ -68,8 +80,12 @@ export function ReadingWorkspace({ state, remaining, busy, modelReady, notes, ed
               <li>JSONStorage 重新打开后保留已写入的数据；MemoryStorage 只在同一实例内保留。</li>
             </ul><h3>阅读范围</h3><p>使用内置 Document、整数编号和可 JSON 序列化的字典。可沿 insert、search、update 或 remove 追踪输入和结果，按需查看 database.py、queries.py 和 storages.py。不要求处理事务、并发写入或外部扩展。</p>
             <p>阅读 20 分钟后，另有 10 分钟填写位置、触发条件、实际行为、期望行为和根因；可报告未发现问题。</p></>
-          : <><p>请结合题目公开材料审阅仓库源码。使用左侧文件树查看相关实现，并在后续阶段按题目要求提交结论。</p>
-            <p>当前安全题型：{questionKind(state.current_stage) === 'code_review' ? '代码审阅' : '仓库理解'}。本阶段不允许修改仓库文件。</p></>}</div>}
+          : kind === 'code_review' && dynamicInspect
+            ? reviewPrompt
+              ? <article className="task-document" dangerouslySetInnerHTML={renderMarkdown(reviewPrompt, true)} />
+              : <p role="status">正在读取本题审阅要求…</p>
+            : <><p>请结合题目公开材料审阅仓库源码。使用左侧文件树查看相关实现，并在后续阶段按题目要求提交结论。</p>
+              <p>当前安全题型：{kind === 'code_review' ? '代码审阅' : '仓库理解'}。本阶段不允许修改仓库文件。</p></>}</div>}
       openFiles={opened.map(name => ({ path: name, readonly: name !== 'note.md' || !editNotes,
         dirty: name === 'note.md' && !!editNotes && saveState !== 'saved' }))}
       content={isNote ? notes ?? '' : documents[path ?? ''] ?? ''}

@@ -61,6 +61,45 @@ test('a plugin reading question selects the reading workspace with an arbitrary 
   await expect(page.locator('.ide-terminal')).toHaveCount(0)
 })
 
+test('a self-composed code-review inspect phase loads and displays its public question body', async ({ page }) => {
+  const stage = { id: 'review-stage', key: 'item-1', kind: 'code_review', ordinal: 1, title: 'TinyDB 代码审阅', status: 'active', receipt: null }
+  const state = attempt(stage, [stage], 'review-inspect', ['read_repository'])
+  state.current_phase = { ...state.current_phase, key: 'inspect', title: '阅读源码' }
+  state.next_action = 'submit_stage'
+  const body = '# 审阅要求\n\n请审阅 `repository/tinydb/table.py`，重点判断查询和删除行为。'
+  await mockEntry(page, state, {
+    '/api/v2/phases/review-inspect/files': { files: [{ path: 'repository/tinydb/table.py' }] },
+    '/api/v2/phases/review-inspect/file': { content: 'class Table: pass' },
+    '/api/v2/phases/review-inspect/questions': { items: [{ id: 'inspect-brief', title: '审阅要求', body }] },
+  })
+
+  await page.goto('/r2-workspace')
+  await expect(page.getByRole('heading', { name: '审阅要求' })).toBeVisible()
+  await expect(page.locator('.reading-task')).toContainText('repository/tinydb/table.py')
+  await expect(page.locator('.reading-task')).toContainText('查询和删除行为')
+  await expect(page.locator('.ide-terminal')).toHaveCount(0)
+})
+
+test('a self-composed code-review report phase keeps the existing findings report form', async ({ page }) => {
+  const stage = { id: 'review-stage', key: 'item-1', kind: 'code_review', ordinal: 1, title: 'TinyDB 代码审阅', status: 'active', receipt: null }
+  const state = attempt(stage, [stage], 'review-answer', ['read_repository', 'edit_answers'])
+  state.current_phase = { ...state.current_phase, key: 'review', title: '填写缺陷报告' }
+  state.next_action = 'submit_stage'
+  await mockEntry(page, state, {
+    '/api/v2/phases/review-answer/questions': { items: [{ id: 'findings', title: '独立代码审阅', body: '请按 findings 格式提交审阅结论。' }] },
+    '/api/v2/phases/review-answer/answers': {},
+    '/api/v2/phases/review-answer/files': { files: [{ path: 'repository/tinydb/table.py' }] },
+    '/api/v2/phases/review-answer/file': { content: 'class Table: pass' },
+  })
+
+  await page.goto('/r2-workspace')
+  await expect(page.getByLabel('审阅结论')).toBeVisible()
+  await expect(page.getByRole('button', { name: '添加问题报告' })).toBeVisible()
+  await page.getByRole('button', { name: '添加问题报告' }).click()
+  await expect(page.getByLabel('位置')).toBeVisible()
+  await expect(page.getByLabel('根因解释')).toBeVisible()
+})
+
 test('an unknown question kind fails closed instead of exposing a workspace', async ({ page }) => {
   const stage = { id: 'unsafe-stage', key: 'untrusted-kind', title: '未知题', status: 'active', receipt: null }
   await mockEntry(page, attempt(stage, [stage], 'unsafe-phase', ['read_repository', 'write_repository', 'use_terminal']))
