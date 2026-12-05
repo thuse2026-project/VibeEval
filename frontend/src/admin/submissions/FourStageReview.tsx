@@ -3,6 +3,7 @@ import { api, ApiError } from "../../shared/api";
 import { EvidenceDiff } from "../../shared/components/EvidenceDiff";
 import { AnswerLayout } from "../../shared/components/AnswerLayout";
 import { renderMarkdown } from "../../shared/markdown";
+import { SealedAnswer } from "./SealedAnswer";
 import "../../candidate/multistage/multistage.css";
 import "../../candidate/multistage/candidateAppearance.css";
 import "./four-stage-review.css";
@@ -101,6 +102,7 @@ type EvidencePage = { items: Evidence[]; next_cursor: number | null; related?: R
 const withRelations = (page: EvidencePage) => page.items.map(item => ({ ...item, related: page.related?.[item.id] }));
 const pretty = (v: unknown) =>
   typeof v === "string" ? v : JSON.stringify(v, null, 2);
+
 const base = "/api/v1/admin/r2/submissions";
 const failureLabels: Record<string, string> = {
   MODEL_UNAVAILABLE: "模型服务不可用",
@@ -298,6 +300,7 @@ export default function FourStageReview({
   </div>;
   const evidence = data.basis.evidence;
   const showFiles = !evidence || reference === "files";
+  const showQuestionReference = data.metadata.kind === "text" && !evidence && !data.files.length && !data.basis.code_sha256;
   return <div className="answer-studio four-stage-review">
     <AnswerLayout navigationLabel="切换题目" referenceLabel="阅卷材料" navigation={<>
       <a className="review-back" href={back}>← {roomQuery ? "返回本场考试" : "返回答卷列表"}</a>
@@ -312,7 +315,17 @@ export default function FourStageReview({
             : <span>{stage.title} · 待交卷</span>}
         </li>)}
       </ol>
-    </>} reference={<>
+    </>} reference={showQuestionReference ? <div className="review-question-reference">
+      <h2>本题题面</h2>
+      {data.questions.map(q => <section id={"sealed-question-" + q.id} tabIndex={-1} key={q.id}>
+        {data.questions.length > 1 && <h3>{q.title}</h3>}
+        <div className="reference-markdown" dangerouslySetInnerHTML={renderMarkdown(q.body, true)} />
+        <details className="sealed-question-source">
+          <summary>查看题面原文 · {q.title}</summary>
+          <pre>{q.body}</pre>
+        </details>
+      </section>)}
+    </div> : <>
       <div className="reference-tabs" aria-label="阅卷材料类型">
         {evidence && <button type="button" aria-pressed={!showFiles} onClick={() => setReference("evidence")}>作答过程</button>}
         <button type="button" aria-pressed={showFiles} onClick={() => setReference("files")}>冻结代码</button>
@@ -344,13 +357,18 @@ export default function FourStageReview({
       <div className="review-main">
           <section>
             <h2>封存答卷</h2>
-            {data.questions.map((q) => (
-              <details key={q.id}>
+            {data.questions.map((q) => {
+              const answer = <SealedAnswer id={q.id} value={data.answers[q.id]} />;
+              const prompt = showQuestionReference
+                ? <a className="sealed-question-link" href={"#sealed-question-" + q.id}>查看题面</a>
+                : <p>{q.body}</p>;
+              return showQuestionReference && data.questions.length === 1
+                ? <div key={q.id}>{prompt}{answer}</div>
+                : <details key={q.id}>
                 <summary>{q.title}</summary>
-                <p>{q.body}</p>
-                <pre>{pretty(data.answers[q.id]) || "未填写"}</pre>
-              </details>
-            ))}
+                {prompt}{answer}
+              </details>;
+            })}
           </section>
           <section>
             <h2>评分依据</h2>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { renderMarkdown } from '../../shared/markdown'
+import { conclusionLabels, findingFields as fields, findingLabels as labels, type Finding, type Report } from '../../shared/reviewReport'
 import { ReadonlyFiles } from './ReadonlyFiles'
 import { AnswerWorkspace } from './AnswerWorkspace'
 import { ReadingWorkspace } from './ReadingWorkspace'
@@ -13,15 +14,6 @@ import {
 } from './api'
 
 type Problem = { id: string; title: string; body: string }
-const labels = {
-  location: '位置',
-  trigger: '触发条件或操作',
-  actual: '实际行为',
-  expected: '期望行为',
-  cause: '根因解释',
-}
-type Finding = Record<keyof typeof labels, string>
-type Report = { conclusion: 'undecided' | 'found' | 'none'; reports: Finding[] }
 type Value = string | Report
 type Draft = { value: Value | null; revision: number }
 const blankReport: Report = { conclusion: 'undecided', reports: [] }
@@ -32,7 +24,6 @@ const blankFinding: Finding = {
   expected: '',
   cause: '',
 }
-const fields = Object.keys(labels) as (keyof Finding)[]
 const count = (text: string) => Array.from(text).length
 
 function matchesSaved(value: Value, saved: Value | null) {
@@ -74,9 +65,7 @@ export function ReportEditor({
             })
           }}
         >
-          <option value="undecided">未完成判断</option>
-          <option value="found">发现问题</option>
-          <option value="none">未发现问题</option>
+          {Object.entries(conclusionLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>
       </label>
       {value.reports.map((item, i) => (

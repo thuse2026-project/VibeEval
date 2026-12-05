@@ -1,0 +1,5 @@
+.sealed-report p { margin: 10px 0; }
+.sealed-report dl { margin: 0; }
+.sealed-report dl > div { display: grid; grid-template-columns: 7em minmax(0,1fr); gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); }
+.sealed-report dt { color: var(--muted); }
+.sealed-report dd { margin: 0; text-align: start; white-space: pre-wrap; overflow-wrap: anywhere; }

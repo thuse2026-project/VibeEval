@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../../shared/api';
 import PaperPicker, { canCreatePaper } from './PaperPicker';
+import { SealedAnswer } from './SealedAnswer';
 import { authoringUrl, bankUrl, composeUrl, loadDraft, removeDraft, roomsPath, saveDraft, type PaperSelection, type Scope } from './paperDraft';
 import './examiner-rooms.css';
 
@@ -13,7 +14,7 @@ type Stage = { id: string; title: string; receipt: { id: string } | null; decisi
 type Quote = { objective: number; original_subjective: number; subjective: number; raw: number; cap: number | null; final: number };
 type Decision = { score: Quote; delta: number; reason: string; examiner: string; at: number; action: string };
 type Listing = { items: Room[]; next_cursor: string | null; meta: { can_create_paper?: boolean; current_template: { title: string; version: string; can_create: boolean } | null } };
-type Detail = { title: string; receipt: { id: string; kind: string }; submission: { question_version_id?: string; summary?: { value: string }; phases: { id: string; definition?: { title: string }; questions?: { id: string; title: string; body: string }[]; answers: Record<string, { value: unknown }> }[] }; grading: { state: string; final?: number | null; message?: string; revision: string; maximum?: number; subjective?: number; objective?: { score: number; cap?: number | null; groups: { key: string; name?: string; score: number; max: number }[] }; manual_criteria?: { key: string; name?: string; max: number }[]; review?: { scores: Record<string, number>; evidence?: Record<string, string> }; changes?: { path: string; diff: string; truncated: boolean }[] }; decision: Decision | null };
+type Detail = { title: string; receipt: { id: string; kind: string }; submission: { question_version_id?: string; summary?: { value: string }; phases: { id: string; definition?: { title: string; capabilities?: string[] }; questions?: { id: string; title: string; body: string }[]; answers: Record<string, { value: unknown }> }[] }; grading: { state: string; final?: number | null; message?: string; revision: string; maximum?: number; subjective?: number; objective?: { score: number; cap?: number | null; groups: { key: string; name?: string; score: number; max: number }[] }; manual_criteria?: { key: string; name?: string; max: number }[]; review?: { scores: Record<string, number>; evidence?: Record<string, string> }; changes?: { path: string; diff: string; truncated: boolean }[] }; decision: Decision | null };
 type Event = { id: string; actor: string; kind: string; text?: string; occurred_at: number; conversation_id: string; status?: string; approval?: string; path?: string; diff_id?: string; exit_code?: number; tool?: string };
 const eventLabel = (event: Event) => {
   if (event.kind === 'approval') return event.status === 'approved' ? '批准执行' : event.status === 'rejected' ? '拒绝执行' : '审批结束';
@@ -197,7 +198,8 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
         {detail.submission.question_version_id && <p>题目版本 {detail.submission.question_version_id}</p>}
         {detail.submission.phases.flatMap(phase => (phase.questions ?? []).map(question => <details key={phase.id + ":" + question.id}>
           <summary>{detail.submission.question_version_id && phase.definition && phase.definition.title + ' · '}{question.title}</summary><pre>{question.body}</pre>
-          {phase.answers[question.id] && <pre>{typeof phase.answers[question.id].value === 'string' ? String(phase.answers[question.id].value) : JSON.stringify(phase.answers[question.id].value, null, 2)}</pre>}
+          {(phase.answers[question.id] || phase.definition?.capabilities?.includes('edit_answers')) &&
+            <SealedAnswer id={question.id} value={phase.answers[question.id]?.value} />}
         </details>))}
         {detail.submission.summary?.value && <p>提交说明：{detail.submission.summary.value}</p>}
         </section>

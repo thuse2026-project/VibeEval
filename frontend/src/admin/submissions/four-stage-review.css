@@ -21,6 +21,14 @@
 .review-reference pre { white-space: pre; }
 .review-reference code { overflow-wrap: anywhere; }
 .review-reference label { margin: 8px 0; }
+.review-question-reference { padding: 16px 12px; overflow-wrap: anywhere; }
+.review-question-reference > h2 { margin: 0; padding-bottom: 10px; border-bottom: 1px solid var(--line); font-size: 16px; }
+.review-question-reference section { scroll-margin: 12px; }
+.review-question-reference .reference-markdown { padding: 0; color: var(--ink); }
+.sealed-question-source { margin: 12px 0; }
+.sealed-question-source summary { color: var(--accent); cursor: pointer; }
+.sealed-question-source pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.sealed-question-link { color: var(--accent); font-size: 13px; }
 .review-main .review-process { padding: 10px 12px; border-radius: 4px; background: var(--soft); }
 .four-stage-review .review-main .review-criterion { border-color: var(--line); }
 .four-stage-review .review-main input[type=number] { border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; background: var(--surface); color: var(--ink); }
@@ -35,6 +43,8 @@
 @media(max-width:800px) {
  .four-stage-review .answer-index { border: 0; border-bottom: 1px solid var(--line); }
  .review-stages { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px; }
+ .four-stage-review .review-back { white-space: nowrap; margin-bottom: 0; }
+ .review-stages li:only-child { grid-column: 1 / -1; }
 }
 
 .review-event-preview { display: inline-block; width: 100%; color: var(--muted); }
