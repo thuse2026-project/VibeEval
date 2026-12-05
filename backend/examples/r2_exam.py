@@ -4,9 +4,11 @@ import hashlib
 import json
 from pathlib import Path
 
-from app.exam_flow import ExamDefinition, PublicQuestion
+from app.exam_flow import ExamDefinition
 from app.exam_flow.tinydb_materials import (
+    REPORT_FIELDS,
     repository_files,
+    review_question,
     text_question,
     understanding_questions,
 )
@@ -17,7 +19,6 @@ from examples.datasette_exam import load_exam
 PACKAGE = Path(__file__).resolve().parents[2] / "problems" / "tinydb-pilot-v1"
 MANIFEST = PACKAGE.parents[1] / "maintainer/tinydb-pilot/package-manifest-v1.json"
 INTERVIEW_DRAFT = Path(__file__).with_name("r2-interview-draft.json")
-REPORT_FIELDS = ("location", "trigger", "actual", "expected", "cause")
 
 
 def source_files(folder):
@@ -93,10 +94,8 @@ def assemble(root, images, interview_path):
     five = understanding_questions(
         (PACKAGE / "02-answer/QUESTIONS.md").read_text(encoding="utf-8")
     )
-    review = (
-        (PACKAGE / "03-review/REVIEW.md")
-        .read_text(encoding="utf-8")
-        .replace("在 FINDINGS.md", "在审阅报告中")
+    review = review_question(
+        (PACKAGE / "03-review/REVIEW.md").read_text(encoding="utf-8")
     )
     stages = []
     for key, title, folder in (
@@ -135,32 +134,6 @@ def assemble(root, images, interview_path):
                 ),
             )
         else:
-            report = PublicQuestion(
-                id="findings",
-                title="独立代码审阅",
-                body=review,
-                answer_schema={
-                    "type": "object",
-                    "properties": {
-                        "conclusion": {"enum": ["found", "none", "undecided"]},
-                        "reports": {
-                            "type": "array",
-                            "maxItems": 5,
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    k: {"type": "string"} for k in REPORT_FIELDS
-                                },
-                                "required": list(REPORT_FIELDS),
-                                "additionalProperties": False,
-                            },
-                            "x-maxCharactersPerReport": 1200,
-                        },
-                    },
-                    "required": ["conclusion", "reports"],
-                    "additionalProperties": False,
-                },
-            )
             phases = (
                 PhaseDefinition(
                     key="inspect",
@@ -173,7 +146,7 @@ def assemble(root, images, interview_path):
                     title="填写缺陷报告",
                     duration_seconds=600,
                     capabilities={"read_repository", "edit_answers"},
-                    question_ref=provider.register(version, [report]),
+                    question_ref=provider.register(version, [review]),
                 ),
             )
         stages.append(

@@ -542,47 +542,58 @@ class BindingTests(unittest.TestCase):
                 rule_for(meta, db=db)
             self.assertEqual(error.exception.status_code, 409)
 
-    def test_tinydb_authored_room_preserves_reading_answers_and_text_rubric(self):
-        admin = self.admin_client()
+    def upload_tinydb(self, admin, key, kind, commit, materials, profile, hashes):
         root = "/api/v1/admin/r2/authoring"
-        release = json.loads(r2_exam.MANIFEST.read_bytes())
-        files = r2_exam.source_files("01-explore")
-
-        def upload(commit, hashes):
-            task = admin.post(root, json={"request_key": str(uuid4())}).json()["id"]
-            manifest = dict(
-                task_id=task,
-                item_key="tinydb-understanding",
-                schema_version=1,
-                title="仓库理解 " + uuid4().hex,
-                kind="repository_understanding",
-                repository="TinyDB",
-                source_version=commit,
-            )
-            data = BytesIO()
-            with ZipFile(data, "w") as z:
-                z.writestr("manifest.json", json.dumps(manifest))
-                z.writestr("QUESTION.md", document())
-                z.writestr(
-                    "materials/START.md",
-                    (r2_exam.PACKAGE / "01-explore/START.md").read_bytes(),
-                )
-                z.writestr(
-                    "materials/QUESTIONS.md",
-                    (r2_exam.PACKAGE / "02-answer/QUESTIONS.md").read_bytes(),
-                )
+        task = admin.post(root, json={"request_key": str(uuid4())}).json()["id"]
+        manifest = dict(
+            task_id=task,
+            item_key=key,
+            schema_version=1,
+            title="TinyDB " + uuid4().hex,
+            kind=kind,
+            repository="TinyDB",
+            source_version=commit,
+        )
+        data = BytesIO()
+        with ZipFile(data, "w") as z:
+            z.writestr("manifest.json", json.dumps(manifest))
+            z.writestr("QUESTION.md", document(kind))
+            for name, content in materials.items():
+                z.writestr("materials/" + name, content)
+            if profile is not None:
                 z.writestr(
                     "materials/tinydb-binding.json",
                     json.dumps(
                         {
-                            "grading_profile": "tinydb-pilot-v1/onboarding",
+                            "grading_profile": profile,
                             "file_sha256": hashes,
                         }
                     ),
                 )
-            reply = admin.post(f"{root}/{task}/items", content=data.getvalue())
-            reply.raise_for_status()
-            return reply.json()
+        reply = admin.post(f"{root}/{task}/items", content=data.getvalue())
+        reply.raise_for_status()
+        return reply.json()
+
+    def test_tinydb_authored_room_preserves_reading_answers_and_text_rubric(self):
+        admin = self.admin_client()
+        release = json.loads(r2_exam.MANIFEST.read_bytes())
+        files = r2_exam.source_files("01-explore")
+
+        def upload(commit, hashes):
+            return self.upload_tinydb(
+                admin,
+                "tinydb-understanding",
+                "repository_understanding",
+                commit,
+                {
+                    "START.md": (r2_exam.PACKAGE / "01-explore/START.md").read_bytes(),
+                    "QUESTIONS.md": (
+                        r2_exam.PACKAGE / "02-answer/QUESTIONS.md"
+                    ).read_bytes(),
+                },
+                "tinydb-pilot-v1/onboarding",
+                hashes,
+            )
 
         for commit, hashes, field in [
             ("0" * 40, files, "source.commit"),
@@ -653,6 +664,164 @@ class BindingTests(unittest.TestCase):
         )
         published.raise_for_status()
         self.assertEqual(published.json()["total"], 99)
+        self.assertEqual(admin.post(marking + "review", json=body).status_code, 409)
+
+    def test_tinydb_review_archive_from_import_to_publication(self):
+        admin = self.admin_client()
+        commit = json.loads(r2_exam.MANIFEST.read_bytes())["source_commit"]
+        files = r2_exam.source_files("03-review")
+        brief = (r2_exam.PACKAGE / "03-review/REVIEW.md").read_bytes()
+        profile = "tinydb-pilot-v1/review"
+
+        def upload(hashes=files, text=brief, grading=profile):
+            return self.upload_tinydb(
+                admin,
+                "tinydb-review",
+                "code_review",
+                commit,
+                {"REVIEW.md": text},
+                grading,
+                hashes,
+            )
+
+        self.assertEqual(upload(grading=None)["binding_status"], "pending")
+        for args, field in [
+            ({"hashes": r2_exam.source_files("01-explore")}, "workspace.files"),
+            ({"grading": "tinydb-pilot-v1/onboarding"}, "grading.profile"),
+            ({"text": brief + b"changed"}, "candidate.task"),
+        ]:
+            item = upload(**args)
+            self.assertEqual(item["binding_status"], "failed", item)
+            self.assertIn(field, item["message"])
+        ready = upload()
+        self.assertEqual(ready["binding_status"], "ready", ready)
+        version = ready["question_version_id"]
+        catalogue = admin.get(
+            "/api/v1/admin/r2/questions?scope=mine&import_status=ready"
+        )
+        catalogue.raise_for_status()
+        self.assertIn(
+            version, [item["question_version_id"] for item in catalogue.json()["items"]]
+        )
+        self.resources.specs.clear()
+        self.flow.questions.items.clear()
+        source = {
+            path: r2_exam.checked_source("03-review", path, sha).decode("utf-8")
+            for path, sha in files.items()
+        }
+        self.enterContext(
+            patch.dict("stage_resource_support.FILES", source, clear=True)
+        )
+        candidate, session = self.admit(admin, version)
+        state = self.flow.prepare(
+            session, self.flow.current(session)["state_version"], "prepare"
+        )
+        stage = state["current_stage"]["id"]
+        state = self.flow.start(session, stage, state["state_version"], "start")
+        self.assertEqual(state["current_stage"]["kind"], "code_review")
+        view = self.sandbox.calls[0][1]
+        self.assertTrue(view.read_only)
+        self.assertEqual(set(view.allowed_files), set(files))
+        self.assertEqual(set(state["capabilities"]), {"read_repository"})
+        phase = state["current_phase"]["id"]
+        endpoint = f"/api/v2/phases/{phase}"
+        table = "repository/tinydb/table.py"
+        response = candidate.get(endpoint + "/file", params={"path": table})
+        response.raise_for_status()
+        self.assertEqual(response.json()["content"], source[table])
+        reading = candidate.get(endpoint + "/questions").json()["items"]
+        self.assertEqual([q["id"] for q in reading], ["inspect"])
+        self.assertIn(table, reading[0]["body"])
+        self.assertNotIn("FINDINGS.md", reading[0]["body"])
+        self.assertEqual(candidate.get(endpoint + "/answers").status_code, 403)
+        self.assertEqual(candidate.get(endpoint + "/notes").status_code, 403)
+
+        state = self.flow.finish_phase(
+            session, phase, self.flow.current(session)["state_version"], "finish"
+        )
+        self.assertEqual(
+            set(state["capabilities"]), {"read_repository", "edit_answers"}
+        )
+        endpoint = "/api/v2/phases/" + state["current_phase"]["id"]
+        questions = candidate.get(endpoint + "/questions").json()["items"]
+        self.assertEqual([q["id"] for q in questions], ["findings"])
+        fields = questions[0]["answer_schema"]["properties"]["reports"]["items"][
+            "required"
+        ]
+        self.assertEqual(fields, ["location", "trigger", "actual", "expected", "cause"])
+        report = dict(
+            zip(
+                fields,
+                [
+                    "Table._update_table",
+                    "先查询再更新",
+                    "查询仍读到旧值",
+                    "读到更新值",
+                    "缓存未清理",
+                ],
+                strict=True,
+            )
+        )
+
+        def save(value):
+            return candidate.put(
+                endpoint + "/answers/findings",
+                json={"expected_revision": 0, "value": value},
+            )
+
+        for invalid in [
+            {"conclusion": "found", "reports": [report] * 6},
+            {"conclusion": "found", "reports": [{**report, "trigger": "a" * 1201}]},
+            {"conclusion": "found", "reports": [{"location": "only"}]},
+            {"conclusion": "none", "reports": [report]},
+        ]:
+            self.assertEqual(save(invalid).status_code, 422)
+        valid = {"conclusion": "found", "reports": [report]}
+        save(valid).raise_for_status()
+        self.assertEqual(
+            candidate.get(endpoint + "/answers").json()["findings"]["value"], valid
+        )
+        receipt = self.flow.submit(
+            session, stage, self.flow.current(session)["state_version"], "submit"
+        )
+
+        marking = f"/api/v1/admin/r2/submissions/{receipt['id']}/four-stage/"
+        response = admin.post(marking + "materials")
+        response.raise_for_status()
+        materials = response.json()
+        self.assertEqual(materials["metadata"]["question_version_id"], version)
+        self.assertEqual(materials["metadata"]["kind"], "text")
+        self.assertEqual(materials["answers"], {"findings": valid})
+        self.assertEqual(materials["questions"], questions)
+        self.assertFalse(materials["components"].get("objective"))
+        maxima = {c["key"]: c["maximum"] for c in materials["rubric"]}
+        self.assertEqual(
+            [
+                sum(v for k, v in maxima.items() if k.startswith(prefix))
+                for prefix in ("R1.", "R2.")
+            ],
+            [50, 50],
+        )
+        private = json.loads((r2_exam.MANIFEST.parent / "rubric-v1.json").read_bytes())
+        for finding in private["review"]:
+            self.assertNotIn(finding["reference"], str(questions) + str(reading))
+        body = {
+            "revision": materials["revision"],
+            "reason": "报告说明了第一处问题",
+            "scores": {k: v if k.startswith("R1.") else 0 for k, v in maxima.items()},
+        }
+        review = admin.post(marking + "review", json=body)
+        review.raise_for_status()
+        self.assertEqual(review.json()["final"], 50)
+        revision = admin.post(marking + "materials").json()["exam"]["revision"]
+        publication = admin.post(
+            marking + "publish", json={"confirm": True, "revision": revision}
+        )
+        publication.raise_for_status()
+        self.assertEqual(publication.json()["total"], 50)
+        self.assertEqual(
+            admin.post(marking + "materials").json()["exam"]["publication"]["total"], 50
+        )
         self.assertEqual(admin.post(marking + "review", json=body).status_code, 409)
 
     def test_facet_public_regressions_and_published_score(self):

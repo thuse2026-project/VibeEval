@@ -16,7 +16,7 @@ from app.admin.paper_binding import (
     PaperBindingError,
     bind_datasette_version,
 )
-from app.admin.tinydb_binding import bind_understanding
+from app.admin.tinydb_binding import TINYDB_STAGES, bind_tinydb_version
 
 
 class DatasetteReference(BaseModel):
@@ -64,13 +64,10 @@ def _reference(archive, manifest, version):
 def bind_import(db, app, manifest, fingerprint, content):
     version = question_version_id(fingerprint)
     with ZipFile(BytesIO(content)) as archive:
-        if (
-            manifest.kind == "repository_understanding"
-            and manifest.item_key == "tinydb-understanding"
-        ):
+        if manifest.item_key == TINYDB_STAGES.get(manifest.kind):
             if "materials/tinydb-binding.json" not in archive.namelist():
                 return None
-            return bind_understanding(db, app, manifest, fingerprint, version, archive)
+            return bind_tinydb_version(db, app, manifest, fingerprint, version, archive)
         has_reference = "materials/datasette-binding.json" in archive.namelist()
         stage_key = DATASETTE_STAGES.get(manifest.kind)
         if stage_key is None or (manifest.item_key != stage_key and not has_reference):
