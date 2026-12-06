@@ -100,6 +100,68 @@ test('a self-composed code-review report phase keeps the existing findings repor
   await expect(page.getByLabel('根因解释')).toBeVisible()
 })
 
+test('a TinyDB findings report survives refresh and is saved before stage submission', async ({ page }) => {
+  const stage = { id: 'review-stage', key: 'item-1', kind: 'code_review', ordinal: 1, title: 'TinyDB 代码审阅', status: 'active', receipt: null }
+  let submitted = false
+  let saved = { revision: 0, value: null }
+  let submittedReport = null
+  const now = Math.floor(Date.now() / 1000)
+  const state = () => ({
+    ...attempt(stage, [stage], 'review-answer', submitted ? [] : ['read_repository', 'edit_answers']),
+    status: submitted ? 'completed' : 'running',
+    state_version: submitted ? 2 : 1,
+    next_action: submitted ? null : 'submit_exam',
+    current_phase: { id: 'review-answer', key: 'review', title: '填写缺陷报告', status: submitted ? 'closed' : 'active', deadline_at: submitted ? null : now + 1200 },
+  })
+  await page.route(/\/(api\/v[12]\/|r2-preview\/model)/, async route => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    if (path === '/r2-preview/model') return route.fulfill({ json: { configured: true } })
+    if (path.endsWith('/sessions/current')) return route.fulfill({ json: { session_id: 'candidate' } })
+    if (path.endsWith('/exam-access') || path.endsWith('/attempts/current')) return route.fulfill({ json: state() })
+    if (path.endsWith('/questions')) return route.fulfill({ json: { items: [{ id: 'findings', title: '独立代码审阅', body: '审阅 TinyDB。' }] } })
+    if (path.endsWith('/answers') && route.request().method() === 'GET') return route.fulfill({ json: saved.value ? { findings: saved } : {} })
+    if (path.endsWith('/answers/findings') && route.request().method() === 'PUT') {
+      saved = { revision: saved.revision + 1, value: route.request().postDataJSON().value }
+      return route.fulfill({ json: { ...saved, saved_at: now } })
+    }
+    if (path.endsWith('/files')) return route.fulfill({ json: { files: [{ path: 'repository/tinydb/table.py' }] } })
+    if (path.endsWith('/file')) return route.fulfill({ json: { content: 'class Table: pass' } })
+    if (path.endsWith('/stages/review-stage/submit')) {
+      submittedReport = saved.value
+      submitted = true
+      return route.fulfill({ json: { id: 'receipt-review', close_reason: 'manual' } })
+    }
+    return route.fulfill({ status: 404, json: { detail: { code: 'NOT_FOUND' } } })
+  })
+
+  await page.goto('/r2-workspace')
+  await page.getByLabel('审阅结论').selectOption('found')
+  await page.getByRole('button', { name: '添加问题报告' }).click()
+  await page.getByLabel('位置').fill('Table.search')
+  await page.getByLabel('触发条件').fill('查询包含不存在的字段')
+  await page.getByLabel('实际行为').fill('抛出异常')
+  await page.getByLabel('期望行为').fill('忽略缺失字段并继续查询')
+  await page.getByLabel('根因解释').fill('字段访问未处理缺失键')
+  await expect.poll(() => saved.value?.reports?.[0]?.cause).toBe('字段访问未处理缺失键')
+
+  await page.reload()
+  await expect(page.getByLabel('审阅结论')).toHaveValue('found')
+  await expect(page.getByLabel('位置')).toHaveValue('Table.search')
+  await expect(page.getByLabel('触发条件')).toHaveValue('查询包含不存在的字段')
+  await expect(page.getByLabel('实际行为')).toHaveValue('抛出异常')
+  await expect(page.getByLabel('期望行为')).toHaveValue('忽略缺失字段并继续查询')
+  await expect(page.getByLabel('根因解释')).toHaveValue('字段访问未处理缺失键')
+
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: '提交整场考试' }).click()
+  await expect(page.getByRole('heading', { name: '答卷已提交' })).toBeVisible()
+  expect(submittedReport).toEqual({
+    conclusion: 'found',
+    reports: [{ location: 'Table.search', trigger: '查询包含不存在的字段', actual: '抛出异常', expected: '忽略缺失字段并继续查询', cause: '字段访问未处理缺失键' }],
+  })
+})
+
 test('an unknown question kind fails closed instead of exposing a workspace', async ({ page }) => {
   const stage = { id: 'unsafe-stage', key: 'untrusted-kind', title: '未知题', status: 'active', receipt: null }
   await mockEntry(page, attempt(stage, [stage], 'unsafe-phase', ['read_repository', 'write_repository', 'use_terminal']))
