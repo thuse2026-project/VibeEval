@@ -339,14 +339,7 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
           <button className="flow-primary" aria-expanded={creating} disabled={busy || creating || !(list?.meta.current_template?.can_create || list?.meta.can_create_paper)} onClick={() => openForm(!list?.meta.current_template?.can_create)}>创建房间</button>
         </div>
       </div>
-      <section className="examiner-card examiner-list">
-      <div className="examiner-toolbar examiner-filters">
-        <input aria-label="搜索考生" placeholder="搜索考生姓名" value={query} onChange={e => changeSearch(e.target.value, filter)} />
-        <select aria-label="考试状态" value={filter} onChange={e => changeSearch(query, e.target.value)}><option value="">全部状态</option>{Object.entries(states).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
-        <a href="/admin/r2/submissions">历史答卷与评分</a>
-      </div>
-      {list && !list.meta.current_template?.can_create && !list.meta.can_create_paper && <p>房间创建需要启用试卷与凭证配置。</p>}
-      {creating && <form className="examiner-create-form" aria-label="创建考试房间" onSubmit={e => { e.preventDefault(); void run(async () => {
+      {creating && <form className="examiner-card examiner-create-form" aria-label="创建考试房间" onSubmit={e => { e.preventDefault(); void run(async () => {
         const created = await request<{ room: Room; token: string | null; entry_url: string }>(rooms, {
           candidate_name: name, admission_expires_at: Math.floor(new Date(expiry).getTime() / 1000),
           ...(customPaper ? { paper: { items: selection.items.map(q => ({ question_version_id: q.question_version_id })), same_repository_only: selection.sameRepository } }
@@ -356,22 +349,30 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
         setCredential(created.token ? { id: created.room.id, token: created.token, entry_url: created.entry_url } : null);
         closeForm(); setFilter(''); setQuery(''); refresh(v => v + 1);
       }); }}>
+        <div className="compose-heading"><h2>{customPaper ? "自选组卷" : "创建考试房间"}</h2>
         {list?.meta.can_create_paper && <label>试卷<select disabled={busy} value={customPaper ? 'custom' : 'fixed'}
           onChange={e => changePaperMode(e.target.value === 'custom')}>
           {list.meta.current_template?.can_create && <option value="fixed">原固定卷</option>}
           <option value="custom">自选题目</option>
-        </select></label>}
+        </select></label>}</div>
         {customPaper ? <fieldset className="paper-fieldset" disabled={busy}><legend>组卷选题</legend>
           <PaperPicker scope={scope} onScope={setScope} value={selection} onExpired={onExpired} onChange={v => { setSelection(v); setCreateKey(crypto.randomUUID()); }} />
           {authoringEnabled
             ? <button type="button" onClick={() => leaveWithDraft('authoring')}>出题</button>
             : <button type="button" disabled>出题（待接入）</button>}
         </fieldset> : <p className="flow-note">{list?.meta.current_template?.title}</p>}
-        <label>考生姓名 <input required disabled={busy} maxLength={80} value={name} onChange={e => { setName(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
+        <section className="admission-settings"><h3>入场设置</h3><div className="admission-fields"><label>考生姓名 <input required disabled={busy} maxLength={80} value={name} onChange={e => { setName(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
         <label>入场截止（本地时间） <input required disabled={busy} type="datetime-local" value={expiry} onChange={e => { setExpiry(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
-        <p className="flow-note">截止时间用于首次入场，作答时间另计。</p>
+        </div><p className="flow-note">截止时间用于首次入场，作答时间另计。</p></section>
         <div className="flow-actions"><button className="flow-primary" disabled={busy || (customPaper ? !list?.meta.can_create_paper || !canCreatePaper(selection) : !list?.meta.current_template?.can_create)}>{busy ? '正在创建…' : '生成凭证'}</button><button className="flow-link" type="button" disabled={busy} onClick={closeForm}>取消</button></div>
       </form>}
+      <section className="examiner-card examiner-list">
+      <div className="examiner-toolbar examiner-filters"><h2>房间列表</h2>
+        <input aria-label="搜索考生" placeholder="搜索考生姓名" value={query} onChange={e => changeSearch(e.target.value, filter)} />
+        <select aria-label="考试状态" value={filter} onChange={e => changeSearch(query, e.target.value)}><option value="">全部状态</option>{Object.entries(states).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+        <a href="/admin/r2/submissions">历史答卷与评分</a>
+      </div>
+      {list && !list.meta.current_template?.can_create && !list.meta.can_create_paper && <p>房间创建需要启用试卷与凭证配置。</p>}
       <div className="examiner-scroll"><table><thead><tr><th>考生</th><th>试卷</th><th>状态</th><th>入场截止</th><th>操作</th></tr></thead>
         <tbody>{list?.items.flatMap(item => [
           <tr key={item.id}><td><strong>{item.candidate_name}</strong></td><td>{item.exam_title}</td><td><span className="examiner-badge" data-status={item.exam_status}>{states[item.exam_status]}</span></td><td>{time(item.admission_expires_at)}</td><td>

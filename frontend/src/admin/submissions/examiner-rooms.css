@@ -122,3 +122,63 @@
 .bank-items li > div { min-width: 0; overflow-wrap: anywhere; }
 .bank-items small { display: block; margin-top: 2px; }
 .paper-fieldset > button { margin-top: 10px; }
+
+/* Room setup and room lookup are separate tasks on the same workbench. */
+.examiner-create-form {
+  display: grid;
+  gap: 20px;
+  padding: clamp(16px, 3vw, 28px);
+  margin-bottom: 24px;
+}
+.compose-heading, .admission-fields, .paper-order h3 {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.compose-heading { justify-content: space-between; }
+.compose-heading h2, .examiner-filters h2 { font-size: 19px; }
+.compose-heading label, .paper-catalogue > label { display: flex; align-items: center; gap: 8px; }
+.examiner-create-form .paper-fieldset { width: 100%; margin: 0; padding: 0; border: 0; }
+.paper-fieldset legend, .admission-settings h3, .paper-order h3 { font-size: 16px; font-weight: 650; }
+.paper-fieldset legend { padding: 0 0 10px; }
+.paper-picker { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.paper-catalogue, .paper-order {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 16px;
+}
+.paper-order { background: var(--soft); }
+.paper-order h3 { justify-content: space-between; padding-bottom: 12px; }
+.paper-order h3 small { font-variant-numeric: tabular-nums; }
+.order-empty { color: var(--muted); padding: 12px 0; }
+.paper-order li { padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.paper-order li span { min-width: 0; }
+.paper-order li small, .bank-items li small { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.paper-catalogue .bank-controls { margin: 12px 0 0; }
+.bank-controls { justify-content: space-between; }
+.bank-search { width: 100%; margin: 12px 0; }
+.paper-catalogue .bank-items { max-height: 23rem; overflow-y: auto; scrollbar-gutter: stable; padding-right: 4px; }
+.bank-items li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.bank-items li strong { line-height: 1.5; overflow-wrap: anywhere; }
+.admission-settings { border-top: 1px solid var(--line); padding-top: 16px; }
+.admission-fields { margin: 12px 0 8px; }
+.admission-fields label { flex: 1 1 180px; max-width: 320px; }
+.examiner-create-form .flow-actions { justify-content: flex-end; }
+.examiner-filters h2 { margin-right: auto; }
+.examiner-scroll { overflow-x: auto; }
+.examiner-filters input { min-width: 0; }
+@media (max-width: 760px) {
+  .paper-picker { grid-template-columns: minmax(0, 1fr); }
+  .paper-catalogue .bank-items { max-height: 18rem; }
+  .examiner-filters h2 { width: 100%; }
+  .examiner-filters { gap: 8px; }
+  .admission-fields label { max-width: none; }
+  .bank-items li { align-items: start; }
+}
+.examiner-rooms form.examiner-create-form { display: grid; grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+.examiner-rooms .compose-heading { width: 100%; }
+.paper-order li > span { width: 100%; font-weight: 600; }
+.paper-order li small { font-weight: 400; }
+.bank-items li small:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
