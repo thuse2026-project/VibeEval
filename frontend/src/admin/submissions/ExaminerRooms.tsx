@@ -132,11 +132,11 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
     setCreateKey(crypto.randomUUID());
   }
 
-  function openForm() {
+  function openForm(custom: boolean) {
     if (draftId) onNavigate(roomsPath, true);
     setMessage('');
     setCreating(true);
-    setCustomPaper(!list?.meta.current_template?.can_create);
+    setCustomPaper(custom);
     setSelection({ items: [], sameRepository: null });
     setCreateKey(crypto.randomUUID());
   }
@@ -331,15 +331,18 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
     </> : <>
       <div className="examiner-heading">
         <div><h1>考试房间</h1><p>查看入场状态、各题成绩与作答过程。</p></div>
-        <button className="flow-primary" aria-expanded={creating} disabled={busy || creating || !(list?.meta.current_template?.can_create || list?.meta.can_create_paper)} onClick={openForm}>创建房间</button>
+        <div className="examiner-toolbar" aria-label="考试管理">
+          {creating && customPaper
+            ? <button type="button" disabled={busy} onClick={() => leaveWithDraft('bank')}>题库</button>
+            : <a href={bankUrl('public', null)}>题库</a>}
+          {list?.meta.can_create_paper && <button type="button" disabled={busy || creating} onClick={() => openForm(true)}>自选组卷</button>}
+          <button className="flow-primary" aria-expanded={creating} disabled={busy || creating || !(list?.meta.current_template?.can_create || list?.meta.can_create_paper)} onClick={() => openForm(!list?.meta.current_template?.can_create)}>创建房间</button>
+        </div>
       </div>
       <section className="examiner-card examiner-list">
       <div className="examiner-toolbar examiner-filters">
         <input aria-label="搜索考生" placeholder="搜索考生姓名" value={query} onChange={e => changeSearch(e.target.value, filter)} />
         <select aria-label="考试状态" value={filter} onChange={e => changeSearch(query, e.target.value)}><option value="">全部状态</option>{Object.entries(states).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
-        {creating && customPaper
-          ? <button type="button" disabled={busy} onClick={() => leaveWithDraft('bank')}>题库</button>
-          : <a href={bankUrl('public', null)}>题库</a>}
         <a href="/admin/r2/submissions">历史答卷与评分</a>
       </div>
       {list && !list.meta.current_template?.can_create && !list.meta.can_create_paper && <p>房间创建需要启用试卷与凭证配置。</p>}
