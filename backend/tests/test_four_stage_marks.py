@@ -15,6 +15,25 @@ from app.grading.interview import Rubric
 
 
 class FourStageMarkTests(unittest.TestCase):
+    def test_published_fixed_paper_keeps_original_scores_after_jobs_are_retired(self):
+        rows = [
+            {"title": key, "score": score}
+            for key, score in zip(four_stage.STAGES, (86, 75, 0, 90), strict=True)
+        ]
+        record = dict(
+            stages=rows,
+            revision="a" * 64,
+            total=251,
+            examiner="original",
+            published_at=1,
+        )
+        db = MagicMock()
+        db.get.return_value = ExamGradePublication(session_id="old-room", record=record)
+        result = four_stage.exam_state(db, "old-room")
+        self.assertEqual(result, {**record, "ready": True, "publication": record})
+        db.get.assert_called_once_with(ExamGradePublication, "old-room")
+        db.scalar.assert_not_called()
+
     def test_process_response_supports_old_and_current_examiners(self):
         ref = {"event_id": "evt"}
         claims = [{"text": "A", "evidence": [ref]}, {"text": "B", "evidence": [ref]}]

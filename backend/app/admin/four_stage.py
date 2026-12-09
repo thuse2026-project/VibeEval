@@ -136,14 +136,14 @@ def score_inputs(job):
 
 
 def exam_state(db, session_id, paper_rules=None):
+    published = db.get(ExamGradePublication, session_id)
+    if published:
+        return {**published.record, "ready": True, "publication": published.record}
     attempt = db.scalar(
         select(ExamFlowAttempt).where(ExamFlowAttempt.session_id == session_id)
     )
     stages = attempt.state_json["stages"]
-    published = db.get(ExamGradePublication, session_id)
     custom = attempt.state_json.get("definition", {}).get("key") == "r2-custom-paper"
-    if custom and published:
-        return {**published.record, "ready": True, "publication": published.record}
     rows = []
     for stage in stages:
         sid = (stage.get("receipt") or {}).get("id")
@@ -169,13 +169,11 @@ def exam_state(db, session_id, paper_rules=None):
             )
         needs_gap_review = (
             review
-            and not published
             and job.basis.get("evidence", {}).get("completeness") == "partial"
             and "evidence_refs" not in review
         )
         needs_new_review = (
             review
-            and not published
             and (
                 stage["definition"]["key"] in STAGES[2:]
                 or custom
@@ -220,7 +218,7 @@ def exam_state(db, session_id, paper_rules=None):
         stages=rows,
         ready=ready,
         revision=digest(rows),
-        publication=published.record if published else None,
+        publication=None,
     )
 
 

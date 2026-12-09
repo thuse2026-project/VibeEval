@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, text
 
 from app.admin import stage_evaluation as grading
-from app.admin.papers import Paper, build_exam
+from app.admin.papers import Paper, build_exam, check_archived_resources
 from app.admin.router import current_session
 from app.core.security import require_browser_header
 from app.db.models import (
@@ -286,6 +286,9 @@ def create_room(
             if body.paper is not None:
                 config = build_exam(
                     body.paper, request.app.state.question_bank, db, examiner.username
+                )
+                check_archived_resources(
+                    db, request.app.state.stage_resources, config.stages
                 )
             else:
                 config = definition(request)

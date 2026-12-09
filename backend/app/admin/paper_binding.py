@@ -261,6 +261,20 @@ def bind_datasette_version(db, app, imported: DatasetteImport) -> PaperStageDefi
     )
 
 
+def check_image_available(resources, image_ref):
+    check_image = getattr(
+        getattr(resources, "sandbox", None), "check_paper_image", None
+    )
+    if not callable(check_image):
+        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image")
+    try:
+        ready = check_image(image_ref)
+    except (SandboxOperationFailed, TimeoutError, OSError) as exc:
+        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image") from exc
+    if not ready:
+        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image")
+
+
 def save_binding(
     db,
     app,
@@ -274,15 +288,7 @@ def save_binding(
     objective=None,
     test_profile=None,
 ):
-    check_image = getattr(app.state.stage_resources.sandbox, "check_paper_image", None)
-    if not callable(check_image):
-        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image")
-    try:
-        ready = check_image(spec.image_ref)
-    except (SandboxOperationFailed, TimeoutError, OSError) as exc:
-        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image") from exc
-    if not ready:
-        raise PaperBindingError("SANDBOX_UNAVAILABLE", "workspace.image")
+    check_image_available(app.state.stage_resources, spec.image_ref)
     public, phases = {}, []
     for phase in stage.phases:
         items = phase_questions[phase.key]

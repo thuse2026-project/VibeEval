@@ -29,7 +29,7 @@ from app.admin.paper_binding import (
     resolve_bound_versions,
 )
 from app.admin.stage_evaluation import rule_for
-from app.db.models import PaperVersionBinding, StageGradingJob
+from app.db.models import ExamGradePublication, PaperVersionBinding, StageGradingJob
 from app.db.session import get_session_factory
 from app.exam_flow import ExamFlowService, PostgresFlowStore
 from app.exams.postgres import PostgresEntryStore
@@ -373,9 +373,34 @@ class BindingTests(unittest.TestCase):
         endpoint = "/api/v1/admin/r2/rooms"
         denied = other.post(endpoint, json=room)
         self.assertEqual(denied.status_code, 404, denied.text)
+        for field, label in (
+            ("marking", "评分材料"),
+            ("objective", "客观评分材料"),
+            ("questions", "公开材料"),
+            ("spec", "工作区配置"),
+        ):
+            with self.subTest(field=field):
+                with self.factory.begin() as db:
+                    binding = db.get(PaperVersionBinding, version)
+                    original = getattr(binding, field)
+                    setattr(binding, field, {})
+                mismatch = admin.post(endpoint, json=room)
+                self.assertEqual(mismatch.status_code, 409, mismatch.text)
+                self.assertIn(f"第 1 题的{label}", mismatch.json()["detail"])
+                with self.factory.begin() as db:
+                    setattr(db.get(PaperVersionBinding, version), field, original)
+        self.sandbox.check_paper_image.return_value = False
+        unavailable = admin.post(endpoint, json=room)
+        self.assertEqual(unavailable.status_code, 409, unavailable.text)
+        self.assertIn("第 1 题的沙箱", unavailable.json()["detail"])
+        self.sandbox.check_paper_image.return_value = True
         response = admin.post(endpoint, json=room)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["room"]["stage_count"], 1)
+        self.sandbox.check_paper_image.return_value = False
+        replay = admin.post(endpoint, json=room)
+        replay.raise_for_status()
+        self.assertEqual(replay.json()["room"]["id"], response.json()["room"]["id"])
 
     def test_concurrent_retries_preserve_version(self):
         with ThreadPoolExecutor(2) as pool:
@@ -454,9 +479,9 @@ class BindingTests(unittest.TestCase):
         return admin
 
     def admit(self, admin, version):
-        candidate = self.enterContext(
-            TestClient(self.app, headers={"X-VibeEval-Request": "1"})
-        )
+        return self.enter_room(self.create_room(admin, version))
+
+    def create_room(self, admin, version):
         room = admin.post(
             "/api/v1/admin/r2/rooms",
             json={
@@ -470,9 +495,15 @@ class BindingTests(unittest.TestCase):
             },
         )
         room.raise_for_status()
+        return room.json()
+
+    def enter_room(self, room):
+        candidate = self.enterContext(
+            TestClient(self.app, headers={"X-VibeEval-Request": "1"})
+        )
         candidate.get("/api/v1/sessions/current")
         admitted = candidate.post(
-            "/api/v1/sessions/verify-token", json={"token": room.json()["token"]}
+            "/api/v1/sessions/verify-token", json={"token": room["token"]}
         )
         admitted.raise_for_status()
         session = admitted.json()["session_id"]
@@ -833,9 +864,195 @@ class BindingTests(unittest.TestCase):
         )
         self.assertEqual(admin.post(marking + "review", json=body).status_code, 409)
 
+    def test_fixed_four_stage_published_room_reopens_each_sealed_answer(self):
+        admin = self.admin_client()
+        rooms = "/api/v1/admin/r2/rooms"
+        template = admin.get(rooms).json()["meta"]["current_template"]
+        room = admin.post(
+            rooms,
+            json={
+                "candidate_name": "历史固定卷",
+                "template_version": template["version"],
+                "request_key": uuid4().hex,
+                "admission_expires_at": int(time.time()) + 3600,
+            },
+        )
+        room.raise_for_status()
+        _, session = self.enter_room(room.json())
+        state = self.flow.current(session)
+        self.flow.prepare(session, state["state_version"], uuid4().hex)
+        submissions = []
+        for stage in self.exam.stages:
+            files = self.release_files.get(stage.key, {})
+            with patch.dict("stage_resource_support.FILES", files, clear=True):
+                state = self.flow.current(session)
+                sid = state["current_stage"]["id"]
+                state = self.flow.start(
+                    session, sid, state["state_version"], uuid4().hex
+                )
+                state = self.flow.finish_phase(
+                    session,
+                    state["current_phase"]["id"],
+                    state["state_version"],
+                    uuid4().hex,
+                )
+                phase = state["current_phase"]["id"]
+                questions = self.flow.get_questions(session, phase)
+                answers = {}
+                for q in questions:
+                    value = (
+                        {"conclusion": "none", "reports": []}
+                        if q["id"] == "findings"
+                        else f"{stage.key}/{q['id']}"
+                    )
+                    self.flow.save_answer(session, phase, q["id"], 0, value)
+                    answers[q["id"]] = value
+                receipt = self.flow.submit(
+                    session,
+                    sid,
+                    self.flow.current(session)["state_version"],
+                    uuid4().hex,
+                )
+                submissions.append((receipt["id"], questions, answers))
+        # Restore a historical publication independently of mutable grading jobs.
+        rows = [
+            {"title": stage.title, "score": score, "submission_id": item[0]}
+            for stage, item, score in zip(
+                self.exam.stages, submissions, (75, 50, 84, 90), strict=True
+            )
+        ]
+        record = dict(
+            stages=rows, total=299, revision="a" * 64, examiner="author", published_at=1
+        )
+        with self.factory.begin() as db:
+            db.add(ExamGradePublication(session_id=session, record=record))
+        for submission, questions, answers in submissions:
+            result = admin.post(
+                f"/api/v1/admin/r2/submissions/{submission}/four-stage/materials"
+            )
+            result.raise_for_status()
+            data = result.json()
+            self.assertEqual(data["exam"]["publication"], record)
+            self.assertEqual(data["exam"]["stages"], rows)
+            self.assertEqual(data["answers"], answers)
+            self.assertEqual(data["questions"], questions)
+
+    def test_review_upgrade_preserves_each_rooms_prompt_answers_and_rubric(self):
+        admin = self.admin_client()
+        release = json.loads(r2_exam.MANIFEST.read_bytes())
+        rubric = json.loads((r2_exam.MANIFEST.parent / "rubric-v1.json").read_bytes())
+        brief = (r2_exam.PACKAGE / "03-review/REVIEW.md").read_text(encoding="utf-8")
+
+        def create(text):
+            item = self.upload_tinydb(
+                admin,
+                "tinydb-review",
+                "code_review",
+                release["source_commit"],
+                {"REVIEW.md": text},
+                "tinydb-pilot-v1/review",
+                r2_exam.source_files("03-review"),
+            )
+            self.assertEqual(item["binding_status"], "ready", item)
+            version = item["question_version_id"]
+            return version, self.create_room(admin, version)
+
+        old = create(brief)
+        # Publish a second fixture release of the same exercise before either candidate enters.
+        revised = "第二版审阅范围\n\n" + brief
+        release["files"]["03-review/REVIEW.md"] = hashlib.sha256(
+            revised.encode()
+        ).hexdigest()
+        rubric["review"][0]["reference"] += "（第二版评分说明）"
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "package-manifest-v1.json").write_text(
+            json.dumps(release), encoding="utf-8"
+        )
+        (root / "rubric-v1.json").write_text(json.dumps(rubric), encoding="utf-8")
+        stage = next(s for s in self.exam.stages if s.key == "tinydb-review")
+        ref = self.flow.questions.register(
+            stage.task_version, [r2_exam.review_question(revised)]
+        )
+        phases = (
+            stage.phases[0],
+            stage.phases[1].model_copy(update={"question_ref": ref}),
+        )
+        updated = stage.model_copy(update={"phases": phases})
+        with (
+            patch("app.admin.tinydb_binding.ROOT", root),
+            patch.object(
+                self.app.state,
+                "datasette_definition",
+                self.exam.model_copy(update={"stages": (updated,)}),
+            ),
+        ):
+            new = create(revised)
+        self.assertNotEqual(old[0], new[0])
+        self.resources.specs.clear()
+        self.flow.questions.items.clear()
+        history = []
+        for second, (version, room) in enumerate((old, new)):
+            with self.subTest(version=version):
+                _, session = self.enter_room(room)
+                state = self.flow.prepare(
+                    session, self.flow.current(session)["state_version"], "prepare"
+                )
+                stage_id = state["current_stage"]["id"]
+                state = self.flow.start(
+                    session, stage_id, state["state_version"], "start"
+                )
+                phase = state["current_phase"]["id"]
+                self.assertEqual(
+                    "第二版审阅范围"
+                    in self.flow.get_questions(session, phase)[0]["body"],
+                    bool(second),
+                )
+                state = self.flow.finish_phase(
+                    session, phase, state["state_version"], "finish"
+                )
+                phase = state["current_phase"]["id"]
+                value = {"conclusion": "undecided" if second else "none", "reports": []}
+                self.flow.save_answer(session, phase, "findings", 0, value)
+                receipt = self.flow.submit(
+                    session,
+                    stage_id,
+                    self.flow.current(session)["state_version"],
+                    "submit",
+                )
+                url = f"/api/v1/admin/r2/submissions/{receipt['id']}/four-stage/"
+                materials = admin.post(url + "materials")
+                materials.raise_for_status()
+                data = materials.json()
+                self.assertEqual(data["metadata"]["question_version_id"], version)
+                self.assertEqual(
+                    "第二版审阅范围" in data["questions"][0]["body"], bool(second)
+                )
+                self.assertEqual(
+                    "第二版评分说明" in data["rubric"][0]["label"], bool(second)
+                )
+                self.assertEqual(data["answers"]["findings"], value)
+                admin.post(
+                    url + "review",
+                    json={
+                        "revision": data["revision"],
+                        "scores": {c["key"]: 0 for c in data["rubric"]},
+                        "reason": "按本版报告逐项核对",
+                    },
+                ).raise_for_status()
+                revision = admin.post(url + "materials").json()["exam"]["revision"]
+                admin.post(
+                    url + "publish", json={"revision": revision, "confirm": True}
+                ).raise_for_status()
+                history.append((url, data))
+        for url, original in history:
+            reopened = admin.post(url + "materials").json()
+            self.assertEqual(reopened["exam"]["publication"]["total"], 0)
+            for field in ("questions", "answers", "rubric"):
+                self.assertEqual(reopened[field], original[field])
+
     def test_facet_public_regressions_and_published_score(self):
         admin, endpoint, meta = self.run_archived_room("facet-pagination")
-        self.sandbox.check_paper_image.assert_called_once_with("sha256:" + "b" * 64)
+        self.sandbox.check_paper_image.assert_called_with("sha256:" + "b" * 64)
         rule = rule_for(meta, self.resources)
         for failed, score, cap in (
             ("counts", 50, 50),
