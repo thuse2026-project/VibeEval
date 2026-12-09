@@ -1,5 +1,62 @@
 import { expect, test } from '@playwright/test';
 
+for (const failure of ['readback', 'lost-reply', 'not-published']) {
+  test(`publication recovery checks the stored result after ${failure}`, async ({ page }) => {
+    const sid = 'submission_history';
+    let readsUnavailable = true;
+    let publications = 0;
+    await page.route('**/api/v1/admin/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/me')) return route.fulfill({ json: {
+        username: 'reviewer', name: '考官', expires_at: 1900010000, server_time: 1900000000,
+      } });
+      if (path.endsWith('/publish')) {
+        publications++;
+        if (failure !== 'readback' && publications === 1) return route.abort('failed');
+        readsUnavailable = failure === 'readback';
+        return route.fulfill({ json: {} });
+      }
+      if (path.endsWith('/materials')) {
+        if (readsUnavailable) {
+          return route.fulfill({ status: 503, json: { detail: '封存材料暂时无法读取' } });
+        }
+        const published = publications > (failure === 'not-published' ? 1 : 0);
+        return route.fulfill({ json: {
+          metadata: { title: '审阅', candidate_name: '考生', kind: 'text' }, revision: 'rubric',
+          questions: [], answers: {}, rubric: [], files: [], basis: {},
+          components: { answers: { status: 'suggested' }, examiner_review: {
+            scores: {}, reason: '原报告', gap_reviewed: false, raw: 0, final: published ? null : 0,
+          } },
+          exam: { stages: [{ title: '审阅', submission_id: sid, score: 0 }], revision: 'exam',
+            total: 0, ready: true, publication: published ? { examiner: 'reviewer', published_at: 1 } : null },
+        } });
+      }
+      return route.fulfill({ status: 404 });
+    });
+    await page.goto('/admin/r2/four/' + sid);
+    await expect(page.getByRole('alert')).toBeVisible();
+    readsUnavailable = false;
+    await page.getByRole('button', { name: '重新读取封存材料' }).click();
+    await page.getByRole('button', { name: '核对并发布' }).click();
+    const confirm = page.getByRole('button', { name: '确认发布整场成绩' });
+    await confirm.click();
+    await expect(page.getByText(failure === 'readback' ? '操作已完成，请读取最新评分记录。' : '发布结果尚未确认，请读取最新评分记录。')).toBeVisible();
+    await expect(confirm).toBeDisabled();
+    await expect(page.getByRole('button', { name: '保存本题评定' })).toBeDisabled();
+    readsUnavailable = false;
+    await page.getByRole('button', { name: '读取最新评分记录' }).click();
+    if (failure === 'not-published') {
+      await page.getByRole('button', { name: '核对并发布' }).click();
+      await confirm.click();
+    }
+    await expect(page.getByText('本题发布成绩 0 分')).toBeVisible();
+    await expect(page.getByText('已由 reviewer 确认发布')).toBeVisible();
+    await expect(page.getByText(/仍有分项待复核/)).toHaveCount(0);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    expect(publications).toBe(failure === 'not-published' ? 2 : 1);
+  });
+}
+
 test('examiner opens the event cited by a process claim and can return to the full timeline', async ({ page }) => {
   let legacy = false;
   const stages = [{ submission_id: 'submission_test', title: '业务拓展', score: null }];

@@ -186,6 +186,7 @@ export default function FourStageReview({
   }, [evidenceTarget]);
   const [confirm, setConfirm] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [pendingRead, setPendingRead] = useState<{ draftBasis?: Material; publicationUnconfirmed?: boolean } | null>(null);
   const path = sid + "/four-stage";
   const room = new URLSearchParams(window.location.search).get("room");
   const roomQuery = room && /^room_[a-f0-9]{32}$/.test(room) ? "?room=" + room : "";
@@ -198,6 +199,8 @@ export default function FourStageReview({
   );
   const reload = useCallback(async (draftBasis?: Material) => {
     const m = await api<Material>(path + "/materials", {}, base, 90000);
+    setPendingRead(null);
+    setError("");
     if (draftBasis && !m.exam.publication) {
       if (JSON.stringify([m.basis, m.rubric, m.components.examiner_review]) !==
           JSON.stringify([draftBasis.basis, draftBasis.rubric, draftBasis.components.examiner_review])) {
@@ -237,9 +240,26 @@ export default function FourStageReview({
   async function action(url: string, body: unknown, preserveDraft = false) {
     setBusy(true);
     setError("");
+    let acknowledged = false;
     try {
       await api(url, body, base, 180000);
-      await reload(preserveDraft && dirty && data ? data : undefined);
+      acknowledged = true;
+      const draftBasis = preserveDraft && dirty && data ? data : undefined;
+      setPendingRead({ draftBasis });
+      await reload(draftBasis);
+    } catch (e) {
+      if (!acknowledged && url === path + "/publish" && e instanceof ApiError && (e.status === 0 || e.status >= 500)) {
+        setPendingRead({ publicationUnconfirmed: true });
+      }
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function retryRead() {
+    setBusy(true);
+    try {
+      await reload(pendingRead?.draftBasis);
     } catch (e) {
       fail(e);
     } finally {
@@ -287,7 +307,9 @@ export default function FourStageReview({
       q.marks.map((m) => ({ ...m, key: q.question_id + "." + m.criterion_id })),
     ) ??
     [];
-  const locked = !!data?.exam.publication || busy;
+  const locked = !!data?.exam.publication || !!pendingRead || busy;
+  const publishedStage = data?.exam.publication
+    ? data.exam.stages.find(stage => stage.submission_id === sid) : undefined;
   const objective = data?.components.objective;
   const review = data?.components.examiner_review;
   const partial = data?.basis.evidence?.completeness === "partial";
@@ -306,6 +328,7 @@ export default function FourStageReview({
   if (!data) return <div className="examiner-review-message">
     <a href={back}>← 返回</a>
     {error ? <p className="flow-error" role="alert">{error}</p> : <p role="status">正在读取封存材料…</p>}
+    {error && <button disabled={busy} onClick={() => void retryRead()}>重新读取封存材料</button>}
   </div>;
   const evidence = data.basis.evidence;
   const showFiles = !evidence || reference === "files";
@@ -363,6 +386,9 @@ export default function FourStageReview({
         {data.metadata.question_version_id && <p>题目版本 {data.metadata.question_version_id}</p>}
       </header>
       {error && <p className="flow-error" role="alert">{error}</p>}
+      {pendingRead && error && <div><p>{pendingRead.publicationUnconfirmed
+        ? "发布结果尚未确认，请读取最新评分记录。" : "操作已完成，请读取最新评分记录。"}</p>
+        <button disabled={busy} onClick={() => void retryRead()}>读取最新评分记录</button></div>}
       <div className="review-main">
           <section>
             <h2>封存答卷</h2>
@@ -402,7 +428,12 @@ export default function FourStageReview({
                 。
               </p>
             )}
-            {review && (
+            {data.exam.publication ? (
+              publishedStage?.score != null && <p>
+                {review?.final === publishedStage.score && review.raw != null && <>原始合计 {review.raw} 分 · </>}
+                本题发布成绩 {publishedStage.score} 分
+              </p>
+            ) : review && (
               <p>
                 {review.final === null ? (
                   "仍有分项待复核，整场暂不能发布。"
@@ -653,7 +684,7 @@ export default function FourStageReview({
               <>
                 <p>发布后将锁定本场 {data.exam.stages.length} 道题的成绩。</p>
                 <button
-                  disabled={busy || dirty || !data.exam.ready}
+                  disabled={locked || dirty || !data.exam.ready}
                   onClick={() =>
                     void action(path + "/publish", {
                       revision: data.exam.revision,
@@ -667,7 +698,7 @@ export default function FourStageReview({
               </>
             ) : (
               <button
-                disabled={busy || dirty || !data.exam.ready}
+                disabled={locked || dirty || !data.exam.ready}
                 onClick={() => setConfirm(true)}
               >
                 核对并发布
