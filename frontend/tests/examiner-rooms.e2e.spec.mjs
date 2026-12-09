@@ -17,6 +17,28 @@ async function openRooms(page, handle) {
   await page.goto('/admin/r2/rooms');
 }
 
+test('room actions align across statuses and remain accessible on a narrow screen', async ({ page }) => {
+  const items = [room('待入场的考生'), { ...room('已交卷的考生'), exam_status: 'completed', token_available: false,
+    grading: { graded: 2, total: 2, published: true, needs_review: false, review_submission_id: null } }];
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openRooms(page, route => route.fulfill({ json: { meta, items, next_cursor: null } }));
+  const actions = page.getByRole('group', { name: '考试管理' });
+  const buttons = [actions.getByRole('link', { name: '题库' }), actions.getByRole('button', { name: '自选组卷' }), actions.getByRole('button', { name: '创建房间' })];
+  for (const button of buttons) await expect(button).toBeVisible();
+  const boxes = await Promise.all(buttons.map(button => button.boundingBox()));
+  expect(boxes.map(box => [box.y, box.width, box.height])).toEqual(Array(3).fill([boxes[0].y, boxes[0].width, boxes[0].height]));
+  const rows = page.getByRole('table', { name: '考试房间列表' }).locator('tbody tr');
+  expect((await rows.nth(1).boundingBox()).height).toBe((await rows.first().boundingBox()).height);
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const target of [...buttons, rows.first().getByRole('button'), rows.nth(1).getByRole('button')]) {
+    const box = await target.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+  }
+  await rows.first().getByText('待入场的考生').scrollIntoViewIfNeeded();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+});
+
 for (const late of ['page', 'error', 'credential']) {
   test(`changing room search discards the previous pending ${late}`, async ({ page }) => {
     let pending;

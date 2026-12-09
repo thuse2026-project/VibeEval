@@ -85,17 +85,17 @@ export default function StageReview({ submissionId, search, onNavigate, onExpire
   const objective = detail?.objective?.status === 'completed' ? detail.objective : null;
   const observation = detail?.candidate_tests ?? detail?.candidate_tests_last_attempt;
   const needsNovel = detail?.manual_criteria.some(c => c.category === 'tests' && Number(scores[c.key]) > 0);
-  return <section className="r2-review">
-    {!submissionId && <a href="/admin/r2/rooms">考试房间与入场凭证</a>}
-    <div className="records-title"><div><p className="eyebrow">考官评阅 · 多阶段答卷</p><h1>{detail ? detail.title : '多阶段已交卷答卷'}</h1></div>
+  return <section className={submissionId ? 'r2-review' : 'r2-review submission-archive'}>
+    {!submissionId && <a className="archive-back" href="/admin/r2/rooms">← 考试房间</a>}
+    <div className="records-title"><h1>{detail ? detail.title : submissionId ? '答卷详情' : '历史答卷与评分'}</h1>
       <button className="secondary" onClick={() => onNavigate(submissionId ? '/admin/r2/submissions' : '/admin')}>{submissionId ? '返回多阶段列表' : '返回一期管理'}</button>
     </div>
     {error && <p role="alert" className="error">{error} <button className="secondary" onClick={() => setRefresh(value => value + 1)}>重新读取</button></p>}
     {!list && !detail && !error && <p role="status">正在读取固定答卷…</p>}
     {list && <>
-      <p>共 {list.total} 份阶段答卷；每道题独立评阅。</p>
-      <div className="r2-review-table"><table><thead><tr><th>考生</th><th>题目 / 场次</th><th>交卷时间</th><th>评阅</th></tr></thead><tbody>
-        {list.items.map(row => <tr key={row.submission_id}><td>{row.candidate_name}<small>{row.candidate_id}</small></td><td>{row.title}<small>{row.exam_title}</small></td><td>{formatTime(row.submitted_at)}<small>{row.close_reason === 'manual' ? '手动交卷' : '到时交卷'}</small></td><td><button className="secondary" onClick={() => onNavigate(reviewPath(row))}>查看与评分</button></td></tr>)}
+      <p className="flow-note">共 {list.total} 份答卷，按交卷时间排列。</p>
+      <div className="r2-review-table"><table aria-label="历史答卷"><thead><tr><th>考生</th><th>题目 / 场次</th><th>交卷时间</th><th>评阅</th></tr></thead><tbody>
+        {list.items.map(row => <tr key={row.submission_id}><td><strong>{row.candidate_name}</strong><details className="archive-id"><summary>考生编号</summary><code>{row.candidate_id}</code></details></td><td>{row.title}<small>{row.exam_title}</small></td><td>{formatTime(row.submitted_at)}<small>{row.close_reason === 'manual' ? '手动交卷' : '到时交卷'}</small></td><td><button className="secondary" onClick={() => onNavigate(reviewPath(row))}>查看与评分</button></td></tr>)}
       </tbody></table></div>
       {list.total === 0 && <p>暂无已交卷的多阶段答卷。</p>}
       <div className="r2-review-actions"><button className="secondary" disabled={page <= 1} onClick={() => onNavigate(`/admin/r2/submissions?page=${page - 1}`)}>上一页</button><span>第 {page} 页</span><button className="secondary" disabled={page * list.page_size >= list.total} onClick={() => onNavigate(`/admin/r2/submissions?page=${page + 1}`)}>下一页</button></div>

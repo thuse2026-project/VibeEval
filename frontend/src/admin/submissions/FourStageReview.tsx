@@ -383,14 +383,17 @@ export default function FourStageReview({
       <header className="review-paper-heading">
         <p>{data.metadata.candidate_name}</p>
         <h1>{data.metadata.title}</h1>
-        {data.metadata.question_version_id && <p>题目版本 {data.metadata.question_version_id}</p>}
+        {data.metadata.question_version_id && <details className="review-version"><summary>题目版本</summary><code>{data.metadata.question_version_id}</code></details>}
+        <nav className="review-jumps" aria-label="本题阅卷导航">
+          <a href="#sealed-answer">封存答卷</a><a href="#examiner-assessment">考官评定</a><a href="#exam-publication">整场发布</a>
+        </nav>
       </header>
       {error && <p className="flow-error" role="alert">{error}</p>}
       {pendingRead && error && <div><p>{pendingRead.publicationUnconfirmed
         ? "发布结果尚未确认，请读取最新评分记录。" : "操作已完成，请读取最新评分记录。"}</p>
         <button disabled={busy} onClick={() => void retryRead()}>读取最新评分记录</button></div>}
       <div className="review-main">
-          <section>
+          <section id="sealed-answer" tabIndex={-1}>
             <h2>封存答卷</h2>
             {data.questions.map((q) => {
               const answer = <SealedAnswer id={q.id} value={data.answers[q.id]} />;
@@ -531,7 +534,7 @@ export default function FourStageReview({
               </details>
             )}
           </section>
-          <form
+          <form id="examiner-assessment" tabIndex={-1}
             onChange={() => {
               setDirty(true);
               setConfirm(false);
@@ -670,10 +673,10 @@ export default function FourStageReview({
                   已核实采集缺口及可替代依据
                 </label>
               )}
-              <button>保存本题评定</button>
+              <button className="flow-primary">保存本题评定</button>
             </fieldset>
           </form>
-          <section>
+          <section id="exam-publication" className="publication-panel" tabIndex={-1} data-published={!!data.exam.publication}>
             <h2>整场发布</h2>
             {data.exam.total != null && <p>整场总分 {data.exam.total} 分</p>}
             {!data.exam.ready && <p>待评题目：{data.exam.stages.flatMap((stage, i) =>
@@ -683,7 +686,7 @@ export default function FourStageReview({
             ) : confirm ? (
               <>
                 <p>发布后将锁定本场 {data.exam.stages.length} 道题的成绩。</p>
-                <button
+                <button className="flow-primary"
                   disabled={locked || dirty || !data.exam.ready}
                   onClick={() =>
                     void action(path + "/publish", {
@@ -697,7 +700,7 @@ export default function FourStageReview({
                 <button onClick={() => setConfirm(false)}>返回核对</button>
               </>
             ) : (
-              <button
+              <button className="flow-primary"
                 disabled={locked || dirty || !data.exam.ready}
                 onClick={() => setConfirm(true)}
               >

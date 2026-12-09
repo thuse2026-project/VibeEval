@@ -112,12 +112,13 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
     ? `请读取命题 Skill 中的 SKILL.md，帮我规划本次出题。\n任务编号：${taskId}\n上传页面：${window.location.origin}${page}/${taskId}${returnQuery}\n我会告诉你想用的仓库、版本和考查内容。每道题使用独立题目编号，完成后单独成包。修正上传失败的题时沿用原编号。${recordedItems ? `\n\n以下是平台状态记录：\n${recordedItems}` : ''}`
     : '';
 
-  return <section className="examiner-rooms">
+  const fromPaper = returnTo && new URL(returnTo, window.location.origin).pathname === '/admin/r2/rooms';
+  return <section className={taskId ? 'examiner-rooms authoring-page' : 'examiner-rooms authoring-page authoring-home'}>
     <div className="examiner-heading">
-      <div><h1>{taskId ? '出题任务' : '我的题库'}</h1>
+      <div><h1>{taskId ? '出题任务' : '命题工作台'}</h1>
         <p>{taskId ? '在自己的 Agent 中完成命题，再回到这里逐题上传。' : '创建出题任务，或继续处理此前上传的题目。'}</p>
       </div>
-      <a href={taskId ? page + returnQuery : '/admin/r2/questions?scope=mine'}>{taskId ? '返回出题任务列表' : '返回我的题库'}</a>
+      <a className="room-review-entry" href={taskId ? page + returnQuery : returnTo || '/admin/r2/questions?scope=mine'}>{taskId ? '返回出题任务列表' : fromPaper ? '返回组卷' : '返回我的题库'}</a>
     </div>
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}

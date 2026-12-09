@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../shared/api';
+import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import PaperPicker, { canCreatePaper } from './PaperPicker';
 import { SealedAnswer } from './SealedAnswer';
 import { authoringUrl, bankUrl, composeUrl, loadDraft, removeDraft, roomsPath, saveDraft, type PaperSelection, type Scope } from './paperDraft';
@@ -9,6 +10,7 @@ const request = <T,>(path: string, body?: unknown) => api<T>(path, body, '/api/v
 const rooms = 'rooms';
 const states: Record<string, string> = { invited: '待入场', expired: '已过期', admitted: '已入场', in_progress: '考试中', completed: '已完成' };
 const time = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-CN');
+const deadline = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
 type Room = { id: string; candidate_name: string; exam_title: string; exam_status: string; admission_expires_at: number; token_available: boolean; stage_count: number; grading?: { graded: number; total: number; published: boolean; needs_review: boolean; review_submission_id: string | null } };
 type Stage = { id: string; title: string; receipt: { id: string } | null; decision: Decision | null };
 type Quote = { objective: number; original_subjective: number; subjective: number; raw: number; cap: number | null; final: number };
@@ -48,6 +50,7 @@ function PaperCode({ receiptId, onExpired }: { receiptId: string; onExpired: () 
 
 export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }: { account: string; roomId: string | null; onNavigate: (p: string, replace?: boolean) => void; onExpired: () => void }) {
   const [list, setList] = useState<Listing | null>(null);
+  const [roomMeta, setRoomMeta] = useState<Listing['meta'] | null>(null);
   const [room, setRoom] = useState<(Room & { stages: Stage[] }) | null>(null);
   const [stage, setStage] = useState('');
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -79,11 +82,13 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
 
   const [scope, setScope] = useState<Scope>(params.get('scope') === 'mine' ? 'mine' : 'public');
   const authoringEnabled = authoringUrl(roomsPath) !== null;
+  useEffect(() => { window.scrollTo(0, 0); }, [creating, roomId]);
 
   function changeSearch(text: string, status: string) {
     listGeneration.current++;
     setList(null);
     setCredential(null);
+    setMessage('');
     setError('');
     setQuery(text);
     setFilter(status);
@@ -135,6 +140,7 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
   function openForm(custom: boolean) {
     if (draftId) onNavigate(roomsPath, true);
     setMessage('');
+    setCredential(null);
     setCreating(true);
     setCustomPaper(custom);
     setSelection({ items: [], sameRepository: null });
@@ -181,7 +187,7 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
         setRoom(value);
         const submission = new URLSearchParams(location.search).get('submission');
         setStage(previous => value.exam_status !== 'completed' ? '' : value.stages.some(item => item.id === previous) ? previous : value.stages.find(item => item.receipt?.id === submission)?.id ?? value.stages[0]?.id ?? '');
-      } else setList(value);
+      } else { setList(value); setRoomMeta(value.meta); }
     }).catch(value => {
       if (!active) return;
       if (value instanceof ApiError && value.status === 401) onExpired();
@@ -241,7 +247,8 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
     : selectedGrade?.final ?? null;
 
   return <section className="examiner-rooms">
-    {error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
+    {error && !creating && <p role="alert">{error}</p>}
+    {message && !credential && <p role="status">{message}</p>}
     {roomId ? <>
       <div className="examiner-toolbar">
         <button className="secondary" onClick={() => onNavigate('/admin/r2/rooms')}>← 返回考试房间</button>
@@ -281,7 +288,7 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
         {detail.grading.objective && <dl className="examiner-points">{detail.grading.objective.groups.map(part => <div key={part.key}><dt>{part.name ?? part.key}</dt><dd>{part.score} / {part.max}</dd></div>)}</dl>}
         {detail.grading.review && <dl className="examiner-points">{detail.grading.manual_criteria?.map(part => <div key={part.key}><dt>{part.name ?? part.key}{detail.grading.review?.evidence?.[part.key] && <small>{detail.grading.review.evidence[part.key]}</small>}</dt><dd>{detail.grading.review?.scores[part.key]} / {part.max}</dd></div>)}</dl>}
         {detail.grading.state !== 'scored' && <p>{detail.grading.message ?? '评分尚未齐全'}</p>}
-        {detail.grading.state === 'four_stage' ? <a href={`/admin/r2/four/${detail.receipt.id}?room=${encodeURIComponent(roomId)}`}>进入逐题评定与整场发布</a> : !detail.submission.question_version_id && detail.receipt.kind === 'code' && <a href={`/admin/r2/submissions/${detail.receipt.id}`}>查看评测与评分来源</a>}
+        {detail.grading.state === 'four_stage' ? <a className="room-review-entry" href={`/admin/r2/four/${detail.receipt.id}?room=${encodeURIComponent(roomId)}`}>进入逐题评定与整场发布</a> : !detail.submission.question_version_id && detail.receipt.kind === 'code' && <a href={`/admin/r2/submissions/${detail.receipt.id}`}>查看评测与评分来源</a>}
         {detail.grading.changes?.map(change => <details key={change.path}><summary>最终差异 · {change.path}</summary><pre>{change.diff}</pre>{change.truncated && <p>差异已截断</p>}</details>)}
         </section>
         </> : <section className="examiner-card">
@@ -329,54 +336,56 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
       </article>}
       </div>
     </> : <>
-      <div className="examiner-heading">
-        <div><h1>考试房间</h1><p>查看入场状态、各题成绩与作答过程。</p></div>
-        <div className="examiner-toolbar" aria-label="考试管理">
+      <header className="examiner-heading room-page-heading">
+        <h1>{creating ? customPaper ? '自选组卷' : '创建房间' : '考试房间'}</h1>
+        <div className="room-page-actions" role="group" aria-label="考试管理">
           {creating && customPaper
-            ? <button type="button" disabled={busy} onClick={() => leaveWithDraft('bank')}>题库</button>
-            : <a href={bankUrl('public', null)}>题库</a>}
-          {list?.meta.can_create_paper && <button type="button" disabled={busy || creating} onClick={() => openForm(true)}>自选组卷</button>}
-          <button className="flow-primary" aria-expanded={creating} disabled={busy || creating || !(list?.meta.current_template?.can_create || list?.meta.can_create_paper)} onClick={() => openForm(!list?.meta.current_template?.can_create)}>创建房间</button>
+            ? <button type="button" disabled={busy} onClick={() => leaveWithDraft('bank')}><WorkspaceIcon name="book" />题库</button>
+            : !creating && <a href={bankUrl('public', null)}><WorkspaceIcon name="book" />题库</a>}
+          {!creating && roomMeta?.can_create_paper && <button type="button" disabled={busy} onClick={() => openForm(true)}><WorkspaceIcon name="clipboard" />自选组卷</button>}
+          {!creating && <button className="flow-primary" disabled={busy || !(roomMeta?.current_template?.can_create || roomMeta?.can_create_paper)} onClick={() => openForm(!roomMeta?.current_template?.can_create)}><WorkspaceIcon name="add" />创建房间</button>}
         </div>
-      </div>
+      </header>
       {creating && <form className="examiner-card examiner-create-form" aria-label="创建考试房间" onSubmit={e => { e.preventDefault(); void run(async () => {
         const created = await request<{ room: Room; token: string | null; entry_url: string }>(rooms, {
           candidate_name: name, admission_expires_at: Math.floor(new Date(expiry).getTime() / 1000),
           ...(customPaper ? { paper: { items: selection.items.map(q => ({ question_version_id: q.question_version_id })), same_repository_only: selection.sameRepository } }
-            : { template_version: list?.meta.current_template?.version }),
+            : { template_version: roomMeta?.current_template?.version }),
           request_key: createKey,
         });
         setCredential(created.token ? { id: created.room.id, token: created.token, entry_url: created.entry_url } : null);
+        setMessage(`已为${name}创建房间。`);
         closeForm(); setFilter(''); setQuery(''); refresh(v => v + 1);
       }); }}>
-        <div className="compose-heading"><h2>{customPaper ? "自选组卷" : "创建考试房间"}</h2>
-        {list?.meta.can_create_paper && <label>试卷<select disabled={busy} value={customPaper ? 'custom' : 'fixed'}
+        <div className="compose-heading"><h2>{customPaper ? '组卷选题' : '试卷设置'}</h2><div className="compose-options">
+        {roomMeta?.can_create_paper && <label>试卷<select disabled={busy} value={customPaper ? 'custom' : 'fixed'}
           onChange={e => changePaperMode(e.target.value === 'custom')}>
-          {list.meta.current_template?.can_create && <option value="fixed">原固定卷</option>}
+          {roomMeta.current_template?.can_create && <option value="fixed">原固定卷</option>}
           <option value="custom">自选题目</option>
-        </select></label>}</div>
-        {customPaper ? <fieldset className="paper-fieldset" disabled={busy}><legend>组卷选题</legend>
+        </select></label>}
+        {customPaper && <button type="button" disabled={busy || !authoringEnabled} onClick={() => leaveWithDraft('authoring')}>{authoringEnabled ? '出题' : '出题（待接入）'}</button>}
+        </div></div>
+        {customPaper ? <fieldset className="paper-fieldset" aria-label="组卷选题" disabled={busy}>
           <PaperPicker scope={scope} onScope={setScope} value={selection} onExpired={onExpired} onChange={v => { setSelection(v); setCreateKey(crypto.randomUUID()); }} />
-          {authoringEnabled
-            ? <button type="button" onClick={() => leaveWithDraft('authoring')}>出题</button>
-            : <button type="button" disabled>出题（待接入）</button>}
-        </fieldset> : <p className="flow-note">{list?.meta.current_template?.title}</p>}
+        </fieldset> : <p className="flow-note">{roomMeta?.current_template?.title}</p>}
         <section className="admission-settings"><h3>入场设置</h3><div className="admission-fields"><label>考生姓名 <input required disabled={busy} maxLength={80} value={name} onChange={e => { setName(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
         <label>入场截止（本地时间） <input required disabled={busy} type="datetime-local" value={expiry} onChange={e => { setExpiry(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
         </div><p className="flow-note">截止时间用于首次入场，作答时间另计。</p></section>
-        <div className="flow-actions"><button className="flow-primary" disabled={busy || (customPaper ? !list?.meta.can_create_paper || !canCreatePaper(selection) : !list?.meta.current_template?.can_create)}>{busy ? '正在创建…' : '生成凭证'}</button><button className="flow-link" type="button" disabled={busy} onClick={closeForm}>取消</button></div>
+        {error && <p role="alert">{error}</p>}
+        <div className="flow-actions"><button className="flow-primary" disabled={busy || (customPaper ? !roomMeta?.can_create_paper || !canCreatePaper(selection) : !roomMeta?.current_template?.can_create)}>{busy ? '正在创建…' : '生成凭证'}</button><button className="flow-link" type="button" disabled={busy} onClick={closeForm}>取消</button></div>
       </form>}
-      <section className="examiner-card examiner-list">
-      <div className="examiner-toolbar examiner-filters"><h2>房间列表</h2>
+      {!creating && <section className="examiner-card examiner-list">
+      <div className="room-list-heading"><h2>房间列表</h2><a href="/admin/r2/submissions">历史答卷与评分 <span aria-hidden="true">→</span></a></div>
+      <div className="examiner-toolbar examiner-filters">
         <input aria-label="搜索考生" placeholder="搜索考生姓名" value={query} onChange={e => changeSearch(e.target.value, filter)} />
         <select aria-label="考试状态" value={filter} onChange={e => changeSearch(query, e.target.value)}><option value="">全部状态</option>{Object.entries(states).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
-        <a href="/admin/r2/submissions">历史答卷与评分</a>
       </div>
       {list && !list.meta.current_template?.can_create && !list.meta.can_create_paper && <p>房间创建需要启用试卷与凭证配置。</p>}
-      <div className="examiner-scroll"><table><thead><tr><th>考生</th><th>试卷</th><th>状态</th><th>入场截止</th><th>操作</th></tr></thead>
+      <div className="examiner-scroll"><table className="room-table" aria-label="考试房间列表"><colgroup>{['candidate','paper','status','deadline','grade','action'].map(col => <col className={'room-col-' + col} key={col} />)}</colgroup><thead><tr><th>考生</th><th>试卷</th><th>考试状态</th><th>入场截止</th><th>评阅进度</th><th>操作</th></tr></thead>
         <tbody>{list?.items.flatMap(item => [
-          <tr key={item.id}><td><strong>{item.candidate_name}</strong></td><td>{item.exam_title}</td><td><span className="examiner-badge" data-status={item.exam_status}>{states[item.exam_status]}</span></td><td>{time(item.admission_expires_at)}</td><td>
-            {item.grading && <small>{item.grading.published ? '已发布' : `已评 ${item.grading.graded}/${item.grading.total} · ${item.grading.graded === item.grading.total ? '待发布' : item.grading.needs_review ? '有待复核' : '待评定'}`}</small>}
+          <tr key={item.id} className="room-row"><td><strong title={item.candidate_name}>{item.candidate_name}</strong></td><td data-label="试卷">{item.exam_title}</td><td><span className="examiner-badge" data-status={item.exam_status}>{states[item.exam_status]}</span></td><td data-label="入场截止"><time dateTime={new Date(item.admission_expires_at * 1000).toISOString()}>{deadline.format(item.admission_expires_at * 1000)}</time></td><td data-label="评阅进度">
+            {item.grading ? <span className="room-grade">{item.grading.published ? '已发布' : `已评 ${item.grading.graded}/${item.grading.total} · ${item.grading.graded === item.grading.total ? '待发布' : item.grading.needs_review ? '有待复核' : '待评定'}`}</span> : <span className="room-na">—</span>}</td><td className="room-row-actions">
+            {!item.token_available && item.exam_status !== 'completed' && <span className="room-na">—</span>}
             {item.exam_status === 'completed' && <button onClick={() => {
               setCredential(null);
               onNavigate(item.grading?.review_submission_id
@@ -384,20 +393,22 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
                 : `/admin/r2/rooms/${item.id}`);
             }}>{item.grading ? '阅卷' : '查看结果'}</button>}
             {item.token_available && <button disabled={busy} aria-expanded={credential?.id === item.id} onClick={() => {
+              setMessage('');
               if (credential?.id === item.id) setCredential(null);
               else void run(() => showCredential(item.id));
             }}>入场凭证</button>}
           </td></tr>,
-          ...(credential?.id === item.id ? [<tr className="examiner-token" key={item.id + ':token'}><td colSpan={5}><code>{credential.token}</code>
+          ...(credential?.id === item.id ? [<tr className="examiner-token" key={item.id + ':token'}><td colSpan={6}><div className="room-credential"><strong>入场凭证</strong><code>{credential.token}</code><div className="credential-actions">
+            <a href={credential.entry_url} target="_blank" rel="noopener noreferrer">打开考生入口</a>
             <button onClick={() => void run(async () => { await navigator.clipboard.writeText(credential.token); setMessage('已复制凭证'); })}>复制凭证</button>
             <button onClick={() => void run(async () => { await navigator.clipboard.writeText(`${new URL(credential.entry_url, location.origin)}\n入场凭证：${credential.token}\n截止：${time(item.admission_expires_at)}`); setMessage('已复制入场信息'); })}>复制入场信息</button>
-          </td></tr>] : []),
+          </div>{message && <p role="status">{message}</p>}</div></td></tr>] : []),
         ])}</tbody></table></div>
       {!list && !error && <p className="flow-note" role="status">正在读取房间…</p>}
       {!list && error && <button disabled={busy} onClick={() => { setError(''); refresh(v => v + 1); }}>重新读取房间</button>}
       {list && !list.items.length && <p className="flow-note">没有符合条件的房间。</p>}
       {list?.next_cursor && <button disabled={busy} onClick={() => void run(loadMoreRooms)}>加载更多</button>}
-      </section>
+      </section>}
     </>}
   </section>;
 }

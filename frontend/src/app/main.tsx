@@ -75,11 +75,19 @@ function App() {
 
   useEffect(() => { void checkSession(); }, [checkSession]);
   useEffect(() => {
-    document.title = user ? (bankAdmin ? '题库 · VibeEval' : detailId ? '答卷详情 · VibeEval' : '管理首页 · VibeEval') : '考官登录 · VibeEval';
+    let title = '管理首页';
+    if (!user) title = '考官登录';
+    else if (roomAdmin) title = roomId ? '考试结果' : '考试房间';
+    else if (bankAdmin) title = '题库';
+    else if (authoringAdmin) title = authoringTask ? '出题任务' : '命题工作台';
+    else if (fourId) title = '阅卷工作台';
+    else if (stagedId || detailId) title = '答卷详情';
+    else if (stagedAdmin) title = '历史答卷与评分';
+    document.title = title + ' · VibeEval';
     if (loading || connectionError || detailId || stagedAdmin) return;
     if (user && pathname === '/admin/login') navigate(`/admin${search}`, true);
     else if (!user && pathname !== '/admin/login') navigate(`/admin/login${search}`, true);
-  }, [user, loading, connectionError, detailId, stagedAdmin, bankAdmin, pathname, search, navigate]);
+  }, [user, loading, connectionError, detailId, stagedAdmin, bankAdmin, roomAdmin, roomId, fourId, stagedId, authoringAdmin, authoringTask, pathname, search, navigate]);
 
   useEffect(() => {
     if (!user) return;
@@ -107,7 +115,7 @@ function App() {
     setLogoutError('');
     try {
       await api('logout', {}); authRequest.current++; setUser(null);
-      setNotice('已安全退出登录。'); navigate('/admin/login', true);
+      setNotice('已安全退出登录。'); navigate(stagedAdmin ? '/admin/r2/rooms' : '/admin/login', true);
     }
     catch (error) { setLogoutError((error as Error).message); }
     finally { setLoggingOut(false); }
