@@ -246,51 +246,70 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
     ? Math.min(selectedGrade.objective.cap ?? 100, selectedGrade.objective.score + (selectedGrade.subjective ?? 0))
     : selectedGrade?.final ?? null;
 
-  return <section className="examiner-rooms">
+  const stageScore = detail?.decision?.score.final ?? originalScore;
+  const admission = creating && <>
+    <section className="admission-settings"><h3>入场设置</h3><div className="admission-fields">
+      <label>考生姓名 <input required disabled={busy} maxLength={80} value={name} onChange={e => { setName(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
+      <label>入场截止（本地时间） <input required disabled={busy} type="datetime-local" value={expiry} onChange={e => { setExpiry(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
+    </div><p className="flow-note">截止时间用于首次入场，作答时间另计。</p></section>
+    {error && <p role="alert">{error}</p>}
+    <div className="flow-actions"><button className="flow-primary" disabled={busy || (customPaper ? !roomMeta?.can_create_paper || !canCreatePaper(selection) : !roomMeta?.current_template?.can_create)}>{busy ? '正在创建…' : '生成凭证'}</button>
+      <button className="flow-link" type="button" disabled={busy} onClick={closeForm}>取消</button></div>
+  </>;
+  return <section className={'examiner-rooms ' + (roomId ? 'room-dossier' : creating ? 'room-compose' : 'rooms-home')}>
     {error && !creating && <p role="alert">{error}</p>}
     {message && !credential && <p role="status">{message}</p>}
     {roomId ? <>
-      <div className="examiner-toolbar">
-        <button className="secondary" onClick={() => onNavigate('/admin/r2/rooms')}>← 返回考试房间</button>
-        <button className="secondary" onClick={() => { setError(''); refresh(v => v + 1); }}>刷新结果</button>
+      <div className="dossier-tools">
+        <a className="back-trail" href={roomsPath}>← 返回考试房间</a>
+        <button className="tool-action" onClick={() => { setError(''); refresh(v => v + 1); }}><WorkspaceIcon name="refresh" />刷新结果</button>
       </div>
       <div className="examiner-heading"><div><h1>{room?.candidate_name ?? '考试结果'}</h1>
-        {room && <p>{room.exam_title}</p>}</div>{room && <span className="examiner-badge">{states[room.exam_status]}</span>}</div>
+        {room && <p className="dossier-meta">{room.exam_title}<span>共 {room.stage_count} 题</span><span data-status={room.exam_status}>{states[room.exam_status]}</span></p>}</div></div>
       <div className="examiner-layout">
-      <nav className="examiner-stages" aria-label="题目">{room?.stages.map((item, i) =>
+      {room && room.stages.length > 1 && <nav className="examiner-stages ink-tabs" aria-label="题目">{room.stages.map((item, i) =>
         <button key={item.id} disabled={busy || !item.receipt || room.exam_status !== 'completed'} aria-pressed={item.id === stage}
           onClick={() => selectStage(item)}>
           <strong>{i + 1}. {item.title}</strong><small>{item.decision ? `${item.decision.score.final} 分 · 已锁定` : item.receipt ? '已交卷' : '待交卷'}</small>
-        </button>)}</nav>
+        </button>)}</nav>}
       {detail && <article className="examiner-content">
-        <section className="examiner-card examiner-heading"><h2>{detail.title}</h2>
-          <strong className="examiner-score">{detail.decision ? `${detail.decision.score.final} / 100` : originalScore === null ? '评分未齐' : `${originalScore} / 100`}</strong>
-        </section>
-        <nav className="examiner-tabs" aria-label="答卷内容">
+        <aside className="dossier-score"><h2>本题得分</h2>
+          <p className="score-value">{stageScore === null ? '待评定' : <>{stageScore}<small> / 100</small></>}</p>
+          {detail.grading.message && <p className="score-note">{detail.grading.message}</p>}
+          {detail.grading.state === 'four_stage' && <a className="flow-primary" href={`/admin/r2/four/${detail.receipt.id}?room=${encodeURIComponent(roomId)}`}>查看逐题评定 <WorkspaceIcon name="forward" /></a>}
+        </aside>
+        <div className="dossier-reading"><h2 className="dossier-title">{detail.title}</h2>
+        <nav className="examiner-tabs ink-tabs" aria-label="答卷内容">
           <button aria-pressed={tab === 'grades'} onClick={() => setTab('grades')}>评分与答卷</button>
           <button aria-pressed={tab === 'timeline'} onClick={() => { setTab('timeline'); if (!timeline) void loadTimeline(); }}>作答过程</button>
         </nav>
         {tab === 'grades' ? <>
         <section className="examiner-card">
-        <h3>考生答卷</h3>
-        {detail.submission.question_version_id && <p>题目版本 {detail.submission.question_version_id}</p>}
-        {detail.submission.phases.flatMap(phase => (phase.questions ?? []).map(question => <details key={phase.id + ":" + question.id}>
-          <summary>{detail.submission.question_version_id && phase.definition && phase.definition.title + ' · '}{question.title}</summary><pre>{question.body}</pre>
-          {(phase.answers[question.id] || phase.definition?.capabilities?.includes('edit_answers')) &&
-            <SealedAnswer id={question.id} value={phase.answers[question.id]?.value} />}
-        </details>))}
+        <div className="answer-caption"><h3>考生答卷</h3>
+          {detail.submission.question_version_id && <details className="question-version"><summary>题目版本</summary><code>{detail.submission.question_version_id}</code></details>}</div>
+        {detail.submission.phases.flatMap(phase => (phase.questions ?? []).map(question => {
+          const answer = phase.answers[question.id];
+          const canAnswer = !!answer || phase.definition?.capabilities?.includes('edit_answers');
+          const phaseName = detail.submission.question_version_id && phase.definition?.title;
+          const title = phaseName && phaseName !== question.title ? phaseName + ' · ' + question.title : question.title;
+          return <section key={phase.id + ':' + question.id} className="dossier-question">
+            {canAnswer && <><h4>{title}</h4><SealedAnswer id={question.id} value={answer?.value} /></>}
+            <details><summary>{canAnswer ? '查看题面' : title}</summary><pre>{question.body}</pre></details>
+          </section>;
+        }))}
         {detail.submission.summary?.value && <p>提交说明：{detail.submission.summary.value}</p>}
         </section>
         {detail.submission.question_version_id && detail.receipt.kind === 'code' &&
           <PaperCode key={detail.receipt.id} receiptId={detail.receipt.id} onExpired={onExpired} />}
-        <section className="examiner-card">
+        {(detail.grading.objective || detail.grading.review || !!detail.grading.changes?.length ||
+          (detail.grading.state !== 'four_stage' && !detail.submission.question_version_id && detail.receipt.kind === 'code')) && <section className="examiner-card">
         <h3>评分</h3>
         {detail.grading.objective && <dl className="examiner-points">{detail.grading.objective.groups.map(part => <div key={part.key}><dt>{part.name ?? part.key}</dt><dd>{part.score} / {part.max}</dd></div>)}</dl>}
         {detail.grading.review && <dl className="examiner-points">{detail.grading.manual_criteria?.map(part => <div key={part.key}><dt>{part.name ?? part.key}{detail.grading.review?.evidence?.[part.key] && <small>{detail.grading.review.evidence[part.key]}</small>}</dt><dd>{detail.grading.review?.scores[part.key]} / {part.max}</dd></div>)}</dl>}
-        {detail.grading.state !== 'scored' && <p>{detail.grading.message ?? '评分尚未齐全'}</p>}
-        {detail.grading.state === 'four_stage' ? <a className="room-review-entry" href={`/admin/r2/four/${detail.receipt.id}?room=${encodeURIComponent(roomId)}`}>进入逐题评定与整场发布</a> : !detail.submission.question_version_id && detail.receipt.kind === 'code' && <a href={`/admin/r2/submissions/${detail.receipt.id}`}>查看评测与评分来源</a>}
+        {detail.grading.state !== 'scored' && !detail.grading.message && <p>评分尚未齐全</p>}
+        {detail.grading.state !== 'four_stage' && !detail.submission.question_version_id && detail.receipt.kind === 'code' && <a href={`/admin/r2/submissions/${detail.receipt.id}`}>查看评测与评分来源</a>}
         {detail.grading.changes?.map(change => <details key={change.path}><summary>最终差异 · {change.path}</summary><pre>{change.diff}</pre>{change.truncated && <p>差异已截断</p>}</details>)}
-        </section>
+        </section>}
         </> : <section className="examiner-card">
         <h3>作答过程</h3>
         {!timeline ? <button disabled={busy} onClick={() => void loadTimeline()}>加载作答过程</button> :
@@ -333,7 +352,7 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
           })}>确认锁定</button>
         </section>}
         </section>}
-      </article>}
+        </div></article>}
       </div>
     </> : <>
       <header className="examiner-heading room-page-heading">
@@ -366,13 +385,10 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
         {customPaper && <button type="button" disabled={busy || !authoringEnabled} onClick={() => leaveWithDraft('authoring')}>{authoringEnabled ? '出题' : '出题（待接入）'}</button>}
         </div></div>
         {customPaper ? <fieldset className="paper-fieldset" aria-label="组卷选题" disabled={busy}>
-          <PaperPicker scope={scope} onScope={setScope} value={selection} onExpired={onExpired} onChange={v => { setSelection(v); setCreateKey(crypto.randomUUID()); }} />
-        </fieldset> : <p className="flow-note">{roomMeta?.current_template?.title}</p>}
-        <section className="admission-settings"><h3>入场设置</h3><div className="admission-fields"><label>考生姓名 <input required disabled={busy} maxLength={80} value={name} onChange={e => { setName(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
-        <label>入场截止（本地时间） <input required disabled={busy} type="datetime-local" value={expiry} onChange={e => { setExpiry(e.target.value); setCreateKey(crypto.randomUUID()); }} /></label>
-        </div><p className="flow-note">截止时间用于首次入场，作答时间另计。</p></section>
-        {error && <p role="alert">{error}</p>}
-        <div className="flow-actions"><button className="flow-primary" disabled={busy || (customPaper ? !roomMeta?.can_create_paper || !canCreatePaper(selection) : !roomMeta?.current_template?.can_create)}>{busy ? '正在创建…' : '生成凭证'}</button><button className="flow-link" type="button" disabled={busy} onClick={closeForm}>取消</button></div>
+          <PaperPicker scope={scope} onScope={setScope} value={selection} onExpired={onExpired} onChange={v => { setSelection(v); setCreateKey(crypto.randomUUID()); }}>
+            {admission}
+          </PaperPicker>
+        </fieldset> : <><p className="flow-note">{roomMeta?.current_template?.title}</p>{admission}</>}
       </form>}
       {!creating && <section className="examiner-card examiner-list">
       <div className="room-list-heading"><h2>房间列表</h2><a href="/admin/r2/submissions">历史答卷与评分 <span aria-hidden="true">→</span></a></div>

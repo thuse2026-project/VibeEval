@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../shared/api';
+import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import './examiner-rooms.css';
 
 const base = '/api/v1/admin/r2';
@@ -19,6 +20,7 @@ type Item = {
 };
 type Home = { tasks: Task[]; questions: Item[] };
 type Detail = Task & { items: Item[] };
+type TaskSection = 'home' | 'instructions' | 'upload' | 'records';
 const date = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-CN');
 
 async function transfer(path: string, file?: File) {
@@ -61,10 +63,13 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [section, setSection] = useState<TaskSection>('home');
+  const [homeView, setHomeView] = useState<'tasks' | 'questions'>('tasks');
+  const [fileName, setFileName] = useState('');
   const [reload, setReload] = useState(0);
   const requestKey = useRef('');
   const uploadInput = useRef<HTMLInputElement>(null);
-  const instructions = useRef<HTMLTextAreaElement>(null);
+  const instructions = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
     let live = true;
@@ -81,7 +86,8 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
     return () => { live = false; };
   }, [taskId, onExpired, reload]);
 
-  async function run(action: () => Promise<void>) {
+  async function run(section: TaskSection, action: () => Promise<void>) {
+    setSection(section);
     setBusy(true);
     setError('');
     setNotice('');
@@ -113,65 +119,74 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
     : '';
 
   const fromPaper = returnTo && new URL(returnTo, window.location.origin).pathname === '/admin/r2/rooms';
+  const feedback = error ? <p className="task-feedback" role="alert">{error}</p> : notice ? <p className="task-feedback" role="status">{notice}</p> : null;
+  async function copyInstructions() {
+    try { await navigator.clipboard.writeText(launch); setNotice('已复制任务说明。'); }
+    catch {
+      const block = instructions.current;
+      if (!block) return;
+      const disclosure = block.closest('details');
+      if (disclosure) disclosure.open = true;
+      block.focus();
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      setNotice('已选中任务说明，可以手动复制。');
+    }
+  }
   return <section className={taskId ? 'examiner-rooms authoring-page' : 'examiner-rooms authoring-page authoring-home'}>
+    <a className="back-trail" href={taskId ? page + returnQuery : returnTo || '/admin/r2/questions?scope=mine'}>← {taskId ? '返回出题任务列表' : fromPaper ? '返回组卷' : '返回我的题库'}</a>
     <div className="examiner-heading">
       <div><h1>{taskId ? '出题任务' : '命题工作台'}</h1>
-        <p>{taskId ? '在自己的 Agent 中完成命题，再回到这里逐题上传。' : '创建出题任务，或继续处理此前上传的题目。'}</p>
+        {task && <p className="task-meta">创建于 {date(task.created_at)} <code title={task.id}>#{task.id.slice(-8)}</code></p>}
       </div>
-      <a className="room-review-entry" href={taskId ? page + returnQuery : returnTo || '/admin/r2/questions?scope=mine'}>{taskId ? '返回出题任务列表' : fromPaper ? '返回组卷' : '返回我的题库'}</a>
-    </div>
-    {error && <p role="alert">{error}</p>}
-    {notice && <p role="status">{notice}</p>}
-    {!(taskId ? task : home) && (error
-      ? <button type="button" onClick={() => { setError(''); setReload(value => value + 1); }}>重新读取</button>
-      : <p role="status">正在读取…</p>)}
-    {!taskId && home && <>
-      <p><button type="button" className="flow-primary" disabled={busy} onClick={() => void run(async () => {
+      {!taskId && home && <button type="button" className="flow-primary" disabled={busy} onClick={() => void run('home', async () => {
         requestKey.current ||= crypto.randomUUID();
         const value = await api<Task>(authoring, { request_key: requestKey.current }, base);
         requestKey.current = '';
         onNavigate(`${page}/${value.id}${returnQuery}`);
-      })}>新建出题任务</button></p>
-      <section className="examiner-card">
-        <h2>出题任务</h2>
+      })}><WorkspaceIcon name="add" />新建出题任务</button>}
+    </div>
+    {section === 'home' && feedback}
+    {!(taskId ? task : home) && (error
+      ? <button type="button" onClick={() => { setError(''); setReload(value => value + 1); }}>重新读取</button>
+      : <p role="status">正在读取…</p>)}
+    {!taskId && home && <>
+      <div className="ink-tabs" role="group" aria-label="命题记录">
+        <button aria-pressed={homeView === 'tasks'} onClick={() => setHomeView('tasks')}>出题任务 <small>{home.tasks.length}</small></button>
+        <button aria-pressed={homeView === 'questions'} onClick={() => setHomeView('questions')}>已入库的题目 <small>{home.questions.length}</small></button>
+      </div>
+      {homeView === 'tasks' ? <section className="author-records">
         {home.tasks.length ? <ul>{home.tasks.map(item => <li key={item.id}>
-          <a href={`${page}/${item.id}${returnQuery}`}>继续任务 · {date(item.created_at)}</a> <small>{item.id.slice(-8)}</small>
+          <a href={`${page}/${item.id}${returnQuery}`}><WorkspaceIcon name="clipboard" /><span>出题任务 <code>#{item.id.slice(-8)}</code></span><time>{date(item.created_at)}</time><WorkspaceIcon name="forward" /></a>
         </li>)}</ul> : <p>还没有出题任务。</p>}
-      </section>
-      <section className="examiner-card">
-        <h2>已入库的题目</h2>
+      </section> : <section className="author-records">
         {home.questions.length ? <ul>{home.questions.map(item => <li key={`${item.task_id}/${item.item_key}`}>
-          <a href={`${page}/${item.task_id}${returnQuery}`}>{item.title}</a> · {kinds[item.kind]} · {item.selectable ? '可组卷' : '待接入组卷'}
+          <a href={`${page}/${item.task_id}${returnQuery}`}><WorkspaceIcon name="book" /><span>{item.title}<small>{kinds[item.kind]}</small></span><small>{item.selectable ? '可组卷' : '待接入组卷'}</small><WorkspaceIcon name="forward" /></a>
         </li>)}</ul> : <p>还没有通过导入检查的题目。</p>}
-      </section>
+      </section>}
     </>}
     {taskId && task && <>
-      <section className="examiner-card">
-        <h2>1. 把任务交给你的 Agent</h2>
-        <p>首次使用时下载并解压 Skill。已有 Skill 时，复制本次任务说明即可。</p>
+      <section className="task-step">
+        <div className="step-caption"><span aria-hidden="true">01</span><h2>交给 Agent 命题</h2></div>
+        <div className="step-content"><p>把任务说明发给你的 Agent。首次使用时，先下载并解压命题 Skill。</p>
         <div className="examiner-toolbar">
-          <button type="button" disabled={busy} onClick={() => void run(() => download('kit', 'vibeeval-question-authoring.zip'))}>下载命题 Skill</button>
-          <button type="button" disabled={busy} onClick={() => void run(async () => {
-            if (!navigator.clipboard) {
-              instructions.current?.focus();
-              instructions.current?.select();
-              setNotice('已选中任务说明，可以手动复制。');
-              return;
-            }
-            await navigator.clipboard.writeText(launch);
-            setNotice('已复制任务说明。');
-          })}>复制任务说明</button>
+          <button type="button" className="flow-primary" disabled={busy} onClick={() => void run('instructions', copyInstructions)}><WorkspaceIcon name="copy" />复制任务说明</button>
+          <button type="button" className="text-action" disabled={busy} onClick={() => void run('instructions', () => download('kit', 'vibeeval-question-authoring.zip'))}><WorkspaceIcon name="download" />下载命题 Skill</button>
         </div>
-        <p><textarea readOnly rows={5} cols={56} aria-label="本次任务说明" ref={instructions} value={launch} style={{ maxWidth: '100%' }} /></p>
+        {section === 'instructions' && feedback}
+        <details className="instruction-preview"><summary>查看本次任务说明</summary><pre tabIndex={-1} ref={instructions}>{launch}</pre></details></div>
       </section>
-      <section className="examiner-card">
-        <h2>2. 逐题上传</h2>
-        <p>每次上传一个 ZIP。修正后保留同一题目编号就能更新这条失败记录。</p>
-        <form className="examiner-toolbar" onSubmit={event => {
+      <section className="task-step">
+        <div className="step-caption"><span aria-hidden="true">02</span><h2>上传题包</h2></div>
+        <div className="step-content"><p>每道题使用一个 ZIP。重新上传修正后的题目时，沿用原题目编号。</p>
+        <form className="task-upload" onSubmit={event => {
           event.preventDefault();
           const file = uploadInput.current?.files?.[0];
           if (!file) return;
-          void run(async () => {
+          void run('upload', async () => {
             const response = await transfer(`${taskId}/items`, file);
             if (!response.ok && response.status !== 422) await readFailure(response);
             const result = await response.json() as Item & { detail?: string };
@@ -184,29 +199,35 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
             });
             if (result.status === 'failed') setError(result.message);
             else {
-              setNotice(`「${result.title}」已入库。`);
+              setNotice(result.selectable ? '题目已入库，可以组卷。' : '题目已入库，暂不可组卷。原因见导入记录。');
               if (uploadInput.current) uploadInput.current.value = '';
+              setFileName('');
             }
           });
         }}>
-          <label>题目 ZIP <input ref={uploadInput} type="file" accept=".zip,application/zip" required disabled={busy} /></label>
-          <button type="submit" className="flow-primary" disabled={busy}>{busy ? '处理中…' : '上传题目'}</button>
-        </form>
+          <label className="file-pick"><WorkspaceIcon name="upload" /><strong>{fileName || '选择 ZIP 文件'}</strong>
+            <input ref={uploadInput} type="file" aria-label="题目 ZIP" accept=".zip,application/zip" required disabled={busy}
+              onChange={e => setFileName(e.currentTarget.files?.[0]?.name ?? '')} /></label>
+          <button type="submit" className="flow-primary" disabled={busy || !fileName}>{busy && section === 'upload' ? '上传中…' : '上传题目'}</button>
+        </form>{section === 'upload' && feedback}</div>
       </section>
-      <section className="examiner-card">
-        <div className="examiner-heading"><h2>3. 查看导入结果</h2>
-          {returnTo && task.items.some(item => item.status === 'imported') && <a href={returnTo}>{new URL(returnTo, window.location.origin).pathname === '/admin/r2/questions' ? '返回题库' : '返回组卷'}</a>}
-        </div>
-        {task.items.length ? <ul>{task.items.map(item => <li key={item.item_key}>
-          <div><strong>{item.title}</strong>{item.kind && ` · ${kinds[item.kind]}`} · <code>{item.item_key}</code></div>
-          {item.repository && <small>{item.repository} · <code title={item.source_version}>{item.source_version.slice(0, 12)}</code></small>}
-          <div>{item.status === 'imported' ? (item.selectable ? '已入库 · 可组卷' : '已入库 · 待接入组卷') : `待修正 — ${item.message}`}</div>
+      <section className="task-step">
+        <div className="step-caption"><span aria-hidden="true">03</span><h2>导入记录</h2></div>
+        <div className="step-content">
+        {task.items.length ? <ul className="import-records">{task.items.map(item => <li key={item.item_key}>
+          <div className="import-heading"><strong>{item.title}</strong><span className="import-state" data-status={item.status === 'failed' ? 'failed' : item.selectable ? 'ready' : 'pending'}>{item.status === 'imported' ? (item.selectable ? '已入库 · 可组卷' : '已入库 · 待接入组卷') : '待修正'}</span></div>
+          <small>{[kinds[item.kind], item.repository, item.item_key].filter(Boolean).join(' · ')}</small>
+          {item.status === 'failed' && <p>{item.message}</p>}
           {item.status === 'imported' && !item.selectable && <p>{item.message}</p>}
-          {item.question_version_id && <small>题目版本 <code>{item.question_version_id}</code></small>}
-          {item.status === 'imported' && <button type="button" disabled={busy} onClick={() => void run(() => download(
+          {(item.source_version || item.question_version_id) && <details className="question-version"><summary>版本信息</summary>
+            {item.source_version && <div>源码版本 <code>{item.source_version}</code></div>}
+            {item.question_version_id && <div>题目版本 <code>{item.question_version_id}</code></div>}</details>}
+          {item.status === 'imported' && <button type="button" className="text-action" disabled={busy} onClick={() => void run('records', () => download(
             `${taskId}/items/${item.item_key}/package`, `${item.item_key}.zip`,
-          ))}>下载已入库题包</button>}
-        </li>)}</ul> : <p>还没有可识别的上传记录。完成任意一道题后就可以回来上传。</p>}
+          ))}><WorkspaceIcon name="download" />下载已入库题包</button>}
+        </li>)}</ul> : <p>上传题包后，在这里查看导入结果。</p>}
+        {section === 'records' && feedback}
+        {returnTo && task.items.some(item => item.status === 'imported') && <a className="import-return" href={returnTo}>{fromPaper ? '返回组卷' : '返回题库'} <WorkspaceIcon name="forward" /></a>}</div>
       </section>
     </>}
   </section>;

@@ -144,7 +144,7 @@ test('switching from fixed to custom restores the draft across bank navigation a
     ? { items: [q] } : { items: [], next_cursor: null, meta: { ...meta, current_template: { title: '固定卷', can_create: true, version: 'v1' } } } }));
   await page.getByRole('button', { name: '创建房间' }).click();
   await page.getByRole('combobox', { name: '试卷', exact: true }).selectOption('custom');
-  await page.getByRole('combobox', { name: '题库', exact: true }).selectOption('mine');
+  await page.getByRole('button', { name: '我的题库', exact: true }).click();
   await page.getByRole('button', { name: '添加 审阅题' }).click();
   await page.getByLabel('考生姓名').fill('草稿考生');
   await expect(page).toHaveURL(/draft=.+scope=mine/);
@@ -152,7 +152,7 @@ test('switching from fixed to custom restores the draft across bank navigation a
   await page.getByRole('button', { name: '题库', exact: true }).click();
   await page.getByRole('link', { name: '返回当前组卷' }).click();
   await expect(page.getByLabel('考生姓名')).toHaveValue('草稿考生');
-  await expect(page.getByRole('combobox', { name: '题库', exact: true })).toHaveValue('mine');
+  await expect(page.getByRole('button', { name: '我的题库', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel('本场题序').getByRole('listitem')).toHaveCount(1);
   await page.getByRole('button', { name: '取消' }).click();
   await page.goto(url);

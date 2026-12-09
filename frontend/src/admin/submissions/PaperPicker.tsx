@@ -1,4 +1,5 @@
 import QuestionList from './QuestionList';
+import type { ReactNode } from 'react';
 import type { PaperSelection, Scope } from './paperDraft';
 
 export function canCreatePaper({ items, sameRepository }: PaperSelection) {
@@ -6,8 +7,9 @@ export function canCreatePaper({ items, sameRepository }: PaperSelection) {
     && (!sameRepository || items.every(q => q.repository_id === items[0].repository_id));
 }
 
-export default function PaperPicker({ value, onChange, onExpired, scope, onScope }: {
+export default function PaperPicker({ value, onChange, onExpired, scope, onScope, children }: {
   value: PaperSelection; onChange: (value: PaperSelection) => void; onExpired: () => void; scope: Scope; onScope: (scope: Scope) => void;
+  children: ReactNode;
 }) {
 
   function move(index: number, step: number) {
@@ -19,7 +21,7 @@ export default function PaperPicker({ value, onChange, onExpired, scope, onScope
     <div className="paper-catalogue">
     <QuestionList scope={scope} onScope={onScope} readyOnly action="添加" disabled={value.items.length >= 16}
       onSelect={q => onChange({ ...value, items: [...value.items, q] })} onExpired={onExpired} />
-    </div><section className="paper-order"><h3>本场试卷 <small>{value.items.length} / 16</small></h3>
+    </div><section className="paper-order"><h3>本场试卷 <small>已选 {value.items.length} / 16 题</small></h3>
     <label className="paper-repository">仓库范围<select required value={value.sameRepository === null ? '' : String(value.sameRepository)}
       onChange={e => onChange({ ...value, sameRepository: e.target.value === '' ? null : e.target.value === 'true' })}>
       <option value="">请选择</option><option value="true">仅允许同一仓库</option><option value="false">允许跨仓库</option>
@@ -36,6 +38,7 @@ export default function PaperPicker({ value, onChange, onExpired, scope, onScope
       </div></li>)}</ol>
     {value.sameRepository && value.items.some(q => q.repository_id !== value.items[0].repository_id)
       && <p role="alert">已选题目来自不同仓库。请调整选题，或选择允许跨仓库。</p>}
+    {children}
     </section>
   </div>;
 }

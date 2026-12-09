@@ -17,8 +17,21 @@
 .examiner-password input { padding-right: 62px; }
 .examiner-password button { position: absolute; inset: 3px 10px 3px auto; padding-inline: 6px; }
 .examiner-frame button.flow-primary:disabled { opacity: .55; }
-.examiner-auth-frame .candidate-frame-main,
-.examiner-list-frame .candidate-frame-main:has(.submission-archive) { background: var(--chrome); }
+.examiner-auth-frame .candidate-frame-main { background: var(--chrome); }
+.examiner-frame .candidate-frame-bar {
+  background: #17263c; border-bottom-color: #273b55; color: #fff;
+  padding-inline: max(18px, calc((100% - 1160px) / 2));
+}
+.examiner-frame .candidate-frame-bar > a { color: #fff; letter-spacing: -.02em; }
+.examiner-frame .candidate-frame-bar i { background: #90c9f7; color: #17263c; border-radius: 5px; }
+.examiner-frame .candidate-frame-bar > span { color: #c5d2e1; border-color: #506079; }
+.examiner-frame .candidate-frame-bar .examiner-account,
+.examiner-frame .candidate-frame-bar button { color: #dae6f0; }
+.examiner-frame .candidate-frame-bar button:hover { color: white; background: #34465f; }
+.examiner-frame .appearance-menu { color: var(--ink); }
+.examiner-frame .flow-primary { gap: 8px; }
+.examiner-frame .submission-archive .r2-review-table { border: 0; border-radius: 0; }
+.examiner-frame .submission-archive .archive-back { color: var(--muted); }
 .examiner-list-frame .candidate-frame-main { grid-template-columns: minmax(0,1fr); }
 .examiner-auth-frame .examiner-login {
   padding: clamp(20px,3vw,32px); background: var(--surface);
