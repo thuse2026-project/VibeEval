@@ -182,9 +182,11 @@ class BindingTests(unittest.TestCase):
         self.flow = ExamFlowService(
             PostgresFlowStore(self.factory), provider, self.resources
         )
+        password_hash = hash_password("fixture")
         self.app = create_app(
             accounts={
-                "author": {"name": "Author", "password_hash": hash_password("fixture")}
+                name: {"name": name.title(), "password_hash": password_hash}
+                for name in ("author", "other")
             },
             entry_store=PostgresEntryStore(self.factory),
             exam_flow=self.flow,
@@ -353,18 +355,25 @@ class BindingTests(unittest.TestCase):
                 self.app.state.question_bank.resolve_versions(db, "other", [version]),
                 {},
             )
-        response = admin.post(
-            "/api/v1/admin/r2/rooms",
-            json={
-                "candidate_name": "进口版本联调",
-                "admission_expires_at": int(time.time()) + 3600,
-                "request_key": uuid4().hex,
-                "paper": {
-                    "same_repository_only": False,
-                    "items": [{"question_version_id": version}],
-                },
+        room = {
+            "candidate_name": "进口版本联调",
+            "admission_expires_at": int(time.time()) + 3600,
+            "request_key": uuid4().hex,
+            "paper": {
+                "same_repository_only": False,
+                "items": [{"question_version_id": version}],
             },
+        }
+        other = self.admin_client("other")
+        listing = other.get(catalogue)
+        listing.raise_for_status()
+        self.assertNotIn(
+            version, [q["question_version_id"] for q in listing.json()["items"]]
         )
+        endpoint = "/api/v1/admin/r2/rooms"
+        denied = other.post(endpoint, json=room)
+        self.assertEqual(denied.status_code, 404, denied.text)
+        response = admin.post(endpoint, json=room)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["room"]["stage_count"], 1)
 
@@ -435,12 +444,12 @@ class BindingTests(unittest.TestCase):
         candidate, session = self.admit(admin, stage.question_version_id)
         return self.finish_code_room(admin, candidate, session, data, task)
 
-    def admin_client(self):
+    def admin_client(self, username="author"):
         admin = self.enterContext(
             TestClient(self.app, headers={"X-VibeEval-Request": "1"})
         )
         admin.post(
-            "/api/v1/admin/login", json={"username": "author", "password": "fixture"}
+            "/api/v1/admin/login", json={"username": username, "password": "fixture"}
         ).raise_for_status()
         return admin
 
