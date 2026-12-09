@@ -4,7 +4,7 @@
 .examiner-frame .examiner-frame-alert { padding: 0 18px; }
 .examiner-frame .status-panel { background: var(--surface); color: var(--ink); border-color: var(--line); }
 .examiner-frame p[role="alert"] { color: var(--danger); }
-.examiner-frame :is(.examiner-rooms,.four-stage-review) a { color: var(--accent); }
+.examiner-frame :where(.examiner-rooms,.four-stage-review) a:not(.flow-primary) { color: var(--accent); }
 .examiner-frame .r2-review { color: var(--ink); }
 .examiner-frame .r2-review :is(.r2-review-table,select,input,textarea) { background: var(--surface); color: var(--ink); border-color: var(--line); }
 .examiner-frame .r2-review :is(th,td) { border-color: var(--line); }
