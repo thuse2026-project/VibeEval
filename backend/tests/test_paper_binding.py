@@ -926,6 +926,15 @@ class BindingTests(unittest.TestCase):
         )
         with self.factory.begin() as db:
             db.add(ExamGradePublication(session_id=session, record=record))
+        listing = admin.get(rooms, params={"q": "历史固定卷"})
+        listing.raise_for_status()
+        item = next(
+            item
+            for item in listing.json()["items"]
+            if item["id"] == room.json()["room"]["id"]
+        )
+        self.assertTrue(item["grading"]["published"])
+        self.assertFalse(item["grading"]["needs_review"])
         for submission, questions, answers in submissions:
             result = admin.post(
                 f"/api/v1/admin/r2/submissions/{submission}/four-stage/materials"

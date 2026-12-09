@@ -238,9 +238,8 @@ def list_rooms(
                 "graded": sum(s["score"] is not None for s in stages),
                 "total": len(stages),
                 "published": grading_state["publication"] is not None,
-                "needs_review": any(
-                    s["needs_review"] and s["score"] is None for s in stages
-                ),
+                "needs_review": grading_state["publication"] is None
+                and any(s["needs_review"] and s["score"] is None for s in stages),
                 "review_submission_id": review_id,
             }
     return {
