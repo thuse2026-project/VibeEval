@@ -7,11 +7,11 @@ from pathlib import Path
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
+from stage_resource_support import Sandbox
+from test_paper_binding import BindingTests
 
 from app.db.models import StageFileRevision, StageWorkspace
 from examples import r2_exam
-from stage_resource_support import Sandbox
-from test_paper_binding import BindingTests
 
 
 class PaperPreviewSandbox(Sandbox):
