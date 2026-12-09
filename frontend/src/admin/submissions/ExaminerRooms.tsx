@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../shared/api';
 import PaperPicker, { canCreatePaper } from './PaperPicker';
 import { SealedAnswer } from './SealedAnswer';
@@ -54,6 +54,7 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('');
   const [query, setQuery] = useState('');
+  const listGeneration = useRef(0);
   const params = new URLSearchParams(window.location.search);
   const draftId = roomId ? null : params.get('draft');
   const [initial] = useState(() => loadDraft(account, draftId));
@@ -78,6 +79,38 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
 
   const [scope, setScope] = useState<Scope>(params.get('scope') === 'mine' ? 'mine' : 'public');
   const authoringEnabled = authoringUrl(roomsPath) !== null;
+
+  function changeSearch(text: string, status: string) {
+    listGeneration.current++;
+    setList(null);
+    setCredential(null);
+    setError('');
+    setQuery(text);
+    setFilter(status);
+  }
+
+  async function readForSearch<T,>(response: Promise<T>, apply: (value: T) => void) {
+    const generation = listGeneration.current;
+    try {
+      const value = await response;
+      if (generation === listGeneration.current) apply(value);
+    } catch (error) {
+      if (generation === listGeneration.current || (error instanceof ApiError && error.status === 401)) throw error;
+    }
+  }
+
+  async function loadMoreRooms() {
+    if (!list?.next_cursor) return;
+    const params = new URLSearchParams({ status: filter, q: query, cursor: list.next_cursor });
+    await readForSearch(request<Listing>(`${rooms}?${params}`), next => {
+      setList(current => current === list ? { ...next, items: [...list.items, ...next.items] } : current);
+    });
+  }
+
+  function showCredential(id: string) {
+    return readForSearch(request<{ token: string; entry_url: string }>(`${rooms}/${id}/token`, {}),
+      value => setCredential({ id, ...value }));
+  }
 
   useEffect(() => {
     if (!draftId || !creating || !customPaper || !initial) return;
@@ -264,8 +297,8 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
       </div>
       <section className="examiner-card examiner-list">
       <div className="examiner-toolbar examiner-filters">
-        <input aria-label="搜索考生" placeholder="搜索考生姓名" value={query} onChange={e => { setQuery(e.target.value); setCredential(null); }} />
-        <select aria-label="考试状态" value={filter} onChange={e => { setFilter(e.target.value); setCredential(null); }}><option value="">全部状态</option>{Object.entries(states).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+        <input aria-label="搜索考生" placeholder="搜索考生姓名" value={query} onChange={e => changeSearch(e.target.value, filter)} />
+        <select aria-label="考试状态" value={filter} onChange={e => changeSearch(query, e.target.value)}><option value="">全部状态</option>{Object.entries(states).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
         {creating && customPaper
           ? <button type="button" disabled={busy} onClick={() => leaveWithDraft('bank')}>题库</button>
           : <a href={bankUrl('public', null)}>题库</a>}
@@ -310,7 +343,7 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
             }}>{item.grading ? '阅卷' : '查看结果'}</button>}
             {item.token_available && <button disabled={busy} aria-expanded={credential?.id === item.id} onClick={() => {
               if (credential?.id === item.id) setCredential(null);
-              else void run(async () => setCredential({ id: item.id, ...await request<{ token: string; entry_url: string }>(`${rooms}/${item.id}/token`, {}) }));
+              else void run(() => showCredential(item.id));
             }}>入场凭证</button>}
           </td></tr>,
           ...(credential?.id === item.id ? [<tr className="examiner-token" key={item.id + ':token'}><td colSpan={5}><code>{credential.token}</code>
@@ -319,11 +352,9 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
           </td></tr>] : []),
         ])}</tbody></table></div>
       {!list && !error && <p className="flow-note" role="status">正在读取房间…</p>}
+      {!list && error && <button disabled={busy} onClick={() => { setError(''); refresh(v => v + 1); }}>重新读取房间</button>}
       {list && !list.items.length && <p className="flow-note">没有符合条件的房间。</p>}
-      {list?.next_cursor && <button disabled={busy} onClick={() => void run(async () => {
-        const next = await request<Listing>(`${rooms}?${new URLSearchParams({ status: filter, q: query, cursor: list.next_cursor! })}`);
-        setList({ ...next, items: [...list.items, ...next.items] });
-      })}>加载更多</button>}
+      {list?.next_cursor && <button disabled={busy} onClick={() => void run(loadMoreRooms)}>加载更多</button>}
       </section>
     </>}
   </section>;
