@@ -66,6 +66,7 @@ test('examiner opens the event cited by a process claim and can return to the fu
 test('examiner can retry unavailable answer grading and save after it passes', async ({ page }) => {
   const attempts = [{ failure: 'MODEL_UNAVAILABLE' }, { failure: 'MODEL_UNAVAILABLE' }];
   let recovered = false;
+  let processSuggested = false;
   let review = null;
   const now = Math.floor(Date.now() / 1000);
   await page.route('**/api/v1/admin/**', route => {
@@ -75,12 +76,13 @@ test('examiner can retry unavailable answer grading and save after it passes', a
     } });
     if (path.endsWith('/materials')) return route.fulfill({ json: {
       metadata: { title: '业务拓展', candidate_name: '考生', kind: 'code' },
-      revision: recovered ? 'recovered' : 'failed',
+      revision: processSuggested ? 'process-suggested' : recovered ? 'recovered' : 'failed',
       questions: [], answers: {}, rubric: [], files: [], basis: {},
       fixed_answers: recovered ? { 'q1.check': 7, 'q2.check': 7 } : null,
       retry_unavailable_after: recovered ? null : 2,
       components: {
         answers: { status: recovered ? 'suggested' : 'needs_review', attempts },
+        process: processSuggested ? { status: 'suggested', suggestion: { score: 8 } } : undefined,
         examiner_review: review,
       },
       exam: { stages: [], revision: 'exam', ready: false, publication: null },
@@ -92,9 +94,13 @@ test('examiner can retry unavailable answer grading and save after it passes', a
       return route.fulfill({ json: {} });
     }
     if (path.endsWith('/review')) {
-      expect(route.request().postDataJSON()).toMatchObject({ revision: 'recovered', scores: { 'process.total': 6 }, reason: '核对依据' });
+      expect(route.request().postDataJSON()).toMatchObject({ revision: 'process-suggested', scores: { 'process.total': 6 }, reason: '核对依据' });
       review = { scores: { 'process.total': 6 }, reason: '核对依据', gap_reviewed: false, raw: 90, final: 90 };
       return route.fulfill({ json: review });
+    }
+    if (path.endsWith('/suggest-process')) {
+      processSuggested = true;
+      return route.fulfill({ json: {} });
     }
     return route.fulfill({ status: 404, json: {} });
   });
@@ -108,6 +114,45 @@ test('examiner can retry unavailable answer grading and save after it passes', a
   await expect(save).toBeEnabled();
   await page.getByRole('spinbutton', { name: 'process.total' }).fill('6');
   await page.getByLabel('评定依据及调整原因').fill('核对依据');
+  await page.getByRole('button', { name: '生成 AI 过程建议' }).click();
+  await expect(page.getByText('AI 过程建议：8 / 10')).toBeVisible();
+  await expect(page.getByRole('spinbutton', { name: 'process.total' })).toHaveValue('6');
+  await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('核对依据');
   await save.click();
   await expect(page.getByText(/本题最终 90 分/)).toBeVisible();
+});
+
+test('a concurrent examiner review leaves the open draft on its original revision', async ({ page }) => {
+  let changed = false;
+  let submitted;
+  await page.route('**/api/v1/admin/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/me')) return route.fulfill({ json: {
+      username: 'reviewer', name: '考官', expires_at: 1900010000, server_time: 1900000000,
+    } });
+    if (path.endsWith('/materials')) return route.fulfill({ json: {
+      metadata: { title: '业务拓展', candidate_name: '考生', kind: 'code' },
+      revision: changed ? 'other-review' : 'original', questions: [], answers: {}, rubric: [], files: [], basis: {},
+      fixed_answers: { q1: 6 }, components: { answers: { status: 'suggested' },
+        examiner_review: changed ? { scores: { 'process.total': 9 }, reason: '另一份评定', gap_reviewed: false } : null },
+      exam: { stages: [], ready: false, publication: null },
+    } });
+    if (path.endsWith('/suggest-process')) { changed = true; return route.fulfill({ json: {} }); }
+    if (path.endsWith('/review')) {
+      submitted = route.request().postDataJSON();
+      return route.fulfill({ status: 409, json: { detail: '评分记录已更新' } });
+    }
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto('/admin/r2/four/submission_test');
+  await page.getByRole('spinbutton', { name: 'process.total' }).fill('5');
+  await page.getByLabel('评定依据及调整原因').fill('当前草稿');
+  await page.getByRole('button', { name: '生成 AI 过程建议' }).click();
+  await expect(page.getByText(/请保留草稿内容/)).toBeVisible();
+  await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('当前草稿');
+  await page.getByRole('button', { name: '保存本题评定' }).click();
+  await expect(page.getByText('评分记录已更新', {exact:true})).toBeVisible();
+  expect(submitted.revision).toBe('original');
+  await page.reload();
+  await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('另一份评定');
 });

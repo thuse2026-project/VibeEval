@@ -196,8 +196,17 @@ export default function FourStageReview({
     },
     [onExpired],
   );
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (draftBasis?: Material) => {
     const m = await api<Material>(path + "/materials", {}, base, 90000);
+    if (draftBasis && !m.exam.publication) {
+      if (JSON.stringify([m.basis, m.rubric, m.components.examiner_review]) !==
+          JSON.stringify([draftBasis.basis, draftBasis.rubric, draftBasis.components.examiner_review])) {
+        throw new Error("本题评定记录或评分依据已更新。请保留草稿内容，刷新后核对最新记录。");
+      }
+      setData(m);
+      setConfirm(false);
+      return;
+    }
     setData(m);
     const r = m.components.examiner_review;
     setScores(
@@ -225,12 +234,12 @@ export default function FourStageReview({
   useEffect(() => {
     void reload().catch(fail);
   }, [reload, fail]);
-  async function action(url: string, body: unknown) {
+  async function action(url: string, body: unknown, preserveDraft = false) {
     setBusy(true);
     setError("");
     try {
       await api(url, body, base, 180000);
-      await reload();
+      await reload(preserveDraft && dirty && data ? data : undefined);
     } catch (e) {
       fail(e);
     } finally {
@@ -377,7 +386,7 @@ export default function FourStageReview({
                 客观评测 {data.components.objective.score ?? "待评"} / 70{" "}
                 <button
                   disabled={locked}
-                  onClick={() => void action(sid + "/evaluate", {})}
+                  onClick={() => void action(sid + "/evaluate", {}, true)}
                 >
                   运行客观评测
                 </button>
@@ -416,7 +425,7 @@ export default function FourStageReview({
               )[data.components.answers.status] ??
                 data.components.answers.status}
               {data.retry_unavailable_after != null ? <button type="button" disabled={locked}
-                onClick={() => void action(path + "/suggest", { retry_unavailable_after: data.retry_unavailable_after })}>
+                onClick={() => void action(path + "/suggest", { retry_unavailable_after: data.retry_unavailable_after }, true)}>
                 重新运行 AI 问答评分
               </button> : <button
                 disabled={
@@ -426,7 +435,7 @@ export default function FourStageReview({
                     data.components.answers.status,
                   )
                 }
-                onClick={() => void action(path + "/suggest", {})}
+                onClick={() => void action(path + "/suggest", {}, true)}
               >
                 {controlled ? "运行 AI 问答评分" : "生成评分建议"}
               </button>}
@@ -529,7 +538,7 @@ export default function FourStageReview({
                 {!process.claims && process.reason && <p>{process.reason}</p>}
                 {!process.claims && !!process.evidence?.length && <p>整段参考依据{evidenceLinks(process.evidence)}</p>}
                 {process.score != null && <button type="button" disabled={locked} onClick={() => { setScores({ "process.total": String(process.score) }); setPending({}); setDirty(true); setConfirm(false); }}>采用过程建议</button>}
-              </> : <button type="button" disabled={locked || partial} onClick={() => void action(path + "/suggest-process", {})}>生成 AI 过程建议</button>}
+              </> : <button type="button" disabled={locked || partial} onClick={() => void action(path + "/suggest-process", {}, true)}>生成 AI 过程建议</button>}
             </div>}
             <fieldset disabled={locked || (controlled && !data.fixed_answers)}>
               {editable.map((c) => (

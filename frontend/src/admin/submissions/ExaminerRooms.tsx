@@ -113,10 +113,33 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
   }
 
   useEffect(() => {
-    if (!draftId || !creating || !customPaper || !initial) return;
-    try { saveDraft(account, draftId, { name, expiry, selection, requestKey: createKey }); }
+    if (!creating || !customPaper) return;
+    const id = draftId ?? crypto.randomUUID();
+    try {
+      saveDraft(account, id, { name, expiry, selection, requestKey: createKey });
+      const url = composeUrl(id, scope);
+      if (location.pathname + location.search !== url) onNavigate(url, true);
+    }
     catch (e) { setError((e as Error).message); }
-  }, [account, draftId, creating, customPaper, initial, name, expiry, selection, createKey]);
+  }, [account, draftId, creating, customPaper, scope, name, expiry, selection, createKey, onNavigate]);
+
+  function changePaperMode(custom: boolean) {
+    if (!custom && draftId) {
+      removeDraft(account, draftId);
+      onNavigate(roomsPath, true);
+    }
+    setCustomPaper(custom);
+    setCreateKey(crypto.randomUUID());
+  }
+
+  function openForm() {
+    if (draftId) onNavigate(roomsPath, true);
+    setMessage('');
+    setCreating(true);
+    setCustomPaper(!list?.meta.current_template?.can_create);
+    setSelection({ items: [], sameRepository: null });
+    setCreateKey(crypto.randomUUID());
+  }
 
   function leaveWithDraft(destination: 'bank' | 'authoring') {
     const id = draftId ?? crypto.randomUUID();
@@ -197,6 +220,21 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
     });
   }
 
+  function selectStage(item: Stage) {
+    if (stage === item.id || !item.receipt) return;
+    setDetail(null);
+    setTimeline(null);
+    setDiffs({});
+    setTab('grades');
+    setConversation('');
+    setPreview(null);
+    setDelta('0');
+    setReason('');
+    setError('');
+    setStage(item.id);
+    onNavigate(`${roomsPath}/${roomId}?submission=${encodeURIComponent(item.receipt.id)}`, true);
+  }
+
   const selectedGrade = detail?.grading;
   const originalScore = selectedGrade?.state === 'scored' && selectedGrade.objective
     ? Math.min(selectedGrade.objective.cap ?? 100, selectedGrade.objective.score + (selectedGrade.subjective ?? 0))
@@ -214,7 +252,7 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
       <div className="examiner-layout">
       <nav className="examiner-stages" aria-label="题目">{room?.stages.map((item, i) =>
         <button key={item.id} disabled={busy || !item.receipt || room.exam_status !== 'completed'} aria-pressed={item.id === stage}
-          onClick={() => { if (stage !== item.id) { setDetail(null); setTimeline(null); setTab('grades'); setConversation(''); setPreview(null); setDelta('0'); setReason(''); setStage(item.id); } }}>
+          onClick={() => selectStage(item)}>
           <strong>{i + 1}. {item.title}</strong><small>{item.decision ? `${item.decision.score.final} 分 · 已锁定` : item.receipt ? '已交卷' : '待交卷'}</small>
         </button>)}</nav>
       {detail && <article className="examiner-content">
@@ -293,7 +331,7 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
     </> : <>
       <div className="examiner-heading">
         <div><h1>考试房间</h1><p>查看入场状态、各题成绩与作答过程。</p></div>
-        <button className="flow-primary" aria-expanded={creating} disabled={busy || creating || !(list?.meta.current_template?.can_create || list?.meta.can_create_paper)} onClick={() => { setCreating(true); setCustomPaper(!list?.meta.current_template?.can_create); setSelection({ items: [], sameRepository: null }); setCreateKey(crypto.randomUUID()); }}>创建房间</button>
+        <button className="flow-primary" aria-expanded={creating} disabled={busy || creating || !(list?.meta.current_template?.can_create || list?.meta.can_create_paper)} onClick={openForm}>创建房间</button>
       </div>
       <section className="examiner-card examiner-list">
       <div className="examiner-toolbar examiner-filters">
@@ -316,7 +354,7 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
         closeForm(); setFilter(''); setQuery(''); refresh(v => v + 1);
       }); }}>
         {list?.meta.can_create_paper && <label>试卷<select disabled={busy} value={customPaper ? 'custom' : 'fixed'}
-          onChange={e => { setCustomPaper(e.target.value === 'custom'); setCreateKey(crypto.randomUUID()); }}>
+          onChange={e => changePaperMode(e.target.value === 'custom')}>
           {list.meta.current_template?.can_create && <option value="fixed">原固定卷</option>}
           <option value="custom">自选题目</option>
         </select></label>}

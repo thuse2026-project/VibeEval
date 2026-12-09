@@ -94,7 +94,12 @@ test('room retry preserves the ordered paper and creation request after a resour
   const create = page.getByRole('button', { name: '生成凭证' });
   await create.click();
   await expect(page.getByRole('alert')).toContainText('第 2 题');
+  const draftUrl = page.url();
+  expect(new URL(draftUrl).searchParams.get('draft')).toBeTruthy();
+  await page.reload();
   await expect(page.getByLabel('考生姓名')).toHaveValue(created.candidate_name);
+  await expect(page.getByLabel('入场截止（本地时间）')).toHaveValue(tomorrow + 'T12:00');
+  await expect(page.getByLabel('仓库范围')).toHaveValue('true');
   await expect(page.getByLabel('本场题序').getByRole('listitem').first()).toContainText('version-B');
   await create.click();
   await expect(page.getByText('fixture-room-token')).toBeVisible();
@@ -102,4 +107,53 @@ test('room retry preserves the ordered paper and creation request after a resour
   expect(attempts[0].request_key).toBeTruthy();
   expect(attempts[1]).toEqual(attempts[0]);
   expect(attempts[1].paper.items.map(item => item.question_version_id)).toEqual(['version-B', 'version-A']);
+  await page.goto(draftUrl);
+  await expect(page.getByText('当前标签页没有这份组卷草稿，可以重新创建房间。')).toBeVisible();
+  await page.getByRole('button', { name: '创建房间' }).click();
+  await expect(page).toHaveURL(/draft=/);
+  await expect(page).not.toHaveURL(draftUrl);
+  await expect(page.getByLabel('本场题序').getByRole('listitem')).toHaveCount(0);
+});
+
+test('switching from fixed to custom restores the draft across bank navigation and clears it on cancel', async ({ page }) => {
+  const q = { title: '审阅题', question_version_id: 'review-v1', kind: 'code_review',
+    repository_id: 'repo', source_commit: 'c'.repeat(40), import_status: 'ready' };
+  await openRooms(page, (route, url) => route.fulfill({ json: url.pathname.endsWith('/questions')
+    ? { items: [q] } : { items: [], next_cursor: null, meta: { ...meta, current_template: { title: '固定卷', can_create: true, version: 'v1' } } } }));
+  await page.getByRole('button', { name: '创建房间' }).click();
+  await page.getByRole('combobox', { name: '试卷', exact: true }).selectOption('custom');
+  await page.getByRole('combobox', { name: '题库', exact: true }).selectOption('mine');
+  await page.getByRole('button', { name: '添加 审阅题' }).click();
+  await page.getByLabel('考生姓名').fill('草稿考生');
+  await expect(page).toHaveURL(/draft=.+scope=mine/);
+  const url = page.url();
+  await page.getByRole('button', { name: '题库', exact: true }).click();
+  await page.getByRole('link', { name: '返回当前组卷' }).click();
+  await expect(page.getByLabel('考生姓名')).toHaveValue('草稿考生');
+  await expect(page.getByRole('combobox', { name: '题库', exact: true })).toHaveValue('mine');
+  await expect(page.getByLabel('本场题序').getByRole('listitem')).toHaveCount(1);
+  await page.getByRole('button', { name: '取消' }).click();
+  await page.goto(url);
+  await expect(page.getByRole('form', { name: '创建考试房间' })).toHaveCount(0);
+  await expect(page.getByText('当前标签页没有这份组卷草稿，可以重新创建房间。')).toBeVisible();
+});
+
+test('refreshing a room result reopens the selected receipt even for identically named stages', async ({ page }) => {
+  const stages = ['A', 'B'].map(id => ({ id, title: '同名审阅题', receipt: { id: 'receipt-' + id }, decision: null }));
+  await openRooms(page, (route, url) => {
+    const key = url.pathname.split('/').pop();
+    if (key === 'rooms') return route.fulfill({ json: { items: [], meta, next_cursor: null } });
+    if (key === 'sample') return route.fulfill({ json: { ...room('考生'), exam_status: 'completed', stages } });
+    return route.fulfill({ json: { title: '同名审阅题', receipt: { id: 'receipt-' + key, kind: 'text' },
+      submission: { phases: [], summary: { value: '提交说明 ' + key } }, grading: { state: 'four_stage' }, decision: null } });
+  });
+  await page.goto('/admin/r2/rooms/sample');
+  await expect(page.getByText('提交说明：提交说明 A')).toBeVisible();
+  await page.getByRole('button', { name: /2\. 同名审阅题/ }).click();
+  await expect(page.getByText('提交说明：提交说明 B')).toBeVisible();
+  await expect(page).toHaveURL(/submission=receipt-B$/);
+  await page.reload();
+  await expect(page.getByRole('button', { name: /2\. 同名审阅题/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('提交说明：提交说明 B')).toBeVisible();
+  await expect(page.getByText('提交说明：提交说明 A')).toHaveCount(0);
 });
