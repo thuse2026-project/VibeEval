@@ -179,3 +179,233 @@ test('refreshing a room result reopens the selected receipt even for identically
   await expect(page.getByText('提交说明：提交说明 B')).toBeVisible();
   await expect(page.getByText('提交说明：提交说明 A')).toHaveCount(0);
 });
+
+test('rechecking an interrupted creation after a template change sends the original request', async ({ page }) => {
+  const attempts = [];
+  const created = room('同一场');
+  await openRooms(page, route => {
+    if (route.request().method() === 'POST') {
+      attempts.push(route.request().postDataJSON());
+      if (attempts.length === 1) return route.abort('connectionfailed');
+      return route.fulfill({ json: { room: created, token: 'fixture-recovered', entry_url: '/entry' } });
+    }
+    const template = { title: '固定卷', version: attempts.length ? 'replacement' : 'original', can_create: true };
+    return route.fulfill({ json: { items: attempts.length === 2 ? [created] : [], next_cursor: null,
+      meta: { ...meta, current_template: template } } });
+  });
+  const button = name => page.getByRole('button', { name, exact: true });
+  await button('创建房间').click();
+  await page.getByLabel('考生姓名').fill(created.candidate_name);
+  await page.getByLabel('入场截止（本地时间）').fill(new Date(Date.now() + 172800000).toISOString().slice(0, 16));
+  await button('生成凭证').click();
+  await expect(page.getByText(/上次建房结果尚未确认/)).toBeVisible();
+  await page.reload();
+  await button('按原设置重试').click();
+  await expect(page.getByText('fixture-recovered')).toBeVisible();
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0].template_version).toBe('original');
+  expect(attempts[1]).toEqual(attempts[0]);
+  await expect(page.locator('tr', { hasText: created.candidate_name })).toHaveCount(1);
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain('fixture-recovered');
+});
+
+test('version preview verifies the selected item and keeps filters separate in bank and composer', async ({ page }) => {
+  const question = { question_id: 'review', question_version_id: 'v1', title: '同名题', kind: 'code_review',
+    import_status: 'ready', source_commit: 'd'.repeat(40), repository_id: 'tiny-test' };
+  let reads = 0;
+  await openRooms(page, (route, url) => {
+    if (url.pathname.endsWith('/versions/v1')) return route.fulfill({ json: {
+      ...question, question_version_id: ++reads === 1 ? 'v-old' : 'v1',
+      questions: [{ title: '公开任务', body: reads === 1 ? '错误版本不可显示' : '核对缓存失效' }],
+    } });
+    if (url.pathname.endsWith('/questions')) return route.fulfill({ json: { items: [question] } });
+    return route.fulfill({ json: { items: [], next_cursor: null, meta } });
+  });
+  await page.getByRole('link', { name: '题库' }).click();
+  const button = name => page.getByRole('button', { name, exact: true });
+  await page.getByLabel('搜索题目').fill('tiny-test');
+  await page.getByLabel('准备状态').selectOption('ready');
+  await button('题目版本 同名题').click();
+  const select = button('用这道题组卷 同名题');
+  await expect(page.getByRole('alert')).toContainText('准备状态已更新');
+  await expect(select).toBeDisabled();
+  await expect(page.getByText('错误版本不可显示')).toHaveCount(0);
+  await button('重试读取详情').click();
+  await expect(page.getByText('核对缓存失效')).toBeVisible();
+  await select.click();
+  await expect(page.getByLabel('搜索题目')).toHaveValue('');
+  await page.getByLabel('搜索题目').fill('同名');
+  await page.getByLabel('题型').selectOption('code_review');
+  await button('题库').click();
+  await expect(page.getByLabel('搜索题目')).toHaveValue('');
+  await page.getByRole('link', { name: /返回当前组卷/ }).click();
+  await expect(page.getByLabel('搜索题目')).toHaveValue('同名');
+  await expect(page.getByLabel('题型')).toHaveValue('code_review');
+  for (let i = 1; i < 16; i++) await button('添加 同名题').click();
+  await expect(button('添加 同名题')).toBeDisabled();
+  await expect(page.getByLabel('本场题序').getByRole('listitem')).toHaveCount(16);
+  await page.reload();
+  await expect(button('添加 同名题')).toBeDisabled();
+  await button('移除 同名题').last().click();
+  await expect(button('添加 同名题')).toBeEnabled();
+});
+
+test('archive returns to the original page after switching identically named stages on the timeline', async ({ page }) => {
+  const id = 'room_' + 'a'.repeat(32);
+  const stages = ['one', 'two'].map(key => ({ id: key, title: '审阅', receipt: { id: 'receipt-' + key }, decision: null }));
+  const row = { submission_id: 'receipt-one', title: '审阅', candidate_name: '考生甲', candidate_id: id,
+    exam_title: '组卷', exam_id: id, definition: 'r2-custom-paper', submitted_at: 1800000000,
+    stage_number: 1, stage_count: 2, close_reason: 'manual', published_score: 0 };
+  await openRooms(page, (route, url) => {
+    const key = url.pathname.split('/').pop();
+    if (key === 'rooms') return route.fulfill({ json: { items: [], meta, next_cursor: null } });
+    if (key === 'submissions') return route.fulfill({ json: { items: [row], total: 21, page_size: 20, page: 2 } });
+    if (key === id) return route.fulfill({ json: { ...room('考生甲'), id, exam_status: 'completed', stages } });
+    if (key === 'timeline') return route.fulfill({ json: { conversations: [], items: [], next_cursor: null } });
+    return route.fulfill({ json: { title: '审阅', receipt: { id: 'receipt-' + key, kind: 'text' },
+      submission: { phases: [] }, grading: { state: 'four_stage' }, decision: null } });
+  });
+  await page.goto('/admin/r2/submissions?page=2');
+  await expect(page.getByText('0 分', { exact: true })).toBeVisible();
+  await expect(page.getByText(/第 1 \/ 2 题/)).toBeVisible();
+  await page.getByRole('button', { name: '查看成绩' }).click();
+  await page.getByRole('button', { name: '作答过程' }).click();
+  await page.getByRole('button', { name: /2\. 审阅/ }).click();
+  await expect(page.getByRole('button', { name: '作答过程' })).toHaveAttribute('aria-pressed', 'true');
+  const link = page.getByRole('link', { name: /查看逐题评定/ });
+  await expect(link).toHaveAttribute('href', /four\/receipt-two\?.*tab=timeline/);
+  await page.reload();
+  await expect(page.getByRole('button', { name: '作答过程' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('link', { name: /返回历史答卷/ }).click();
+  await expect(page).toHaveURL(/submissions\?page=2$/);
+});
+
+test('a long paper retains the selected receipt and a published zero on narrow screens', async ({ page }) => {
+  const title = '同名审阅题 · ' + '很长的题目名称'.repeat(10);
+  const stages = Array.from({ length: 16 }, (_, i) => ({
+    id: 's' + (i + 1), title, receipt: { id: 'receipt-' + (i + 1) }, decision: null,
+  }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openRooms(page, (route, url) => {
+    const key = url.pathname.split('/').pop();
+    if (key === 'rooms') return route.fulfill({ json: { items: [], meta, next_cursor: null } });
+    if (key === 'sample') return route.fulfill({ json: {
+      ...room('考生'), exam_status: 'completed', stages, stage_count: 16,
+      grading: { published: true, published_total: 0, graded: 16, total: 16 },
+    } });
+    const number = key.slice(1);
+    return route.fulfill({ json: { title, receipt: { id: 'receipt-' + number, kind: 'text' },
+      submission: { phases: [], summary: { value: '题号 ' + number } }, grading: { state: 'four_stage', final: 0 }, decision: null } });
+  });
+  await page.goto('/admin/r2/rooms/sample');
+  const picker = page.getByLabel('当前题目');
+  const next = page.getByRole('button', { name: '下一题' });
+  const prev = page.getByRole('button', { name: '上一题' });
+  await expect(prev).toBeDisabled();
+  await expect(page.getByText('整场成绩已发布 · 总分 0 分')).toBeVisible();
+  await picker.selectOption('receipt-15');
+  await next.click();
+  await expect(next).toBeDisabled();
+  await expect(page.getByText('提交说明：题号 16')).toBeVisible();
+  await page.reload();
+  await expect(picker).toHaveValue('receipt-16');
+  await expect(page.getByRole('link', { name: '查看逐题评定' })).toHaveAttribute('href', /receipt-16\?/);
+  await prev.click();
+  await expect(page.getByText('提交说明：题号 15')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+});
+
+test('a fixed paper exposes original code and isolates slow Agent filters and failed diff pages', async ({ page }) => {
+  const stages = [{ id: 'q3', title: '业务拓展', receipt: { id: 'receipt' }, decision: null }];
+  const conversations = [{ id: 'one', title: '较慢的对话' }, { id: 'two', title: '后选的对话' }];
+  let pending;
+  let diffReads = 0;
+  await openRooms(page, async (route, url) => {
+    const key = url.pathname.split('/').pop();
+    if (key === 'rooms') return route.fulfill({ json: { items: [], meta, next_cursor: null } });
+    if (key === 'fixed') return route.fulfill({ json: { ...room('考生'), exam_status: 'completed', stages } });
+    if (key === 'sealed-code') return route.fulfill({ json: {
+      sha256: 'sealed', files: [{ path: 'README.md', content: '说明' }, { path: 'src/main.py', content: 'answer = 42\n' }],
+    } });
+    if (key === 'evidence') return route.fulfill({ json: { items: [], next_cursor: null } });
+    if (key === 'timeline') {
+      const selected = url.searchParams.get('conversation_id');
+      const data = { conversations, next_cursor: null, items: selected ? [{
+        id: selected, actor: 'agent', kind: 'file_edit', text: selected + ' 的记录', path: 'src/main.py',
+        occurred_at: 1800000000, diff_id: 'diff2',
+      }] : [] };
+      if (selected === 'one') await new Promise(resolve => { pending = resolve; });
+      return route.fulfill({ json: data });
+    }
+    if (key === 'diff2') {
+      if (++diffReads === 2) return route.fulfill({ status: 503, json: { detail: '差异暂不可用' } });
+      const more = url.searchParams.get('cursor') === '1';
+      return route.fulfill({ json: { diff: more ? '第二段' : '第一段', truncated: false, next_cursor: more ? null : 1 } });
+    }
+    return route.fulfill({ json: { title: '业务拓展', receipt: { id: 'receipt', kind: 'code' },
+      submission: { phases: [] }, grading: { state: 'four_stage' }, decision: null } });
+  });
+  await page.goto('/admin/r2/rooms/fixed');
+  await page.getByRole('button', { name: '查看封存文件' }).click();
+  await expect(page.getByLabel('查看冻结文件')).toHaveValue('src/main.py');
+  await expect(page.getByText('answer = 42')).toBeVisible();
+  await page.getByRole('button', { name: '作答过程' }).click();
+  const filter = page.getByRole('combobox', { name: '对话', exact: true });
+  await filter.selectOption('one');
+  await expect.poll(() => !!pending).toBe(true);
+  await filter.selectOption('two');
+  await expect(page.getByText('two 的记录')).toBeVisible();
+  const late = page.waitForResponse(response => response.url().endsWith('conversation_id=one'));
+  pending();
+  await late;
+  await page.getByText('查看差异 · src/main.py').click();
+  await page.getByRole('button', { name: '加载下一段差异' }).click();
+  await page.getByRole('button', { name: '重新读取差异' }).click();
+  await expect(page.getByText('第一段第二段')).toBeVisible();
+  await expect(page.getByText('one 的记录')).toHaveCount(0);
+  await expect(filter).toHaveValue('two');
+});
+
+test('an imported version is located without changing the draft or losing the previous filter', async ({ page }) => {
+  const first = { question_id: 'library', question_version_id: 'old', title: '原先的题', kind: 'code_review',
+    import_status: 'ready', source_commit: 'd'.repeat(40), repository_id: 'tiny-test' };
+  const imported = { ...first, title: '新题', question_id: 'new', question_version_id: 'new-v2' };
+  const task = { id: 'author_' + 'd'.repeat(32), created_at: 1800000000 };
+  const records = [{ ...imported, task_id: task.id, item_key: 'item', selectable: true, status: 'imported' }];
+  await openRooms(page, (route, url) => {
+    if (url.pathname.endsWith('/questions')) return route.fulfill({ json: {
+      items: [first, { ...imported, question_version_id: 'new-v1' }, imported],
+    } });
+    if (url.pathname.endsWith('/versions/new-v2')) return route.fulfill({ json: {
+      ...imported, questions: [{ title: '新题', body: '新导入的题面' }],
+    } });
+    if (url.pathname.endsWith('/authoring')) return route.fulfill({ json: { tasks: [task], questions: records } });
+    if (url.pathname.endsWith('/' + task.id)) return route.fulfill({ json: { ...task, items: records } });
+    return route.fulfill({ json: { items: [], next_cursor: null, meta } });
+  });
+  const btn = name => page.getByRole('button', { name, exact: true });
+  await btn('自选组卷').click();
+  await btn('我的题库').click();
+  await page.getByLabel('搜索题目').fill('原先');
+  await btn('添加 原先的题').click();
+  await page.getByLabel('考生姓名').fill('田雨');
+  const url = new URL(page.url());
+  await page.goto('/admin/r2/authoring?' + new URLSearchParams({ return_to: url.pathname + url.search }));
+  await page.getByRole('button', { name: /入库记录/ }).click();
+  await page.getByRole('link', { name: /新题/ }).click();
+  await page.getByRole('link', { name: /返回入库记录/ }).click();
+  await expect(page.getByRole('button', { name: /入库记录/ })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('link', { name: /新题/ }).click();
+  await page.getByRole('link', { name: '在组卷中查看 新题' }).click();
+  await expect(page.getByText('新导入的题面')).toBeVisible();
+  await expect(btn('添加 新题')).toHaveCount(1);
+  await expect(page.getByLabel('考生姓名')).toHaveValue('田雨');
+  const order = page.getByLabel('本场题序').getByRole('listitem');
+  await expect(order).toHaveCount(1);
+  await btn('添加 新题').click();
+  await btn('恢复原筛选').click();
+  await expect(page.getByLabel('搜索题目')).toHaveValue('原先');
+  await expect(order).toHaveCount(2);
+  await order.nth(1).locator('summary').click();
+  await expect(order.nth(1)).toContainText('new-v2');
+});

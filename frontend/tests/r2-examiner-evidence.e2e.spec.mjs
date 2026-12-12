@@ -169,11 +169,11 @@ test('examiner can retry unavailable answer grading and save after it passes', a
   await expect(page.getByText(/AI 问答评分（只读） · 14 \/ 20/)).toBeVisible();
   await expect(page.getByText('模型评分记录（3 次）')).toBeVisible();
   await expect(save).toBeEnabled();
-  await page.getByRole('spinbutton', { name: 'process.total' }).fill('6');
+  await page.getByRole('spinbutton', { name: '过程分' }).fill('6');
   await page.getByLabel('评定依据及调整原因').fill('核对依据');
   await page.getByRole('button', { name: '生成 AI 过程建议' }).click();
   await expect(page.getByText('AI 过程建议：8 / 10')).toBeVisible();
-  await expect(page.getByRole('spinbutton', { name: 'process.total' })).toHaveValue('6');
+  await expect(page.getByRole('spinbutton', { name: '过程分' })).toHaveValue('6');
   await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('核对依据');
   await save.click();
   await expect(page.getByText(/本题最终 90 分/)).toBeVisible();
@@ -202,7 +202,7 @@ test('a concurrent examiner review leaves the open draft on its original revisio
     return route.fulfill({ status: 404 });
   });
   await page.goto('/admin/r2/four/submission_test');
-  await page.getByRole('spinbutton', { name: 'process.total' }).fill('5');
+  await page.getByRole('spinbutton', { name: '过程分' }).fill('5');
   await page.getByLabel('评定依据及调整原因').fill('当前草稿');
   await page.getByRole('button', { name: '生成 AI 过程建议' }).click();
   await expect(page.getByText(/请保留草稿内容/)).toBeVisible();
@@ -213,3 +213,166 @@ test('a concurrent examiner review leaves the open draft on its original revisio
   await page.reload();
   await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('另一份评定');
 });
+
+const identity = { username: 'reviewer', name: '考官', expires_at: 1900010000, server_time: 1900000000 };
+const reviewing = { stages: [{ submission_id: 'submission_edit', title: '审阅', score: null }],
+  revision: 'exam', ready: false, publication: null };
+
+for (const committed of [true, false]) {
+  test('lost review reply is resolved by reading the submitted fields, committed=' + committed, async ({ page }) => {
+    let stored;
+    let posts = 0;
+    await page.route('**/api/v1/admin/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/me')) return route.fulfill({ json: identity });
+      if (path.endsWith('/review')) {
+        if (committed) stored = { ...route.request().postDataJSON(), raw: 0, final: 0 };
+        posts++;
+        return route.abort('connectionfailed');
+      }
+      if (path.endsWith('/materials')) return route.fulfill({ json: {
+        metadata: { title: '审阅', candidate_name: '考生', kind: 'text' }, revision: stored ? 'new' : 'initial',
+        questions: [{ id: 'findings', title: '缺陷报告', body: '定位缺陷' }], answers: { findings: { reports: [] } },
+        rubric: [{ key: 'a', group: 'answers', maximum: 10, label: '定位', answer_id: 'findings' }],
+        basis: {}, files: [], exam: reviewing, components: { answers: { status: 'pending' }, examiner_review: stored },
+      } });
+      return route.fulfill({ status: 404 });
+    });
+    await page.goto('/admin/r2/four/submission_edit');
+    const score = page.getByRole('spinbutton');
+    const reason = page.getByLabel('评定依据及调整原因');
+    const save = page.getByRole('button', { name: '保存本题评定' });
+    await score.fill('1');
+    await reason.fill('无报告');
+    await save.click();
+    await expect(page.getByText(/已填 0 \/ 1 项/)).toBeVisible();
+    expect(posts).toBe(0);
+    await score.fill('0');
+    await reason.fill('   ');
+    await save.click();
+    expect(posts).toBe(0);
+    await reason.fill('无报告');
+    await save.click();
+    await expect(page.getByText(/保存结果尚未确认/)).toBeVisible();
+    await expect(save).toBeDisabled();
+    await page.getByRole('button', { name: '读取最新评分记录' }).click();
+    await expect(page.getByText(committed ? /本题最终 0 分/ : /草稿仍在/)).toBeVisible();
+    await expect(score).toHaveValue('0');
+    await expect(reason).toHaveValue('无报告');
+    await expect(save).toBeEnabled();
+    expect(posts).toBe(1);
+  });
+}
+
+test('sealed task, file changes and read-only interview points stay separate from process review', async ({ page }) => {
+  const content = 'def stats():\n    return []\n';
+  let body;
+  await page.route('**/api/v1/admin/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/me')) return route.fulfill({ json: identity });
+    if (path.endsWith('/review')) {
+      body = route.request().postDataJSON();
+      return route.fulfill({ json: {} });
+    }
+    if (path.endsWith('/materials')) return route.fulfill({ json: {
+      metadata: { title: '编程', candidate_name: '代码示例', kind: 'code' }, revision: 'initial',
+      task_prompts: [{ title: '编程', phase: '开发', body: '# 当时的题目\n统计筛选结果' }],
+      questions: [{ id: 'q1', title: '第1问', body: '思路是什么' }],
+      answers: { q1: '先核对筛选条件' }, rubric: [], basis: { code_sha256: 'b'.repeat(64) }, exam: reviewing,
+      files: [{ path: 'README.md', content: '原始文档' }, { path: 'table.py', content }],
+      file_changes: [{ path: 'table.py', diff: '--- a\n+++ b\n@@ -1,1 +1,1 @@\n-old\n+new', truncated: false }],
+      fixed_answers: { 'q1.reason': 10, 'q2.reason': 9 },
+      components: {
+        objective: { status: 'completed', score: 64, groups: [{ name: '计数', passed: true, score: 4, max: 4 }] },
+        answers: { status: 'suggested' }, process: { status: 'suggested', suggestion: { score: 8, reason: '已核对' } },
+      },
+    } });
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto('/admin/r2/four/submission_edit');
+  await expect(page.getByRole('heading', { name: '当时的题目' })).toBeVisible();
+  await page.getByRole('button', { name: '冻结代码' }).click();
+  await expect(page.getByLabel('查看冻结文件')).toHaveValue('table.py');
+  const source = page.locator('.review-code');
+  expect(await source.textContent()).toBe(content);
+  await page.getByText(/与初始代码对比/).click();
+  await expect(page.locator('.evidence-diff')).toContainText('+new');
+  await page.getByLabel('查看冻结文件').selectOption('README.md');
+  await expect(page.locator('.evidence-diff')).toHaveCount(0);
+  await expect(source).toHaveText('原始文档');
+  await expect(page.getByText(/AI 问答评分（只读） · 19 \/ 20/)).toBeVisible();
+  await expect(page.getByRole('spinbutton')).toHaveCount(1);
+  await page.getByRole('button', { name: '采用过程建议' }).click();
+  await expect(page.getByRole('spinbutton')).toHaveValue('8');
+  await page.getByLabel('评定依据及调整原因').fill('已复核');
+  await page.getByRole('button', { name: '保存本题评定' }).click();
+  await expect.poll(() => body?.scores).toEqual({ 'process.total': 8 });
+});
+
+for (const outcome of ['same', 'other', 'revised', 'published']) {
+  test('reauthentication during an unsaved assessment · ' + outcome, async ({ page }) => {
+    let reauthenticated = false;
+    let attempts = 0;
+    const changed = outcome === 'revised' || outcome === 'published';
+    await page.route('**/api/v1/admin/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/me')) return route.fulfill({ json: identity });
+      if (path.endsWith('/login')) {
+        reauthenticated = true;
+        return route.fulfill({ json: { ...identity, username: outcome === 'other' ? 'colleague' : identity.username } });
+      }
+      if (path.endsWith('/review')) {
+        attempts++;
+        return route.fulfill({ status: 401, json: { detail: '登录过期' } });
+      }
+      if (path.endsWith('/materials')) {
+        const updated = reauthenticated && changed;
+        const published = updated && outcome === 'published';
+        return route.fulfill({ json: {
+          metadata: { title: '审阅', candidate_name: '考生', kind: 'text' }, revision: updated ? 'new' : 'initial',
+          questions: [{ id: 'a', title: '依据', body: '说明依据' }], answers: { a: '一份答卷' },
+          rubric: [{ key: 'a', group: 'answers', maximum: 10, label: '定位', answer_id: 'a' }],
+          basis: { content_sha256: 'v1' }, files: [],
+          exam: published ? { ...reviewing, ready: true, publication: { examiner: '同事', published_at: 1800000000 },
+            total: 9, stages: [{ ...reviewing.stages[0], score: 9 }] } : reviewing,
+          components: { answers: { status: 'pending' }, examiner_review: updated
+            ? { scores: { a: 9 }, reason: '已更新的服务器内容', gap_reviewed: false, raw: 9, final: 9 } : undefined },
+        } });
+      }
+      return route.fulfill({ status: 404 });
+    });
+    await page.goto('/admin/r2/four/submission_edit');
+    const score = page.getByRole('spinbutton');
+    const reason = page.getByLabel('评定依据及调整原因');
+    await score.fill('6');
+    await reason.fill('登录前填写的定位说明');
+    await page.getByRole('button', { name: '保存本题评定' }).click();
+    await expect(page.getByText(/请在本页用原账号登录/)).toBeVisible();
+    await expect(page.locator('body')).not.toContainText('登录前填写的定位说明');
+    expect(await page.evaluate(() => JSON.stringify([sessionStorage, localStorage]))).not.toContain('登录前填写的定位说明');
+    await page.getByLabel('账号').fill(outcome === 'other' ? 'colleague' : identity.username);
+    await page.getByRole('textbox', { name: '密码' }).fill('test');
+    await page.getByRole('button', { name: '登录', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '审阅', exact: true })).toBeVisible();
+    if (outcome === 'same') {
+      await expect(page.getByText(/已恢复登录前填写的评定/)).toBeVisible();
+      await expect(score).toHaveValue('6');
+      await expect(reason).toHaveValue('登录前填写的定位说明');
+    } else if (outcome === 'other') {
+      await expect(score).toHaveValue('');
+      await expect(reason).toHaveValue('');
+      await expect(page.locator('.review-resumed')).toHaveCount(0);
+    } else {
+      if (outcome === 'published') {
+        await expect(page.getByText('本题发布成绩 9 分')).toBeVisible();
+        await expect(page.getByRole('button', { name: '保存本题评定' })).toHaveCount(0);
+      } else {
+        await expect(score).toHaveValue('9');
+        await expect(reason).toHaveValue('已更新的服务器内容');
+      }
+      await page.getByText(/查看登录前的草稿/).click();
+      await expect(page.getByText('登录前填写的定位说明')).toBeVisible();
+    }
+    expect(attempts).toBe(1);
+  });
+}

@@ -1,59 +1,212 @@
 import { useCallback, useEffect, useState } from 'react';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
-import { api, ApiError } from '../../shared/api';
-import type { Question, Scope } from './paperDraft';
+import { ApiError } from '../../shared/api';
+import { renderMarkdown } from '../../shared/markdown';
+import { request } from './roomModel';
+import { readFilter, saveFilter, type Question, type Scope } from './paperDraft';
 
-const kinds: Record<string, string> = {
-  feature_extension: '业务拓展', bug_fix: '缺陷修复',
+export const kinds: Record<string, string> = {
   repository_understanding: '仓库理解', code_review: '代码审阅',
+  feature_extension: '业务拓展', bug_fix: '缺陷修复',
 };
 const statuses: Record<string, string> = { ready: '已就绪', validating: '准备中', failed: '准备失败' };
 
-export default function QuestionList({ scope, onScope, readyOnly = false, action, disabled, onSelect, onExpired }: {
-  scope: Scope; onScope: (scope: Scope) => void; readyOnly?: boolean; action: string; disabled?: boolean;
-  onSelect: (q: Question) => void; onExpired: () => void;
+export function VersionInfo({ question: q }: { question: Question }) {
+  return <dl className="version-info">
+    <div><dt>仓库来源</dt><dd>{q.repository_id}</dd></div>
+    {q.source_commit && <div><dt>{q.source_commit.startsWith('sha256:') ? '来源版本' : '代码提交'}</dt><dd><code>{q.source_commit}</code></dd></div>}
+    {q.question_id && <div><dt>题目编号</dt><dd><code>{q.question_id}</code></dd></div>}
+    <div><dt>题目版本</dt><dd><code>{q.question_version_id}</code></dd></div>
+  </dl>;
+}
+
+type Detail = Question & {
+  phases?: { title: string; duration_seconds: number }[];
+  questions?: { title: string; body: string }[];
+};
+
+function QuestionDetail({ item, onExpired, block }: {
+  item: Question; onExpired: () => void; block: (version: string, value: boolean) => void;
 }) {
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [error, setError] = useState('');
+  const [revision, setRevision] = useState(0);
+  const { question_id: key, question_version_id: version, import_status: status } = item;
+  useEffect(() => {
+    if (!key) return;
+    let active = true;
+    const path = 'questions/' + encodeURIComponent(key) + '/versions/' + encodeURIComponent(version);
+    void request<Detail>(path).then(value => {
+      if (!active) return;
+      if (value.question_version_id !== version || value.question_id !== key || value.import_status !== status) {
+        throw new ApiError(409, '题目或准备状态已更新，请刷新题库后重新选择。');
+      }
+      setDetail(value);
+      block(version, false);
+    }).catch(e => {
+      if (!active) return;
+      if (e instanceof ApiError && e.status === 401) onExpired();
+      else {
+        if (e instanceof ApiError && [404, 409].includes(e.status)) block(version, true);
+        setError(e instanceof ApiError ? e.message : '题目详情读取失败。');
+      }
+    });
+    return () => { active = false; };
+  }, [key, version, status, revision, onExpired, block]);
+
+  if (!key) return <VersionInfo question={item} />;
+  const prompts = detail?.questions ?? [];
+  return <div className="question-detail">
+    {error ? <div className="room-error"><p role="alert">{error}</p>
+      <button type="button" onClick={() => { setError(''); setRevision(n => n + 1); }}>重试读取详情</button>
+    </div> : !detail ? <p role="status">正在读取题目详情…</p> : <>
+      {!!detail.phases?.length && <div className="phase-durations" aria-label="作答阶段">
+        {detail.phases.map((p, i) => <span key={i}>{p.title} · {p.duration_seconds % 60
+          ? p.duration_seconds + ' 秒' : p.duration_seconds / 60 + ' 分钟'}</span>)}
+      </div>}
+      {detail.message && <p>{detail.message}</p>}
+      {!!prompts.length && <section className="bank-prompt" tabIndex={0} aria-label="公开题面">
+        {prompts.map((q, index) => <article key={index}>
+          {prompts.length > 1 && <h3>{q.title}</h3>}
+          <div dangerouslySetInnerHTML={renderMarkdown(q.body, true)} />
+        </article>)}
+      </section>}
+    </>}
+    <details open={!prompts.length && !!detail}>
+      <summary>版本信息</summary><VersionInfo question={item} />
+    </details>
+  </div>;
+}
+
+function Availability({ question, mine }: { question: Question; mine: boolean }) {
+  const failed = question.import_status === 'failed';
+  const hint = failed
+    ? mine ? '请在出题任务的导入记录中核对失败原因，修正后重新上传。' : '运行或评分材料不可用，请联系题库维护者。'
+    : '运行环境和评分材料尚未就绪，请稍后刷新题库。';
+  return <p className="bank-issue" data-failed={failed}>{question.message || hint}</p>;
+}
+
+type Props = {
+  account: string; draftId: string | null;
+  scope: Scope; onScope: (scope: Scope) => void; readyOnly?: boolean; action: string;
+  selected?: Question[]; onSelect: (q: Question) => void; onExpired: () => void;
+};
+
+export default function QuestionList({ account, draftId, scope, onScope, readyOnly = false, action, selected = [], onSelect, onExpired }: Props) {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<{ query: string; items: Question[]; error?: string } | null>(null);
   const query = 'questions?' + new URLSearchParams(readyOnly ? { scope, import_status: 'ready' } : { scope });
-  const refresh = useCallback(() => { setResult(null); setRevision(n => n + 1); }, []);
-  useEffect(() => {
-    function onReturn(event: PageTransitionEvent) { if (event.persisted) refresh(); }
-    window.addEventListener('pageshow', onReturn);
-    return () => window.removeEventListener('pageshow', onReturn);
-  }, [refresh]);
+  // A link from an import points at one exact version. Keep the previous search intact.
+  const locate = scope === 'mine' ? new URLSearchParams(location.search).get('locate') : null;
+  const [expanded, setExpanded] = useState(locate || '');
+  const [blocked, setBlocked] = useState<Record<string, boolean>>({});
+  const block = useCallback((id: string, blocked: boolean) => {
+    setBlocked(old => ({ ...old, [id]: blocked }));
+  }, []);
+  const refresh = useCallback(() => { setResult(null); setBlocked({}); setRevision(n => n + 1); }, []);
   useEffect(() => {
     let active = true;
-    void api<{ items: Question[] }>(query, undefined, '/api/v1/admin/r2', undefined, 'no-store')
+    void request<{ items: Question[] }>(query)
       .then(({ items }) => { if (active) setResult({ query, items: readyOnly ? items.filter(q => q.import_status === 'ready') : items }); })
       .catch(error => {
         if (!active) return;
         if (error instanceof ApiError && error.status === 401) onExpired();
-        else setResult({ query, items: [], error: '题库读取失败，请重试。' });
+        else setResult({ query, items: [], error: error instanceof ApiError ? error.message : '题库读取失败，请重试。' });
       });
     return () => { active = false; };
   }, [query, readyOnly, revision, onExpired]);
-  const [search, setSearch] = useState('');
+
+  const [filters, setFilters] = useState(() => {
+    const saved = readFilter(account, scope, readyOnly, draftId);
+    return { search: saved.search, kind: Object.hasOwn(kinds, saved.kind) ? saved.kind : '',
+      status: !readyOnly && Object.hasOwn(statuses, saved.status) ? saved.status : '' };
+  });
+  const { search, kind, status } = filters;
+  function update(values: Partial<typeof filters>) {
+    const next = { ...filters, ...values };
+    setFilters(next);
+    saveFilter(account, scope, readyOnly, draftId, next);
+  }
   const current = result?.query === query ? result : null;
   const term = search.trim().toLowerCase();
-  const matches = current?.items.filter(q => [q.title, q.repository_name, q.repository_id, q.question_version_id].some(field => field?.toLowerCase().includes(term)));
-  return <>
-    <div className="library-heading"><div className="ink-tabs" role="group" aria-label="题库范围">
-      {(['public','mine'] as const).map(value => <button key={value} type="button" aria-pressed={scope === value}
-        onClick={() => { setSearch(''); onScope(value); }}>{value === 'public' ? '公共题库' : '我的题库'}</button>)}
-    </div><button type="button" className="tool-action" disabled={!current} onClick={refresh} aria-label="刷新题库" title="刷新题库"><WorkspaceIcon name="refresh" /></button></div>
-    <label className="library-search"><WorkspaceIcon name="search" /><input type="search" aria-label="搜索题目" placeholder="搜索题名、仓库或版本" value={search} onChange={event => setSearch(event.target.value)} /></label>
-    {!current ? <p role="status">正在读取题目…</p> : current.error
-      ? <p role="alert">{current.error}</p>
-      : !current.items.length ? <div className="bank-empty"><WorkspaceIcon name="book" /><p>{readyOnly ? '当前题库没有就绪的题目。' : '当前题库还没有题目。'}</p>
-        {scope === 'public' && <button type="button" className="text-action" onClick={() => { setSearch(''); onScope('mine'); }}>查看我的题库 <span aria-hidden="true">→</span></button>}</div>
-      : !matches?.length ? <p>没有匹配的题目。</p>
-      : <ul className="bank-items" aria-label={readyOnly ? '可选题目' : '题目列表'}>{matches.map(q => <li key={q.question_version_id}>
-        <div><strong>{q.title}</strong><small>{kinds[q.kind] ?? q.kind} · {q.repository_name || q.repository_id} · {q.source_commit.slice(0, 8)}</small>
-          {!readyOnly && <small className="bank-status" data-status={q.import_status}>{statuses[q.import_status] ?? '尚未就绪'}</small>}
-          <details className="question-version"><summary>题目版本</summary><code>{q.question_version_id}</code></details></div>
-        <button type="button" className="text-action" disabled={disabled || q.import_status !== 'ready'} aria-label={action + ' ' + q.title}
-          onClick={() => onSelect(q)}>{action}<WorkspaceIcon name={readyOnly ? 'add' : 'forward'} /></button>
-      </li>)}</ul>}
-  </>;
+  const matches = current?.items.filter(q => locate ? q.question_version_id === locate : (!kind || q.kind === kind) && (!status || q.import_status === status)
+    && [q.title, q.repository_name, q.repository_id, q.question_id, q.question_version_id, q.source_commit, kinds[q.kind]]
+      .some(field => field?.toLowerCase().includes(term))) ?? [];
+  const clear = () => update({ search: '', kind: '', status: '' });
+  const full = selected.length >= 16;
+  return <div className={'question-catalogue' + (readyOnly ? ' chooser' : '')}>
+    <div className="library-heading">
+      <div className="ink-tabs" role="group" aria-label="题库范围">
+        {(['public','mine'] as const).map(value => <button key={value} type="button" aria-pressed={scope === value}
+          onClick={() => { if (scope !== value) onScope(value); }}>{value === 'public' ? '公共题库' : '我的题库'}</button>)}
+      </div>
+      <button type="button" className="tool-action" disabled={!current} onClick={refresh} aria-label="刷新题库" title="刷新题库"><WorkspaceIcon name="refresh" /></button>
+    </div>
+    {locate ? <div className="examiner-toolbar bank-locate">
+      <span>从导入记录定位</span>
+      <button type="button" className="text-action" onClick={() => { setExpanded(''); onScope(scope); }}>
+        {term || kind || status ? '恢复原筛选' : '查看全部题目'}
+      </button>
+    </div> : <div className="examiner-toolbar bank-filters">
+      <label className="search-field"><WorkspaceIcon name="search" />
+        <input type="search" aria-label="搜索题目" placeholder="搜索题名、仓库或版本" value={search}
+          onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }} onChange={e => update({ search: e.target.value })} /></label>
+      <select aria-label="题型" value={kind} onChange={e => update({ kind: e.target.value })}>
+        <option value="">全部题型</option>
+        {Object.entries(kinds).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+      </select>
+      {!readyOnly && <select aria-label="准备状态" value={status} onChange={e => update({ status: e.target.value })}>
+        <option value="">全部状态</option>
+        {Object.entries(statuses).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+      </select>}
+      {(term || kind || status) && !!matches.length && <button type="button" className="text-action" onClick={clear}>清除筛选</button>}
+      {current && !current.error && <small className="bank-count" aria-live="polite">{matches.length} 道题</small>}
+    </div>}
+    {full && <p className="flow-note" role="status">已达 16 题上限，移除题目后可继续添加。</p>}
+    {!current ? <p className="empty-state" role="status">正在读取题目…</p> : current.error
+      ? <div className="room-error"><p role="alert">{current.error}</p><button type="button" onClick={refresh}>重新读取题库</button></div>
+      : locate && !matches.length ? <div className="empty-state" role="status">
+        <strong>当前题库里找不到这个可用版本</strong>
+        <p>请刷新题库，或回到出题任务核对导入记录。</p>
+      </div> : !current.items.length ? <div className="empty-state">
+        <strong>{readyOnly ? '当前题库没有就绪的题目' : '当前题库还没有题目'}</strong>
+        {scope === 'public' ? <button type="button" className="text-action" onClick={() => onScope('mine')}>查看我的题库 <WorkspaceIcon name="forward" /></button>
+          : <p>{readyOnly ? '组卷只显示已就绪的版本，可在题库查看准备状态。' : '出题后上传题包，通过校验的题目会显示在这里。'}</p>}
+      </div> : !matches.length ? <div className="empty-state"><strong>没有匹配的题目</strong><button type="button" className="text-action" onClick={clear}>清除筛选</button></div>
+      : <>
+        {!readyOnly && <div className="bank-header" aria-hidden="true">
+          <span>题目</span><span>题型</span><span>仓库</span><span>准备状态</span><span>操作</span>
+        </div>}
+        <ul className="bank-items" aria-label={readyOnly ? '可选题目' : '题目列表'}>{matches.map(q => {
+          const id = q.question_version_id;
+          const open = expanded === id;
+          const count = selected.filter(item => item.question_version_id === id).length;
+          const selectable = q.import_status === 'ready';
+          return <li key={id}>
+            <div className="bank-line">
+              <button type="button" className="question-title" aria-label={'题目版本 ' + q.title} aria-expanded={open}
+                onClick={() => setExpanded(open ? '' : id)}>
+                <span>{q.title}</span><WorkspaceIcon name="collapse" />
+              </button>
+              <span className="bank-kind">{kinds[q.kind] ?? q.kind}</span>
+              <span className="bank-repo">{q.repository_name || q.repository_id}</span>
+              {!readyOnly && <span className="bank-status" data-status={blocked[id] ? 'failed' : q.import_status}>
+                {blocked[id] ? '暂不可用' : statuses[q.import_status] ?? '尚未就绪'}
+              </span>}
+              <div className="bank-add">
+                {count > 0 && <small>已选 {count} 次</small>}
+                <button type="button" className="text-action" disabled={full || !selectable || blocked[id]}
+                  aria-label={action + ' ' + q.title} onClick={() => onSelect(q)}>
+                  {readyOnly && <WorkspaceIcon name="add" />}{readyOnly ? '添加' : action === '加入当前试卷' ? '加入本卷' : '组卷'}
+                  {!readyOnly && <WorkspaceIcon name="forward" />}
+                </button>
+              </div>
+            </div>
+            {!selectable && <Availability question={q} mine={scope === 'mine'} />}
+            {blocked[id] && !open && <p className="bank-issue" data-failed="true">当前版本暂不可用，展开题目重试或刷新题库。</p>}
+            {open && <QuestionDetail item={q} onExpired={onExpired} block={block} />}
+          </li>;
+        })}</ul>
+      </>}
+  </div>;
 }

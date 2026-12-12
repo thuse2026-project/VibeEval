@@ -1,5 +1,15 @@
-.sealed-report p { margin: 10px 0; }
-.sealed-report dl { margin: 0; }
-.sealed-report dl > div { display: grid; grid-template-columns: 7em minmax(0,1fr); gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); }
-.sealed-report dt { color: var(--muted); }
-.sealed-report dd { margin: 0; text-align: start; white-space: pre-wrap; overflow-wrap: anywhere; }
+.examiner-frame .sealed-report { container-type: inline-size; font-size: var(--text-15); line-height: 1.75; }
+.examiner-frame .sealed-report p { margin: 0 0 13px; }
+.examiner-frame .sealed-report section + section { margin-top: 20px; }
+.examiner-frame .sealed-report h3 { margin: 0 0 8px; font-size: var(--text-15); font-weight: 600; }
+.examiner-frame .sealed-report dl { margin: 0; border: 0; }
+.examiner-frame .sealed-report dl > div {
+  display: grid; grid-template-columns: 7.2em minmax(0,1fr); align-items: baseline; gap: 12px;
+  padding: 9px 0; font-size: inherit; border-top: 1px solid var(--hairline);
+}
+.examiner-frame .sealed-report dt { color: var(--muted); font-size: var(--text-14); }
+.examiner-frame .sealed-report dd { margin: 0; text-align: start; white-space: pre-wrap; overflow-wrap: anywhere; }
+@container (max-width: 405px) {
+  .examiner-frame .sealed-report dl > div { grid-template-columns: minmax(0,1fr); gap: 3px; }
+  .examiner-frame .sealed-report dt { font-size: var(--text-13); }
+}

@@ -1,0 +1,111 @@
+/* Historical R2 programming submissions have a separate 70/30 grading contract. */
+.examiner-frame .legacy-detail {
+  width: min(100%, 1020px);
+  min-width: 0;
+  margin: auto;
+  font-size: var(--text-14);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.legacy-detail .back-trail {
+  display: inline-flex;
+  padding-block: 4px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.legacy-detail .back-trail:hover, .legacy-detail summary { color: var(--accent); }
+.examiner-frame .legacy-detail h1 { margin: 6px 0 0; font-size: calc(26px + var(--font-adjust)); line-height: 1.45; }
+.examiner-frame .legacy-detail h2 { font-size: var(--text-18); }
+.examiner-frame .legacy-detail h3 { margin: 14px 0 4px; font-size: var(--text-15); }
+.legacy-detail .records-title { padding: 0; flex-wrap: wrap; gap: 8px 20px; margin-bottom: 10px; }
+.legacy-detail :is(.legacy-meta,.legacy-actions) { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.legacy-meta { color: var(--muted); }
+.legacy-meta strong { font-size: var(--text-16); color: var(--ink); }
+.legacy-meta details { font-size: var(--text-13); }
+.legacy-meta details[open] { width: 100%; }
+.legacy-meta dl { margin: 8px 0; }
+.legacy-meta dl div { display: grid; grid-template-columns: 5em minmax(0,1fr); }
+.legacy-meta dd { margin: 0; font-family: var(--type-mono); user-select: all; }
+.legacy-detail .r2-score-policy { margin: 14px 0; font-size: var(--text-13); }
+.legacy-detail .score-grid {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 16px;
+  padding-block: 16px;
+  border-block: 1px solid var(--line);
+}
+.legacy-detail .score-grid p { background: transparent; padding: 0; margin: 0; }
+.legacy-detail .score-grid strong { margin-top: 2px; font-size: var(--text-19); font-variant-numeric: tabular-nums; }
+.legacy-detail :is(.score-grid span, .output-note, small, .r2-rubric-anchors) { font-size: var(--text-13); color: var(--muted); }
+.legacy-detail .output-note { background: none; padding: 10px 0; }
+.legacy-detail .error { color: var(--danger); }
+.legacy-detail .evaluation-panel {
+  margin-top: 10px;
+  padding-block: 22px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+.legacy-detail .evaluation-panel + .evaluation-panel { border-top: 1px solid var(--line); }
+.legacy-detail .evaluation-body { padding: 0; min-width: 0; }
+.legacy-detail .evaluation-body p { margin: 6px 0; }
+.legacy-detail .test-results { margin-block: 0; }
+.legacy-detail .test-results li { border-color: var(--hairline); }
+.legacy-detail .test-results li span { flex: none; }
+.legacy-detail .r2-review-summary { white-space: pre-wrap; }
+.legacy-detail pre {
+  margin: 12px 0;
+  max-height: 420px;
+  overflow: auto;
+  padding: 16px;
+  background: var(--chrome);
+  color: var(--ink);
+  font: var(--text-13)/1.65 var(--type-mono);
+}
+.legacy-detail .r2-review-table { overflow: auto; margin-block: 14px; }
+.legacy-detail table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.legacy-detail :is(th,td) { padding: 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.legacy-detail th { background: var(--head-bg); }
+.legacy-detail td small { display: block; }
+.legacy-detail .r2-review-fields { margin: 12px 0; }
+.r2-rubric-item {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(0,1.2fr);
+  gap: 8px 24px;
+  padding-block: 14px;
+  border-block-start: 1px solid var(--hairline);
+}
+.legacy-detail label { display: block; min-width: 0; margin-block: 10px; }
+.legacy-detail .r2-rubric-item label { margin: 0; }
+.r2-rubric-anchors { margin: 0; padding-left: 1.5em; }
+.r2-rubric-item label:has(textarea) { grid-area: 1 / 2 / 3 / 3; }
+.legacy-detail :is(select,input,textarea) {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin-top: 6px;
+  padding: 8px 10px;
+  font: inherit;
+  border: 1px solid var(--control-line);
+  border-radius: 5px;
+  color: var(--ink);
+  background: var(--surface);
+}
+.legacy-detail input[type=number] { max-width: 9em; }
+.legacy-detail input:invalid { border-color: var(--danger); }
+.legacy-detail textarea { resize: vertical; }
+.legacy-detail label.r2-novel-confirm { display: flex; align-items: start; gap: 10px; }
+.legacy-detail input[type=checkbox] { flex: none; width: 16px; height: 16px; margin: 4px 0 0; }
+.legacy-detail .legacy-actions { margin: 16px 0; }
+.examiner-frame .legacy-detail button { width: auto; padding: 7px 14px; min-height: 38px; margin: 0; font-size: var(--text-14); }
+.examiner-frame .legacy-detail button.secondary:enabled { color: var(--accent); background: var(--surface); border: 1px solid var(--control-line); }
+.examiner-frame .legacy-detail button.secondary:enabled:hover { background: var(--wash); border-color: var(--accent); }
+@media (max-width: 690px) {
+  .examiner-frame .legacy-detail h1 { font-size: calc(21px + var(--font-adjust)); }
+  .legacy-detail .score-grid, .legacy-detail .r2-rubric-item { grid-template-columns: minmax(0,1fr); gap: 8px; }
+  .legacy-detail .score-grid p { display: flex; align-items: center; justify-content: space-between; }
+  .legacy-detail .r2-rubric-item label:has(textarea) { grid-area: auto; }
+  .legacy-detail .records-title { flex-direction: row; align-items: center; }
+}

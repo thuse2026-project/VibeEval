@@ -1,0 +1,70 @@
+.authoring-page { --author-col: clamp(185px,22%,250px); }
+.examiner-rooms.authoring-page { max-width: 1000px; }
+.examiner-frame .task-meta { margin: 6px 0 0; display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); font-size: var(--text-13); }
+.task-meta code { user-select: all; }
+.authoring-page code { font-size: var(--text-12); }
+.authoring-home > .ink-tabs { border-bottom: 1px solid var(--line); }
+.authoring-home > .ink-tabs small { font-variant-numeric: tabular-nums; }
+.author-records li { border-bottom: 1px solid var(--hairline); }
+.examiner-frame .author-records li a {
+  display: grid; grid-template-columns: minmax(0,1fr) auto 16px; gap: 18px; align-items: center;
+  padding: 16px 8px; text-decoration: none; color: var(--ink); overflow-wrap: anywhere;
+}
+.author-records a:hover { background: var(--wash); }
+.author-records a:hover strong, .author-records a > svg { color: var(--accent); }
+.author-records strong { font-size: var(--text-15); font-weight: 600; }
+.author-records time { font-size: var(--text-13); color: var(--muted); }
+.author-records a > span small { display: block; margin-top: 4px; }
+.task-return { font-size: var(--text-14); font-weight: 600; min-height: 40px; }
+.task-step { display: grid; grid-template-columns: var(--author-col) minmax(0,1fr); gap: 18px; padding-block: 26px; border-top: 1px solid var(--line); }
+.step-caption { display: flex; align-items: baseline; gap: 14px; }
+.step-caption > span { font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+.step-content { min-width: 0; overflow-wrap: anywhere; }
+.step-content > p { color: var(--muted); margin: 0 0 14px; }
+.step-content .task-feedback { color: var(--success); font-size: var(--text-14); }
+.instruction-preview { margin-top: 12px; color: var(--muted); font-size: var(--text-13); }
+.instruction-preview pre { white-space: pre-wrap; font: inherit; margin-bottom: 0; color: var(--ink); background: var(--panel); padding: 12px 16px; }
+.task-upload { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.task-upload .file-pick {
+  cursor: pointer; position: relative; display: flex; align-items: center; gap: 10px; flex: 1 1 13em;
+  min-width: 0; min-height: 54px; padding: 10px 14px; border-radius: 6px;
+  background: var(--wash); border: 1px dashed var(--muted); color: var(--accent);
+}
+.task-upload .file-pick:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
+.task-upload .file-pick:hover { border-color: var(--accent); background: var(--soft); }
+.examiner-rooms .file-pick input { position: absolute; inset: 0; height: 100%; width: 100%; opacity: 0; cursor: pointer; }
+.import-records li {
+  display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 18px; padding: 14px 0; border-bottom: 1px solid var(--hairline);
+}
+.import-records li:first-child { padding-top: 0; }
+.import-records li > :not(button) { grid-column: 1; min-width: 0; }
+.import-records li > button { grid-column: 2; grid-row: 1 / 3; }
+.import-records li > p { margin: 4px 0; color: var(--danger); }
+.import-heading { align-items: baseline; gap: 4px 14px; }
+.import-heading strong { font-size: var(--text-15); }
+.import-state { font-size: var(--text-13); color: var(--danger); }
+.import-state[data-status=ready] { color: var(--success); }
+.import-state[data-status=pending] { color: var(--warning); }
+.authoring-page .question-version { color: var(--muted); font-size: var(--text-13); }
+.authoring-page summary { width: fit-content; }
+.authoring-page summary:hover { color: var(--accent); }
+@media(max-width: 800px) {
+  .task-step { grid-template-columns: minmax(0,1fr); gap: 12px; padding-block: 20px; }
+  .import-records li { display: block; }
+  .import-records li > button.text-action { padding-left: 0; }
+  .author-records li a > :nth-child(2) { grid-area: 2 / 1; }
+  .author-records li a > svg { grid-area: 1 / 2 / 3; }
+  .examiner-frame .author-records li a { grid-template-columns: minmax(0,1fr) auto; gap: 4px 12px; }
+}
+
+.examiner-frame .authoring-page .import-locate {
+  display: inline-flex;
+  gap: 6px;
+  min-width: 0;
+  align-items: center;
+  text-decoration: none;
+}
+.import-locate strong { overflow-wrap: anywhere; }
+.import-locate:hover strong { text-decoration: underline; }
+.import-locate svg { width: 15px; flex: none; }

@@ -1,18 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../shared/api';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
+import { composeUrl, bankUrl, roomsPath } from './paperDraft';
+import { kinds } from './QuestionList';
+import { minute } from './roomModel';
 import './examiner-rooms.css';
 
 const base = '/api/v1/admin/r2';
 const authoring = 'authoring';
 const page = '/admin/r2/authoring';
-const kinds: Record<string, string> = {
-  repository_understanding: '仓库理解',
-  code_review: '代码审阅',
-  feature_extension: '业务拓展',
-  bug_fix: '历史 Bug 修复',
-};
-
 type Task = { id: string; created_at: number };
 type Item = {
   task_id: string; item_key: string; title: string; kind: string; repository: string;
@@ -21,7 +17,7 @@ type Item = {
 type Home = { tasks: Task[]; questions: Item[] };
 type Detail = Task & { items: Item[] };
 type TaskSection = 'home' | 'instructions' | 'upload' | 'records';
-const date = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-CN');
+const date = minute;
 
 async function transfer(path: string, file?: File) {
   try {
@@ -64,7 +60,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [section, setSection] = useState<TaskSection>('home');
-  const [homeView, setHomeView] = useState<'tasks' | 'questions'>('tasks');
+  const homeView = new URLSearchParams(search).get('view') === 'imports' ? 'questions' : 'tasks';
   const [fileName, setFileName] = useState('');
   const [reload, setReload] = useState(0);
   const requestKey = useRef('');
@@ -111,6 +107,15 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
 
   const returnTo = safeReturn(search);
   const returnQuery = returnTo ? `?${new URLSearchParams({ return_to: returnTo })}` : '';
+  const importsQuery = returnQuery + (returnQuery ? '&' : '?') + 'view=imports';
+  const recordsQuery = homeView === 'questions' ? importsQuery : returnQuery;
+  const createdAt = new Map(home?.tasks.map(item => [item.id, date(item.created_at)]));
+  const byTask = new Map<string, Item[]>();
+  for (const item of home?.questions ?? []) {
+    const list = byTask.get(item.task_id) ?? [];
+    list.push(item);
+    byTask.set(item.task_id, list);
+  }
   const recordedItems = task?.items.map(item =>
     `- ${item.item_key} · ${item.status === 'imported' ? '已入库，新增题目请换编号' : '待修正，原因见任务页'}`
   ).join('\n');
@@ -118,7 +123,14 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
     ? `请读取命题 Skill 中的 SKILL.md，帮我规划本次出题。\n任务编号：${taskId}\n上传页面：${window.location.origin}${page}/${taskId}${returnQuery}\n我会告诉你想用的仓库、版本和考查内容。每道题使用独立题目编号，完成后单独成包。修正上传失败的题时沿用原编号。${recordedItems ? `\n\n以下是平台状态记录：\n${recordedItems}` : ''}`
     : '';
 
-  const fromPaper = returnTo && new URL(returnTo, window.location.origin).pathname === '/admin/r2/rooms';
+  const destination = returnTo ?? '/admin/r2/questions?scope=mine';
+  const origin = new URL(destination, window.location.origin);
+  const draft = origin.searchParams.get('draft');
+  const fromPaper = origin.pathname === roomsPath && !!draft;
+  function locate(version: string) {
+    const path = fromPaper ? composeUrl(draft!, 'mine') : bankUrl('mine', draft);
+    return path + '&' + new URLSearchParams({ locate: version });
+  }
   const feedback = error ? <p className="task-feedback" role="alert">{error}</p> : notice ? <p className="task-feedback" role="status">{notice}</p> : null;
   async function copyInstructions() {
     try { await navigator.clipboard.writeText(launch); setNotice('已复制任务说明。'); }
@@ -137,11 +149,14 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
     }
   }
   return <section className={taskId ? 'examiner-rooms authoring-page' : 'examiner-rooms authoring-page authoring-home'}>
-    <a className="back-trail" href={taskId ? page + returnQuery : returnTo || '/admin/r2/questions?scope=mine'}>← {taskId ? '返回出题任务列表' : fromPaper ? '返回组卷' : '返回我的题库'}</a>
+    <a className="back-trail" href={taskId ? page + recordsQuery : destination}>← {taskId ? homeView === 'questions' ? '返回入库记录' : '返回出题任务列表' : fromPaper ? '返回组卷' : '返回我的题库'}</a>
     <div className="examiner-heading">
       <div><h1>{taskId ? '出题任务' : '命题工作台'}</h1>
-        {task && <p className="task-meta">创建于 {date(task.created_at)} <code title={task.id}>#{task.id.slice(-8)}</code></p>}
+        {task && <div className="task-meta">创建于 {date(task.created_at)}
+          <details><summary>任务编号</summary><code>{task.id}</code></details>
+        </div>}
       </div>
+      {taskId && <a className="task-return" href={destination}>{fromPaper ? '返回组卷' : '返回题库'} <WorkspaceIcon name="forward" /></a>}
       {!taskId && home && <button type="button" className="flow-primary" disabled={busy} onClick={() => void run('home', async () => {
         requestKey.current ||= crypto.randomUUID();
         const value = await api<Task>(authoring, { request_key: requestKey.current }, base);
@@ -155,23 +170,39 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
       : <p role="status">正在读取…</p>)}
     {!taskId && home && <>
       <div className="ink-tabs" role="group" aria-label="命题记录">
-        <button aria-pressed={homeView === 'tasks'} onClick={() => setHomeView('tasks')}>出题任务 <small>{home.tasks.length}</small></button>
-        <button aria-pressed={homeView === 'questions'} onClick={() => setHomeView('questions')}>已入库的题目 <small>{home.questions.length}</small></button>
+        <button aria-pressed={homeView === 'tasks'} onClick={() => onNavigate(page + returnQuery)}>出题任务 <small>{home.tasks.length}</small></button>
+        <button aria-pressed={homeView === 'questions'} onClick={() => onNavigate(page + importsQuery)}>入库记录 <small>{home.questions.length}</small></button>
       </div>
       {homeView === 'tasks' ? <section className="author-records">
-        {home.tasks.length ? <ul>{home.tasks.map(item => <li key={item.id}>
-          <a href={`${page}/${item.id}${returnQuery}`}><WorkspaceIcon name="clipboard" /><span>出题任务 <code>#{item.id.slice(-8)}</code></span><time>{date(item.created_at)}</time><WorkspaceIcon name="forward" /></a>
-        </li>)}</ul> : <p>还没有出题任务。</p>}
+        {home.tasks.length ? <ul>{home.tasks.map(item => {
+          const imported = byTask.get(item.id) ?? [];
+          const title = imported[0]?.title;
+          return <li key={item.id}>
+            <a href={page + '/' + item.id + returnQuery}>
+              <span><strong>{title || '出题任务'}{imported.length > 1 && ' 等 ' + imported.length + ' 题'}</strong>
+                <small>{imported.length ? [...new Set(imported.map(q => q.repository))].join('、') : '尚无入库题目'} · #{item.id.slice(-8)}</small>
+              </span><time>{date(item.created_at)}</time><WorkspaceIcon name="forward" />
+            </a>
+          </li>;
+        })}</ul> : <p className="empty-state">还没有出题任务。新建任务后可下载命题 Skill 并上传题包。</p>}
       </section> : <section className="author-records">
         {home.questions.length ? <ul>{home.questions.map(item => <li key={`${item.task_id}/${item.item_key}`}>
-          <a href={`${page}/${item.task_id}${returnQuery}`}><WorkspaceIcon name="book" /><span>{item.title}<small>{kinds[item.kind]}</small></span><small>{item.selectable ? '可组卷' : '待接入组卷'}</small><WorkspaceIcon name="forward" /></a>
-        </li>)}</ul> : <p>还没有通过导入检查的题目。</p>}
+          <a href={`${page}/${item.task_id}${importsQuery}`}>
+            <span><strong>{item.title}</strong>
+              <small>{kinds[item.kind]} · {item.repository}
+                {createdAt.has(item.task_id) && ' · 任务创建于 ' + createdAt.get(item.task_id)}
+              </small>
+            </span>
+            <small>{item.selectable ? '可组卷' : '待接入组卷'}</small>
+            <WorkspaceIcon name="forward" />
+          </a>
+        </li>)}</ul> : <p className="empty-state">还没有通过导入检查的题目。</p>}
       </section>}
     </>}
     {taskId && task && <>
       <section className="task-step">
         <div className="step-caption"><span aria-hidden="true">01</span><h2>交给 Agent 命题</h2></div>
-        <div className="step-content"><p>把任务说明发给你的 Agent。首次使用时，先下载并解压命题 Skill。</p>
+        <div className="step-content"><p>首次使用请下载并解压命题 Skill，再把任务说明发给你的 Agent。</p>
         <div className="examiner-toolbar">
           <button type="button" className="flow-primary" disabled={busy} onClick={() => void run('instructions', copyInstructions)}><WorkspaceIcon name="copy" />复制任务说明</button>
           <button type="button" className="text-action" disabled={busy} onClick={() => void run('instructions', () => download('kit', 'vibeeval-question-authoring.zip'))}><WorkspaceIcon name="download" />下载命题 Skill</button>
@@ -181,7 +212,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
       </section>
       <section className="task-step">
         <div className="step-caption"><span aria-hidden="true">02</span><h2>上传题包</h2></div>
-        <div className="step-content"><p>每道题使用一个 ZIP。重新上传修正后的题目时，沿用原题目编号。</p>
+        <div className="step-content"><p>每题上传一个 ZIP。修正后重新上传时，请沿用原题目编号。</p>
         <form className="task-upload" onSubmit={event => {
           event.preventDefault();
           const file = uploadInput.current?.files?.[0];
@@ -207,19 +238,29 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
         }}>
           <label className="file-pick"><WorkspaceIcon name="upload" /><strong>{fileName || '选择 ZIP 文件'}</strong>
             <input ref={uploadInput} type="file" aria-label="题目 ZIP" accept=".zip,application/zip" required disabled={busy}
-              onChange={e => setFileName(e.currentTarget.files?.[0]?.name ?? '')} /></label>
-          <button type="submit" className="flow-primary" disabled={busy || !fileName}>{busy && section === 'upload' ? '上传中…' : '上传题目'}</button>
+              onChange={e => {
+                setFileName(e.currentTarget.files?.[0]?.name ?? '');
+                setError(''); setNotice('');
+              }} /></label>
+          <button type="submit" className="flow-primary upload-action" disabled={busy || !fileName}>{busy && section === 'upload' ? '上传中…' : '上传题目'}</button>
         </form>{section === 'upload' && feedback}</div>
       </section>
       <section className="task-step">
         <div className="step-caption"><span aria-hidden="true">03</span><h2>导入记录</h2></div>
         <div className="step-content">
         {task.items.length ? <ul className="import-records">{task.items.map(item => <li key={item.item_key}>
-          <div className="import-heading"><strong>{item.title}</strong><span className="import-state" data-status={item.status === 'failed' ? 'failed' : item.selectable ? 'ready' : 'pending'}>{item.status === 'imported' ? (item.selectable ? '已入库 · 可组卷' : '已入库 · 待接入组卷') : '待修正'}</span></div>
-          <small>{[kinds[item.kind], item.repository, item.item_key].filter(Boolean).join(' · ')}</small>
+          <div className="import-heading">
+            {item.selectable && item.question_version_id
+              ? <a className="import-locate" href={locate(item.question_version_id)}
+                aria-label={(fromPaper ? '在组卷中查看 ' : '在题库中查看 ') + item.title}>
+                <strong>{item.title || item.item_key}</strong><WorkspaceIcon name="forward" />
+              </a> : <strong>{item.title || item.item_key}</strong>}
+            <span className="import-state" data-status={item.status === 'failed' ? 'failed' : item.selectable ? 'ready' : 'pending'}>{item.status === 'imported' ? (item.selectable ? '已入库 · 可组卷' : '已入库 · 待接入组卷') : '待修正'}</span></div>
+          <small>{[kinds[item.kind], item.repository].filter(Boolean).join(' · ')}</small>
           {item.status === 'failed' && <p>{item.message}</p>}
           {item.status === 'imported' && !item.selectable && <p>{item.message}</p>}
-          {(item.source_version || item.question_version_id) && <details className="question-version"><summary>版本信息</summary>
+          {(item.source_version || item.question_version_id || item.item_key) && <details className="question-version"><summary>版本信息</summary>
+            <div>题目编号 <code>{item.item_key}</code></div>
             {item.source_version && <div>源码版本 <code>{item.source_version}</code></div>}
             {item.question_version_id && <div>题目版本 <code>{item.question_version_id}</code></div>}</details>}
           {item.status === 'imported' && <button type="button" className="text-action" disabled={busy} onClick={() => void run('records', () => download(
@@ -227,7 +268,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
           ))}><WorkspaceIcon name="download" />下载已入库题包</button>}
         </li>)}</ul> : <p>上传题包后，在这里查看导入结果。</p>}
         {section === 'records' && feedback}
-        {returnTo && task.items.some(item => item.status === 'imported') && <a className="import-return" href={returnTo}>{fromPaper ? '返回组卷' : '返回题库'} <WorkspaceIcon name="forward" /></a>}</div>
+        </div>
       </section>
     </>}
   </section>;
