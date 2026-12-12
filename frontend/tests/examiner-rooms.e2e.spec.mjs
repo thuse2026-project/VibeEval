@@ -459,3 +459,64 @@ test('task summaries separate failed uploads from binding failures and unknown R
   await page.getByRole('link', { name: /返回考官工作台/ }).click();
   await expect(page).toHaveTitle('考试房间 · VibeEval');
 });
+
+test('an archived ZIP retries only its original version, keeps an unrelated file selection and returns to the same draft', async ({ page }) => {
+  const id = 'author_' + 'b'.repeat(32);
+  const version = 'authq_' + 'f'.repeat(64);
+  const q = { question_id: 'column-statistics', title: '需要重新校验的题', question_version_id: version,
+    repository_id: 'datasette', kind: 'feature_extension', source_commit: 'd'.repeat(40) };
+  const task = { id, created_at: 1800000000 };
+  const zip = Buffer.from([80, 75, 3, 4, 0, 128, 255]);
+  let attempts = 0;
+  let ready = false;
+  const imports = [];
+  const item = () => ({ ...q, item_key: q.question_id, task_id: id, status: 'imported', repository: 'Datasette',
+    binding_status: ready ? 'ready' : 'pending', selectable: ready,
+    message: ready ? '' : '题目资源绑定未完成（RELEASE_UNAVAILABLE · binding.manifest）' });
+  await openRooms(page, (route, url) => {
+    const path = url.pathname;
+    const listed = { ...q, import_status: ready ? 'ready' : 'validating' };
+    if (path.endsWith('/questions')) return route.fulfill({ json: { items: url.searchParams.has('import_status') && !ready ? [] : [listed] } });
+    if (path.endsWith('/versions/' + version)) return route.fulfill({ json: { ...listed, message: item().message } });
+    if (path.endsWith('/authoring')) return route.fulfill({ json: { tasks: [task], questions: [
+      item(), { ...item(), question_version_id: 'other-version', item_key: 'other', title: '同任务的另一题' },
+    ] } });
+    if (path.endsWith('/' + id)) return route.fulfill({ json: { ...task, items: [item()] } });
+    if (path.endsWith('/' + id + '/items/column-statistics/package')) {
+      attempts++;
+      if (attempts === 1) return route.fulfill({ status: 503, json: { detail: '原题包暂时无法读取' } });
+      return route.fulfill({ contentType: 'application/zip', body: zip });
+    }
+    if (path.endsWith('/' + id + '/items')) {
+      imports.push(route.request().postDataBuffer());
+      ready = true;
+      return route.fulfill({ json: item() });
+    }
+    return route.fulfill({ json: { meta, items: [], next_cursor: null } });
+  });
+  const btn = name => page.getByRole('button', { name, exact: true });
+  await btn('自选组卷').click();
+  await page.getByLabel('考生姓名').fill('原卷考生');
+  const draft = new URL(page.url()).searchParams.get('draft');
+  await btn('题库').click();
+  await btn('我的题库').click();
+  await btn('题目版本 ' + q.title).click();
+  await expect(page.getByText(/尚未登记此版本/)).toBeVisible();
+  await expect(btn('加入当前试卷 ' + q.title)).toBeDisabled();
+  await page.getByRole('link', { name: '查看对应入库记录' }).click();
+  await expect(page.getByText('同任务的另一题')).toHaveCount(0);
+  await page.getByRole('link', { name: new RegExp(q.title) }).click();
+  await page.getByLabel('题目 ZIP').setInputFiles({ name: 'other.zip', mimeType: 'application/zip', buffer: Buffer.from('different') });
+  await btn('重新校验资源').click();
+  await expect(page.getByRole('alert')).toHaveText('原题包暂时无法读取');
+  expect(imports).toHaveLength(0);
+  await btn('重新校验资源').click();
+  await expect(page.getByText('资源校验通过，可以组卷。')).toBeVisible();
+  await expect(page.getByText('other.zip')).toBeVisible();
+  expect(imports).toEqual([zip]);
+  await page.getByRole('link', { name: '在题库中查看 ' + q.title }).click();
+  await btn('加入当前试卷 ' + q.title).click();
+  await expect(page.getByLabel('考生姓名')).toHaveValue('原卷考生');
+  await expect(page.getByLabel('本场题序')).toContainText(q.title);
+  expect(new URL(page.url()).searchParams.get('draft')).toBe(draft);
+});

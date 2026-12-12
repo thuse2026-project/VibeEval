@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../shared/api';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { composeUrl, bankUrl, roomsPath } from './paperDraft';
-import { questionKinds as kinds, questionStatuses } from './questionLabels';
+import { bindingMessage, questionKinds as kinds, questionStatuses } from './questionLabels';
 import { minute } from './roomModel';
 import './examiner-rooms.css';
 
@@ -25,7 +25,7 @@ function importLabel(item: Item) {
   return item.binding_status === 'failed' ? questionStatuses.failed : questionStatuses.validating;
 }
 
-async function transfer(path: string, file?: File) {
+async function transfer(path: string, file?: Blob) {
   try {
     return await fetch(`${base}/${authoring}/${path}`, {
       method: file ? 'POST' : 'GET',
@@ -66,7 +66,11 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [section, setSection] = useState<TaskSection>('home');
-  const homeView = new URLSearchParams(search).get('view') === 'imports' ? 'questions' : 'tasks';
+  const params = new URLSearchParams(search);
+  const homeView = params.get('view') === 'imports' ? 'questions' : 'tasks';
+  const version = homeView === 'questions' ? params.get('locate') : null;
+  const imports = (home?.questions ?? []).filter(item => !version || item.question_version_id === version);
+  const [recordKey, setRecordKey] = useState('');
   const [fileName, setFileName] = useState('');
   const [reload, setReload] = useState(0);
   const requestKey = useRef('');
@@ -87,6 +91,12 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
     });
     return () => { live = false; };
   }, [taskId, onExpired, reload]);
+
+  useEffect(() => {
+    if (version && task?.id) {
+      document.querySelector('.import-records [data-located=true]')?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [version, task?.id]);
 
   async function run(section: TaskSection, action: () => Promise<void>) {
     setSection(section);
@@ -111,10 +121,52 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  async function upload(file: Blob, original?: Item) {
+    const response = await transfer(`${taskId}/items`, file);
+    if (!response.ok && response.status !== 422) await readFailure(response);
+    const result = await response.json() as Item & { detail?: string };
+    if (!result.item_key) throw new ApiError(response.status, result.detail ?? '无法识别这个题目包。');
+    if (original && (result.item_key !== original.item_key || result.task_id !== taskId ||
+        (original.question_version_id && result.question_version_id !== original.question_version_id))) {
+      throw new Error('返回的题目版本与原记录不一致，请刷新任务核对。');
+    }
+    setTask(previous => {
+      if (!previous) return previous;
+      const exists = previous.items.some(item => item.item_key === result.item_key);
+      const items = exists ? previous.items.map(item => item.item_key === result.item_key ? result : item) : [...previous.items, result];
+      return { ...previous, items };
+    });
+    if (result.status === 'failed') { setError(result.message); return; }
+    if (original) {
+      if (result.selectable) setNotice('资源校验通过，可以组卷。');
+      else if (result.binding_status === 'failed') setError('校验未通过，请核对上述材料。');
+      else setNotice('已重新校验，资源仍未就绪。');
+      return;
+    }
+    if (result.binding_status === 'failed') setError('题目已入库，资源绑定失败。请核对导入记录。');
+    else setNotice(result.selectable ? '题目已入库，可以组卷。' : '题目已入库，待绑定资源。');
+    if (uploadInput.current) uploadInput.current.value = '';
+    setFileName('');
+  }
+
+  function recheck(item: Item) {
+    setRecordKey(item.item_key);
+    void run('records', async () => {
+      // Reuse the archived bytes. The upload endpoint verifies owner, task,
+      // item and ZIP checksum before retrying the original binding.
+      const response = await transfer(`${taskId}/items/${encodeURIComponent(item.item_key)}/package`);
+      if (!response.ok) await readFailure(response);
+      const file = await response.blob();
+      if (!file.size || file.type !== 'application/zip') throw new Error('未能取得原题包，请刷新任务后重试。');
+      await upload(file, item);
+    });
+  }
+
   const returnTo = safeReturn(search);
   const returnQuery = returnTo ? `?${new URLSearchParams({ return_to: returnTo })}` : '';
   const importsQuery = returnQuery + (returnQuery ? '&' : '?') + 'view=imports';
-  const recordsQuery = homeView === 'questions' ? importsQuery : returnQuery;
+  const recordsQuery = homeView === 'questions'
+    ? importsQuery + (version ? '&' + new URLSearchParams({ locate: version }) : '') : returnQuery;
   const createdAt = new Map(home?.tasks.map(item => [item.id, date(item.created_at)]));
   const byTask = new Map<string, Item[]>();
   for (const item of home?.questions ?? []) {
@@ -198,8 +250,12 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
           </li>;
         })}</ul> : <p className="empty-state">还没有出题任务。新建任务后可下载命题 Skill 并上传题包。</p>}
       </section> : <section className="author-records">
-        {home.questions.length ? <ul>{home.questions.map(item => <li key={`${item.task_id}/${item.item_key}`}>
-          <a href={`${page}/${item.task_id}${importsQuery}`}>
+        {version && <div className="examiner-toolbar bank-locate">
+          <span>当前版本的入库记录</span>
+          <button type="button" className="text-action" onClick={() => onNavigate(page + importsQuery)}>查看全部记录</button>
+        </div>}
+        {imports.length ? <ul>{imports.map(item => <li key={`${item.task_id}/${item.item_key}`}>
+          <a href={`${page}/${item.task_id}${recordsQuery}`}>
             <span><strong>{item.title}</strong>
               <small>{kinds[item.kind]} · {item.repository}
                 {createdAt.has(item.task_id) && ' · 任务创建于 ' + createdAt.get(item.task_id)}
@@ -210,7 +266,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
             </small>
             <WorkspaceIcon name="forward" />
           </a>
-        </li>)}</ul> : <p className="empty-state">还没有通过导入检查的题目。</p>}
+        </li>)}</ul> : <p className="empty-state">{version ? '没有找到这个版本的入库记录。' : '还没有通过导入检查的题目。'}</p>}
       </section>}
     </>}
     {taskId && task && <>
@@ -226,30 +282,12 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
       </section>
       <section className="task-step">
         <div className="step-caption"><span aria-hidden="true">02</span><h2>上传题包</h2></div>
-        <div className="step-content"><p>每题上传一个 ZIP。修正后重新上传时，请沿用原题目编号。</p>
+        <div className="step-content"><p>每题上传一个 ZIP。待修正的题沿用原编号，已入库的题如需修改，请换新编号。</p>
         <form className="task-upload" onSubmit={event => {
           event.preventDefault();
           const file = uploadInput.current?.files?.[0];
           if (!file) return;
-          void run('upload', async () => {
-            const response = await transfer(`${taskId}/items`, file);
-            if (!response.ok && response.status !== 422) await readFailure(response);
-            const result = await response.json() as Item & { detail?: string };
-            if (!result.item_key) throw new ApiError(response.status, result.detail ?? '无法识别这个题目包。');
-            setTask(previous => {
-              if (!previous) return previous;
-              const exists = previous.items.some(item => item.item_key === result.item_key);
-              const items = exists ? previous.items.map(item => item.item_key === result.item_key ? result : item) : [...previous.items, result];
-              return { ...previous, items };
-            });
-            if (result.status === 'failed') setError(result.message);
-            else {
-              if (result.binding_status === 'failed') setError('题目已入库，资源绑定失败。请核对导入记录。');
-              else setNotice(result.selectable ? '题目已入库，可以组卷。' : '题目已入库，待绑定资源。');
-              if (uploadInput.current) uploadInput.current.value = '';
-              setFileName('');
-            }
-          });
+          void run('upload', () => upload(file));
         }}>
           <label className="file-pick"><WorkspaceIcon name="upload" /><strong>{fileName || '选择 ZIP 文件'}</strong>
             <input ref={uploadInput} type="file" aria-label="题目 ZIP" accept=".zip,application/zip" required disabled={busy}
@@ -263,7 +301,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
       <section className="task-step">
         <div className="step-caption"><span aria-hidden="true">03</span><h2>导入记录</h2></div>
         <div className="step-content">
-        {task.items.length ? <ul className="import-records">{task.items.map(item => <li key={item.item_key}>
+        {task.items.length ? <ul className="import-records">{task.items.map(item => <li key={item.item_key} data-located={!!version && item.question_version_id === version}>
           <div className="import-heading">
             {item.selectable && item.question_version_id
               ? <a className="import-locate" href={locate(item.question_version_id)}
@@ -275,16 +313,24 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
             </span></div>
           <small>{[kinds[item.kind], item.repository].filter(Boolean).join(' · ')}</small>
           {item.status === 'failed' && <p>{item.message}</p>}
-          {item.status === 'imported' && !item.selectable && <p>{item.message}</p>}
+          {item.status === 'imported' && !item.selectable && <p>{bindingMessage(item.message)}</p>}
           {(item.source_version || item.question_version_id || item.item_key) && <details className="question-version"><summary>版本信息</summary>
             <div>题目编号 <code>{item.item_key}</code></div>
             {item.source_version && <div>源码版本 <code>{item.source_version}</code></div>}
-            {item.question_version_id && <div>题目版本 <code>{item.question_version_id}</code></div>}</details>}
-          {item.status === 'imported' && <button type="button" className="text-action" disabled={busy} onClick={() => void run('records', () => download(
-            `${taskId}/items/${item.item_key}/package`, `${item.item_key}.zip`,
-          ))}><WorkspaceIcon name="download" />下载已入库题包</button>}
+            {item.question_version_id && <div>题目版本 <code>{item.question_version_id}</code></div>}
+            {!item.selectable && bindingMessage(item.message) !== item.message && <div>{item.message}</div>}</details>}
+          {item.status === 'imported' && <div className="import-actions">
+            {!item.selectable && <button type="button" disabled={busy} onClick={() => recheck(item)}>
+              {busy && section === 'records' && recordKey === item.item_key ? '校验中…' : '重新校验资源'}
+            </button>}
+            <button type="button" className="text-action" disabled={busy} onClick={() => {
+              setRecordKey('');
+              void run('records', () => download(`${taskId}/items/${item.item_key}/package`, `${item.item_key}.zip`));
+            }}><WorkspaceIcon name="download" />下载已入库题包</button>
+          </div>}
+          {section === 'records' && recordKey === item.item_key && feedback}
         </li>)}</ul> : <p>上传题包后，在这里查看导入结果。</p>}
-        {section === 'records' && feedback}
+        {section === 'records' && !recordKey && feedback}
         </div>
       </section>
     </>}

@@ -10,7 +10,7 @@ type Props = RoomProps & {
 };
 
 export default function RoomComposer({ account, id, draft, scope, initialMeta, onClose, onExpired, onNavigate }: Props) {
-  const [form, setForm] = useState<PaperDraft>({ ...draft, scope });
+  const [form, setForm] = useState<PaperDraft>({ ...draft, fixed: draft.fixed ?? false, scope });
   const [meta, setMeta] = useState(initialMeta);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

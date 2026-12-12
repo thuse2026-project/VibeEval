@@ -3,8 +3,8 @@ import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { ApiError } from '../../shared/api';
 import { renderMarkdown } from '../../shared/markdown';
 import { request } from './roomModel';
-import { readFilter, saveFilter, type Question, type Scope } from './paperDraft';
-import { questionKinds as kinds, questionStatuses as statuses } from './questionLabels';
+import { authoringUrl, bankUrl, readFilter, saveFilter, type Question, type Scope } from './paperDraft';
+import { bindingMessage, questionKinds as kinds, questionStatuses as statuses } from './questionLabels';
 
 export function VersionInfo({ question: q }: { question: Question }) {
   return <dl className="version-info">
@@ -20,8 +20,8 @@ type Detail = Question & {
   questions?: { title: string; body: string }[];
 };
 
-function QuestionDetail({ item, onExpired, block }: {
-  item: Question; onExpired: () => void; block: (version: string, value: boolean) => void;
+function QuestionDetail({ item, onExpired, block, records }: {
+  item: Question; records: string | null; onExpired: () => void; block: (version: string, value: boolean) => void;
 }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState('');
@@ -51,6 +51,7 @@ function QuestionDetail({ item, onExpired, block }: {
 
   if (!key) return <VersionInfo question={item} />;
   const prompts = detail?.questions ?? [];
+  const hint = bindingMessage(detail?.message);
   return <div className="question-detail">
     {error ? <div className="room-error"><p role="alert">{error}</p>
       <button type="button" onClick={() => { setError(''); setRevision(n => n + 1); }}>重试读取详情</button>
@@ -59,7 +60,10 @@ function QuestionDetail({ item, onExpired, block }: {
         {detail.phases.map((p, i) => <span key={i}>{p.title} · {p.duration_seconds % 60
           ? p.duration_seconds + ' 秒' : p.duration_seconds / 60 + ' 分钟'}</span>)}
       </div>}
-      {detail.message && <p>{detail.message}</p>}
+      {(hint || records) && <div className="bank-recovery">
+        {hint && <span>{hint}</span>}
+        {records && <a href={records}>查看对应入库记录 <WorkspaceIcon name="forward" /></a>}
+      </div>}
       {!!prompts.length && <section className="bank-prompt" tabIndex={0} aria-label="公开题面">
         {prompts.map((q, index) => <article key={index}>
           {prompts.length > 1 && <h3>{q.title}</h3>}
@@ -67,8 +71,9 @@ function QuestionDetail({ item, onExpired, block }: {
         </article>)}
       </section>}
     </>}
-    <details open={!prompts.length && !!detail}>
+    <details open={!prompts.length && !!detail && status === 'ready'}>
       <summary>版本信息</summary><VersionInfo question={item} />
+      {detail?.message && hint !== detail.message && <p>{detail.message}</p>}
     </details>
   </div>;
 }
@@ -76,9 +81,9 @@ function QuestionDetail({ item, onExpired, block }: {
 function Availability({ question, mine }: { question: Question; mine: boolean }) {
   const failed = question.import_status === 'failed';
   const hint = failed
-    ? mine ? '请在出题任务的导入记录中核对失败原因，修正后重新上传。' : '运行或评分材料不可用，请联系题库维护者。'
+    ? mine ? '请展开题目查看原因，并在出题任务中核对材料。' : '运行或评分材料不可用，请联系题库维护者。'
     : '运行环境和评分材料尚未就绪，请稍后刷新题库。';
-  return <p className="bank-issue" data-failed={failed}>{question.message || hint}</p>;
+  return <p className="bank-issue" data-failed={failed}>{bindingMessage(question.message) || hint}</p>;
 }
 
 type Props = {
@@ -197,9 +202,11 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
                 </button>
               </div>
             </div>
-            {!selectable && <Availability question={q} mine={scope === 'mine'} />}
+            {!selectable && (!open || !q.question_id) && <Availability question={q} mine={scope === 'mine'} />}
             {blocked[id] && !open && <p className="bank-issue" data-failed="true">当前版本暂不可用，展开题目重试或刷新题库。</p>}
-            {open && <QuestionDetail item={q} onExpired={onExpired} block={block} />}
+            {open && <QuestionDetail item={q} onExpired={onExpired} block={block}
+              records={!selectable && scope === 'mine' && id.startsWith('authq_')
+                ? authoringUrl(bankUrl('mine', draftId), id) : null} />}
           </li>;
         })}</ul>
       </>}

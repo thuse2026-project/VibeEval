@@ -183,3 +183,7 @@
   font-size: var(--text-14);
   color: var(--muted);
 }
+
+.bank-recovery { display: flex; column-gap: 18px; flex-wrap: wrap; align-items: baseline; font-size: var(--text-14); }
+.examiner-frame .bank-recovery a { display: inline-flex; align-items: center; gap: 4px; min-height: 36px; }
+.bank-recovery svg { width: 15px; height: 15px; }

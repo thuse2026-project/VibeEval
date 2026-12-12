@@ -6,13 +6,22 @@ const source = readFileSync(new URL('../src/admin/submissions/paperDraft.ts', im
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } });
 const { bankUrl, composeUrl, loadDraft, removeDraft, saveDraft } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
 
-test('returning from authoring restores only this examiner’s draft and keeps question order and retry identity', () => {
+function usingStorage(run) {
   const data = new Map();
   const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
   Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
     getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key),
   } });
   try {
+    run(data);
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
+    else delete globalThis.sessionStorage;
+  }
+}
+
+test('returning from authoring restores only this examiner’s draft and keeps question order and retry identity', () => {
+  usingStorage(() => {
     const items = ['B-v2', 'A-v2'].map(question_version_id => ({
       question_version_id, title: '同名题', kind: 'feature_extension', repository_id: 'repo', source_commit: 'c'.repeat(40), import_status: 'ready',
     }));
@@ -28,8 +37,26 @@ test('returning from authoring restores only this examiner’s draft and keeps q
     assert.deepEqual(loadDraft('author', 'draft-one'), draft);
     removeDraft('author', 'draft-one');
     assert.equal(loadDraft('author', 'draft-one'), null);
-  } finally {
-    if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
-    else delete globalThis.sessionStorage;
-  }
+  });
+});
+
+test('PR 18 and current drafts use opposite mode flags on disk and a single flag in memory', () => {
+  usingStorage(data => {
+    const base = { selection: { items: [], sameRepository: null }, name: '', expiry: '', requestKey: 'request' };
+    const key = 'vibeeval:paper:author:one';
+    for (const fixed of [true, false]) {
+      const current = { ...base, fixed };
+      data.set(key, JSON.stringify({ ...base, customPaper: !fixed }));
+      assert.deepEqual(loadDraft('author', 'one'), current);
+      saveDraft('author', 'one', current);
+      assert.deepEqual(JSON.parse(data.get(key)), { ...current, customPaper: !fixed });
+      assert.deepEqual(loadDraft('author', 'one'), current);
+      data.set(key, JSON.stringify(current));
+      assert.deepEqual(loadDraft('author', 'one'), current);
+      for (const customPaper of [fixed, null, 'false']) {
+        data.set(key, JSON.stringify({ ...current, customPaper }));
+        assert.equal(loadDraft('author', 'one'), null);
+      }
+    }
+  });
 });

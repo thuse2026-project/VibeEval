@@ -33,7 +33,9 @@ export function recentDraft(account: string) {
 
 export function saveDraft(account: string, id: string, draft: PaperDraft) {
   try {
-    sessionStorage.setItem(draftKey(account, id), JSON.stringify({ ...draft, customPaper: !draft.fixed }));
+    sessionStorage.setItem(draftKey(account, id), JSON.stringify({
+      ...draft, customPaper: draft.fixed === undefined ? undefined : !draft.fixed,
+    }));
     if (draft.selection.items.length || draft.name || draft.expiry || draft.selection.sameRepository !== null) {
       sessionStorage.setItem(recentKey(account), id);
     } else if (sessionStorage.getItem(recentKey(account)) === id) {
@@ -53,8 +55,9 @@ export function loadDraft(account: string, id: string | null): PaperDraft | null
     if (!Array.isArray(draft?.selection?.items) || draft.selection.items.length > 16
       || typeof draft.requestKey !== 'string' || !draft.requestKey
       || (draft.pendingCreation != null && typeof draft.pendingCreation !== 'boolean')
-      || (draft.fixed != null && typeof draft.fixed !== 'boolean')
-      || (draft.customPaper != null && typeof draft.customPaper !== 'boolean')
+      || (draft.fixed !== undefined && typeof draft.fixed !== 'boolean')
+      || (draft.customPaper !== undefined && typeof draft.customPaper !== 'boolean')
+      || (draft.fixed !== undefined && draft.fixed === draft.customPaper)
       || (draft.scope != null && !['public', 'mine'].includes(draft.scope))
       || (draft.templateVersion != null && typeof draft.templateVersion !== 'string')
       || typeof draft.name !== 'string' || typeof draft.expiry !== 'string'
@@ -63,8 +66,9 @@ export function loadDraft(account: string, id: string | null): PaperDraft | null
         && typeof q.title === 'string' && typeof q.kind === 'string' && typeof q.import_status === 'string'
         && (q.repository_name == null || typeof q.repository_name === 'string')
         && typeof q.repository_id === 'string' && typeof q.source_commit === 'string')) return null;
-    // The Skill integration writes customPaper, earlier drafts without a mode were all custom.
-    return { ...draft, fixed: draft.fixed ?? (draft.customPaper === false) };
+    // Keep the PR #18 flag at the storage boundary. Earlier drafts omitted both flags.
+    const { customPaper, ...rest } = draft;
+    return customPaper === undefined ? rest : { ...rest, fixed: !customPaper };
   } catch { return null; }
 }
 
@@ -113,13 +117,17 @@ export function composeUrl(draft: string, scope: Scope) {
   return roomsPath + '?' + new URLSearchParams({ draft, scope });
 }
 
-export function authoringUrl(returnTo: string) {
+export function authoringUrl(returnTo: string, version?: string) {
   const path = import.meta.env.VITE_QUESTION_AUTHORING_PATH;
   if (!path?.startsWith('/') || path.startsWith('//')) return null;
   try {
     const url = new URL(path, window.location.origin);
     if (url.origin !== window.location.origin) return null;
     url.searchParams.set('return_to', returnTo);
+    if (version) {
+      url.searchParams.set('view', 'imports');
+      url.searchParams.set('locate', version);
+    }
     return url.pathname + url.search + url.hash;
   } catch { return null; }
 }
