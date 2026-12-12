@@ -130,13 +130,49 @@ def context(
 def archived_objective(db, metadata):
     row = archived_binding(db, metadata)
     if row is not None and (
-        row.marking["objective_sha256"] is not None
-        and row.stage["task_version"] == metadata["task_version"]
-        and row.spec["image_ref"] == metadata["image"]
+        row.marking.get("objective_sha256") is not None
+        and row.stage.get("task_version") == metadata["task_version"]
+        and isinstance(row.spec, dict)
+        and row.spec.get("image_ref") == metadata["image"]
         and matches_archived_rule(row.objective, row.marking["objective_sha256"])
     ):
         return row.objective
     raise HTTPException(409, "封存的客观评分材料与本题版本不一致")
+
+
+def sealed_file_changes(db, metadata, files):
+    """Never compare against the current question bank or expose private test sources."""
+    if not files:
+        return []
+    if metadata.get("grading_ref", "").startswith("paper-rule:"):
+        try:
+            baseline = archived_objective(db, metadata).get("baseline")
+        except HTTPException as error:
+            if error.status_code != 409:
+                raise
+            # A missing marking bundle must not block read-only access to sealed code.
+            return None
+        if not isinstance(baseline, dict) or any(
+            not isinstance(baseline.get(f["path"]), str) for f in files
+        ):
+            return None
+        return changes(files, {f["path"]: baseline[f["path"]] for f in files})
+    # Earlier papers can have a digest-only manifest. Absence is not a modification.
+    hashes = db.scalar(
+        select(StageWorkspace.spec_json["file_sha256"]).where(
+            StageWorkspace.stage_id == metadata["stage_id"],
+            StageWorkspace.session_id == metadata["session_id"],
+        )
+    )
+    if not isinstance(hashes, dict):
+        return None
+    return [
+        {"path": file["path"], "diff": None}
+        for file in files
+        if isinstance((expected := hashes.get(file["path"])), str)
+        and re.fullmatch(r"[0-9a-f]{64}", expected)
+        and hashlib.sha256(file["content"].encode()).hexdigest() != expected
+    ]
 
 
 def rule_for(metadata, resources=None, *, db=None):
@@ -479,9 +515,12 @@ def grading_job(
 def sealed_code(
     request: Request, submission_id: str, examiner=Depends(current_session)
 ):
-    _, exported, _ = context(request, submission_id, examiner)
+    metadata, exported, resources = context(request, submission_id, examiner)
+    with resources.factory() as db:
+        edits = sealed_file_changes(db, metadata, exported["files"])
     return {
         "files": exported["files"],
+        "file_changes": edits,
         "sha256": exported["content"]["artifact"]["sha256"],
     }
 

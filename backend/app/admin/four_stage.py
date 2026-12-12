@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.admin.router import current_session
-from app.admin.stage_evaluation import context
+from app.admin.stage_evaluation import context, sealed_file_changes
 from app.core.security import require_browser_header
 from app.db.models import (
     ExamFlowAttempt,
@@ -238,6 +238,19 @@ def materials(request: Request, sid: str, examiner=Depends(current_session)):
         return dict(
             metadata=meta,
             questions=questions,
+            # Retain the actual task the candidate saw before the graded questions.
+            # These prompts have no answers or rubric of their own.
+            task_prompts=[
+                {
+                    "title": item["title"],
+                    "body": item["body"],
+                    "phase": phase["definition"]["title"],
+                }
+                for phase in exported["content"].get("phases", [])
+                if "edit_answers" not in phase["definition"]["capabilities"]
+                for item in phase.get("questions") or []
+            ],
+            file_changes=sealed_file_changes(db, meta, exported.get("files", [])),
             answers=answers,
             rubric=rubric,
             files=exported.get("files", []),

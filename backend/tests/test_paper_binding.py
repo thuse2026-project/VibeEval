@@ -607,6 +607,13 @@ class BindingTests(unittest.TestCase):
         materials = admin.post(endpoint + "/four-stage/materials")
         materials.raise_for_status()
         meta = materials.json()["metadata"]
+        self.assertEqual(materials.json()["task_prompts"][0]["body"], data.task_text)
+        self.assertEqual(materials.json()["questions"], questions)
+        sealed = admin.get(endpoint + "/sealed-code")
+        sealed.raise_for_status()
+        self.assertEqual(
+            materials.json()["file_changes"], sealed.json()["file_changes"]
+        )
         self.assertEqual(meta["question_version_id"], data.question_version_id)
         self.assertEqual(
             rule_for(meta, self.resources)["fingerprint"], meta["objective_sha256"]
@@ -614,6 +621,41 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(admin.get(endpoint).json()["objective_max"], 70)
         self.assertNotIn("private fixture", materials.text + str(questions))
         return admin, endpoint, meta
+
+    def test_changed_files_never_expose_unsubmitted_paths_or_infer_missing_sources(
+        self,
+    ):
+        from app.admin.stage_evaluation import sealed_file_changes
+
+        files = [{"path": name, "content": "新内容"} for name in ("a", "b", "c", "d")]
+        db = Mock()
+        db.scalar.return_value = {
+            "a": hashlib.sha256("新内容".encode()).hexdigest(),
+            "b": hashlib.sha256("原文".encode()).hexdigest(),
+            "c": "invalid",
+            "hidden": "0" * 64,
+        }
+        meta = {"stage_id": "stage", "session_id": "session"}
+        self.assertEqual(
+            sealed_file_changes(db, meta, files), [{"path": "b", "diff": None}]
+        )
+        db.scalar.return_value = None
+        self.assertIsNone(sealed_file_changes(db, meta, files))
+        meta["grading_ref"] = "paper-rule:test"
+        with patch("app.admin.stage_evaluation.archived_objective") as load:
+            base = {
+                **dict.fromkeys("abcd", "新内容"),
+                "a": "旧内容",
+                "private.py": "hidden",
+            }
+            load.return_value = {"baseline": base}
+            edits = sealed_file_changes(db, meta, files)
+            self.assertEqual([item["path"] for item in edits], ["a"])
+            self.assertIn("-旧内容", edits[0]["diff"])
+            self.assertIn("+新内容", edits[0]["diff"])
+            self.assertNotIn("hidden", str(edits))
+            load.side_effect = HTTPException(409)
+            self.assertIsNone(sealed_file_changes(db, meta, files))
 
     def test_room_uses_archived_workspace_questions_and_marking(self):
         _, _, meta = self.run_archived_room("column-statistics")
@@ -736,6 +778,8 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(materials["metadata"]["question_version_id"], version)
         self.assertEqual(materials["metadata"]["kind"], "text")
         self.assertEqual(materials["answers"]["q1"], "已回答 " + questions[0]["title"])
+        self.assertEqual(materials["task_prompts"][0]["phase"], "仓库探索")
+        self.assertEqual(materials["file_changes"], [])
         scores = {c["key"]: c["maximum"] for c in materials["rubric"]}
         self.assertEqual(sum(scores.values()), 100)
         scores["Q1.1"] -= 1
