@@ -97,14 +97,23 @@ def list_tasks(request: Request, examiner=Depends(current_session)):
             .join(AuthoringTask)
             .where(
                 AuthoringTask.creator == examiner.username,
-                AuthoringItem.status == "imported",
             )
             .order_by(AuthoringItem.updated_at.desc(), AuthoringItem.item_key)
         ).all()
+        summaries = {
+            t.task_id: {**task_summary(t), "titles": [], "imported": 0, "failed": 0}
+            for t in tasks
+        }
+        for item in items:
+            summary = summaries.get(item.task_id)
+            if summary is not None:
+                summary[item.status] += 1
+                if len(summary["titles"]) < 3 and item.title:
+                    summary["titles"].append(item.title)
         return response(
             {
-                "tasks": [task_summary(t) for t in tasks],
-                "questions": [item_summary(i) for i in items],
+                "tasks": list(summaries.values()),
+                "questions": [item_summary(i) for i in items if i.status == "imported"],
             }
         )
 

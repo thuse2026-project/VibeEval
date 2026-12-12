@@ -56,7 +56,7 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
   const params = new URLSearchParams(window.location.search);
   const draftId = roomId ? null : params.get('draft');
   const [initial] = useState(() => loadDraft(account, draftId));
-  const [customPaper, setCustomPaper] = useState(!!initial);
+  const [customPaper, setCustomPaper] = useState(initial?.customPaper ?? !!initial);
   const [selection, setSelection] = useState<PaperSelection>(initial?.selection ?? { items: [], sameRepository: null });
   const [creating, setCreating] = useState(!!initial);
   const [name, setName] = useState(initial?.name ?? '');
@@ -79,10 +79,23 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
   const authoringEnabled = authoringUrl(roomsPath) !== null;
 
   useEffect(() => {
-    if (!draftId || !creating || !customPaper || !initial) return;
-    try { saveDraft(account, draftId, { name, expiry, selection, requestKey: createKey }); }
+    if (!draftId || !creating) return;
+    try { saveDraft(account, draftId, { name, expiry, selection, customPaper, requestKey: createKey }); }
     catch (e) { setError((e as Error).message); }
   }, [account, draftId, creating, customPaper, initial, name, expiry, selection, createKey]);
+
+  function startDraft() {
+    const id = crypto.randomUUID();
+    const draft = {
+      name: '', expiry: '', requestKey: crypto.randomUUID(),
+      selection: { items: [], sameRepository: null },
+      customPaper: !list?.meta.current_template?.can_create,
+    };
+    try {
+      saveDraft(account, id, draft);
+      onNavigate(composeUrl(id, scope), true);
+    } catch (e) { setError((e as Error).message); }
+  }
 
   function leaveWithDraft(destination: 'bank' | 'authoring') {
     const id = draftId ?? crypto.randomUUID();
@@ -258,7 +271,7 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
     </> : <>
       <div className="examiner-heading">
         <div><h1>考试房间</h1><p>查看入场状态、各题成绩与作答过程。</p></div>
-        <button className="flow-primary" aria-expanded={creating} disabled={busy || creating || !(list?.meta.current_template?.can_create || list?.meta.can_create_paper)} onClick={() => { setCreating(true); setCustomPaper(!list?.meta.current_template?.can_create); setSelection({ items: [], sameRepository: null }); setCreateKey(crypto.randomUUID()); }}>创建房间</button>
+        <button className="flow-primary" aria-expanded={creating} disabled={busy || creating || !(list?.meta.current_template?.can_create || list?.meta.can_create_paper)} onClick={startDraft}>创建房间</button>
       </div>
       <section className="examiner-card examiner-list">
       <div className="examiner-toolbar examiner-filters">

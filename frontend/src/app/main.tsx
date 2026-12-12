@@ -30,6 +30,10 @@ function App() {
   const [location, setLocation] = useState(() => window.location.pathname + window.location.search);
   const authRequest = useRef(0);
   const navigate = useCallback((url: string, replace = false) => {
+    if (url.startsWith('/admin/r2/four/')) {
+      window.location.assign(url);
+      return;
+    }
     if (replace) window.history.replaceState(null, '', url);
     else window.history.pushState(null, '', url);
     setLocation(window.location.pathname + window.location.search);
@@ -51,6 +55,10 @@ function App() {
   const authoringAdmin = pathname === '/admin/r2/authoring' || authoringTask !== null;
   const roomAdmin = pathname === '/admin/r2' || pathname === '/admin/r2/rooms' || roomId !== null;
   const stagedId = pathname.match(/^\/admin\/r2\/submissions\/([^/]+)$/)?.[1] ?? null;
+  const submissionsAdmin = pathname === '/admin/r2/submissions' || stagedId !== null;
+  const pageTitle = authoringTask ? '出题任务' : authoringAdmin ? '出题任务列表' : bankAdmin ? '题库'
+    : roomId ? '房间详情' : roomAdmin ? '考试房间' : fourId ? '逐题阅卷'
+    : stagedId || detailId ? '答卷详情' : submissionsAdmin ? '历史答卷' : stagedAdmin ? '页面不存在' : '管理首页';
   const source = new URLSearchParams(search).get('source') === 'demo' ? 'demo' : 'live';
   const expireSession = useCallback(() => {
     authRequest.current++;
@@ -75,11 +83,11 @@ function App() {
 
   useEffect(() => { void checkSession(); }, [checkSession]);
   useEffect(() => {
-    document.title = user ? (bankAdmin ? '题库 · VibeEval' : detailId ? '答卷详情 · VibeEval' : '管理首页 · VibeEval') : '考官登录 · VibeEval';
+    document.title = user ? pageTitle + ' · VibeEval' : '考官登录 · VibeEval';
     if (loading || connectionError || detailId || stagedAdmin) return;
     if (user && pathname === '/admin/login') navigate(`/admin${search}`, true);
     else if (!user && pathname !== '/admin/login') navigate(`/admin/login${search}`, true);
-  }, [user, loading, connectionError, detailId, stagedAdmin, bankAdmin, pathname, search, navigate]);
+  }, [user, loading, connectionError, detailId, stagedAdmin, pageTitle, pathname, search, navigate]);
 
   useEffect(() => {
     if (!user) return;
@@ -121,11 +129,12 @@ function App() {
             : bankAdmin
             ? <QuestionBank key={user.username} account={user.username} search={search} onNavigate={navigate} onExpired={expireSession} />
             : roomAdmin
-            ? <ExaminerRooms key={user.username + ':' + (roomId ?? 'list')} account={user.username} roomId={roomId} onNavigate={navigate} onExpired={expireSession} />
+            ? <ExaminerRooms key={user.username + ':' + (roomId ?? new URLSearchParams(search).get('draft') ?? 'list')} account={user.username} roomId={roomId} onNavigate={navigate} onExpired={expireSession} />
             : fourId ? <Suspense fallback={<p className="examiner-frame-alert" role="status">正在加载阅卷工作台…</p>}>
               <FourStageReview key={fourId} sid={fourId} onExpired={expireSession} />
             </Suspense>
-            : <StageReview submissionId={stagedId} search={search} onNavigate={navigate} onExpired={expireSession} />
+            : submissionsAdmin ? <StageReview submissionId={stagedId} search={search} onNavigate={navigate} onExpired={expireSession} />
+            : <section className="status-panel"><h1>页面不存在</h1><a href="/admin/r2/rooms">返回考官工作台</a></section>
           : detailId
           ? <Detail key={`${source}:${detailId}`} submissionId={detailId} source={source} search={search}
             onNavigate={navigate} onExpired={expireSession} onLogout={() => void logout()}

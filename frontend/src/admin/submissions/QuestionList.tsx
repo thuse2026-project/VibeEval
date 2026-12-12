@@ -2,11 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '../../shared/api';
 import type { Question, Scope } from './paperDraft';
 
-const kinds: Record<string, string> = {
-  feature_extension: '业务拓展', bug_fix: '缺陷修复',
-  repository_understanding: '仓库理解', code_review: '代码审阅',
-};
-const statuses: Record<string, string> = { ready: '已就绪', validating: '准备中', failed: '准备失败' };
+import { questionKinds as kinds, questionStatuses as statuses } from './questionLabels';
 
 export default function QuestionList({ scope, onScope, readyOnly = false, action, disabled, onSelect, onExpired }: {
   scope: Scope; onScope: (scope: Scope) => void; readyOnly?: boolean; action: string; disabled?: boolean;
