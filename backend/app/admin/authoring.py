@@ -20,7 +20,7 @@ from app.admin.authoring_package import (
     question_version_id,
     read_package,
 )
-from app.admin.paper_binding import PaperBindingError
+from app.admin.paper_binding import PaperBindingError, resolve_bound_versions
 from app.admin.router import current_session
 from app.core.security import require_browser_header
 from app.db.models import AuthoringItem, AuthoringTask
@@ -31,6 +31,7 @@ router = APIRouter(
     dependencies=[Depends(current_session), Depends(require_browser_header)],
 )
 PRIVATE = {"Cache-Control": "no-store"}
+ARCHIVE_WARNING = "题目归档与版本不匹配，请联系维护人员核对后重新校验。"
 SKILL = (
     Path(__file__).resolve().parents[3] / ".agents/skills/vibeeval-question-authoring"
 )
@@ -68,7 +69,30 @@ def task_summary(task):
     return {"id": task.task_id, "created_at": task.created_at}
 
 
-def item_summary(item):
+def ready_stages(db, items):
+    """Batch check only the current examiner's successfully bound imports."""
+    ready = {
+        question_version_id(item.content_sha256)
+        for item in items
+        if item.content_sha256
+        and item.status == "imported"
+        and item.binding_status == "ready"
+    }
+    return resolve_bound_versions(db, ready) if ready else {}
+
+
+def item_summaries(db, items):
+    items = list(items)
+    stages = ready_stages(db, items)
+    return [_item_summary(item, stages) for item in items]
+
+
+def _item_summary(item, stages):
+    version = question_version_id(item.content_sha256)
+    ready = item.status == "imported" and item.binding_status == "ready"
+    # Report a damaged binding without overwriting the stored import or adopting
+    # a different task's ready status. A restored archive is visible immediately.
+    unavailable = ready and not stages.get(version)
     return {
         "task_id": item.task_id,
         "item_key": item.item_key,
@@ -77,10 +101,10 @@ def item_summary(item):
         "repository": item.repository,
         "source_version": item.source_version,
         "status": item.status,
-        "binding_status": item.binding_status,
-        "selectable": item.status == "imported" and item.binding_status == "ready",
-        "question_version_id": question_version_id(item.content_sha256),
-        "message": item.message,
+        "binding_status": "failed" if unavailable else item.binding_status,
+        "selectable": ready and not unavailable,
+        "question_version_id": version,
+        "message": ARCHIVE_WARNING if unavailable else item.message,
     }
 
 
@@ -114,7 +138,9 @@ def list_tasks(request: Request, examiner=Depends(current_session)):
         return response(
             {
                 "tasks": list(summaries.values()),
-                "questions": [item_summary(i) for i in items if i.status == "imported"],
+                "questions": item_summaries(
+                    db, (i for i in items if i.status == "imported")
+                ),
             }
         )
 
@@ -170,7 +196,7 @@ def detail(task_id: str, request: Request, examiner=Depends(current_session)):
         return response(
             {
                 **task_summary(task),
-                "items": [item_summary(i) for i in items],
+                "items": item_summaries(db, items),
             }
         )
 
@@ -184,7 +210,11 @@ def _try_binding(db, app, item, manifest, fingerprint, data):
     except PaperBindingError as error:
         if error.code in {"MATERIAL_MISMATCH", "VERSION_CONFLICT"}:
             item.binding_status = "failed"
-        item.message = f"题目资源绑定未完成（{error.code} · {error.field}）"
+        item.message = (
+            ARCHIVE_WARNING
+            if error.field == "binding.archive"
+            else f"题目资源绑定未完成（{error.code} · {error.field}）"
+        )
     else:
         if stage is not None:
             item.binding_status = "ready"
@@ -217,7 +247,7 @@ def store_upload(db_factory, task_id, examiner, data, app):
                 item.content_sha256 = fingerprint
             if fingerprint and item.binding_status != "ready":
                 _try_binding(db, app, item, manifest, fingerprint, data)
-            return item_summary(item)
+            return item_summaries(db, [item])[0]
         if item is None:
             item = AuthoringItem(
                 task_id=task_id,
@@ -242,7 +272,7 @@ def store_upload(db_factory, task_id, examiner, data, app):
         item.binding_status = "pending"
         if fingerprint:
             _try_binding(db, app, item, manifest, fingerprint, data)
-        return item_summary(item)
+        return item_summaries(db, [item])[0]
 
 
 @router.post("/{task_id}/items")

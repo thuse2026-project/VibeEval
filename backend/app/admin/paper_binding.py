@@ -51,13 +51,31 @@ def require_match(condition, field):
         raise PaperBindingError("MATERIAL_MISMATCH", field)
 
 
+def _archived_stage(version, stage):
+    """A broken archive must never fall through to live release resources."""
+    try:
+        definition = PaperStageDefinition.model_validate(stage)
+    except ValidationError:
+        return None
+    if (
+        definition.question_version_id != version
+        or not definition.resource_ref.startswith("paper-resource:")
+        or not definition.grading_ref.startswith("paper-rule:")
+    ):
+        return None
+    return definition
+
+
 def existing_binding(db, version, fingerprint):
     row = db.get(PaperVersionBinding, version)
     if row is None:
         return None
     if row.input_sha256 != fingerprint:
         raise PaperBindingError("VERSION_CONFLICT", "question_version_id")
-    return PaperStageDefinition.model_validate(row.stage)
+    stage = _archived_stage(version, row.stage)
+    if stage is None:
+        raise PaperBindingError("VERSION_CONFLICT", "binding.archive")
+    return stage
 
 
 def resolve_bound_versions(db, visible_ready_ids):
@@ -69,18 +87,7 @@ def resolve_bound_versions(db, visible_ready_ids):
         ).where(PaperVersionBinding.question_version_id.in_(result))
     )
     for version_id, stage in rows:
-        # This table contains only archived bindings. A corrupt row must not
-        # disable the other versions or fall through to live release resources.
-        try:
-            definition = PaperStageDefinition.model_validate(stage)
-        except ValidationError:
-            continue
-        if (
-            definition.question_version_id == version_id
-            and definition.resource_ref.startswith("paper-resource:")
-            and definition.grading_ref.startswith("paper-rule:")
-        ):
-            result[version_id] = definition
+        result[version_id] = _archived_stage(version_id, stage)
     return result
 
 

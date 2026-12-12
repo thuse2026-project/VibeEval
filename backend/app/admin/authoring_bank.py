@@ -8,7 +8,6 @@ from sqlalchemy import select
 
 from app.admin import authoring
 from app.admin.authoring_package import VERSION_PREFIX, question_version_id
-from app.admin.paper_binding import resolve_bound_versions
 from app.admin.papers import check_archived_resources
 from app.admin.router import current_session
 from app.core.security import require_browser_header
@@ -50,15 +49,6 @@ def _catalogue_rows(db, query):
     return list(selected.values())
 
 
-def _stages(db, items):
-    ready = {
-        question_version_id(item.content_sha256)
-        for item in items
-        if item.content_sha256 and item.binding_status == "ready"
-    }
-    return resolve_bound_versions(db, ready) if ready else {}
-
-
 class ImportedQuestionBank:
     def __init__(self, base):
         self.base = base
@@ -81,7 +71,7 @@ class ImportedQuestionBank:
             rows = db.scalars(
                 _owned_imports(examiner).where(AuthoringItem.content_sha256.in_(hashes))
             ).all()
-            stages = _stages(db, rows)
+            stages = authoring.ready_stages(db, rows)
             for item in rows:
                 version = question_version_id(item.content_sha256)
                 result[version] = stages.get(version)
@@ -96,7 +86,7 @@ class ImportedQuestionBank:
             return items
         known = {item["question_version_id"] for item in items}
         rows = _catalogue_rows(db, _owned_imports(examiner))
-        stages = _stages(db, rows)
+        stages = authoring.ready_stages(db, rows)
         for item in rows:
             version = question_version_id(item.content_sha256)
             stage = stages.get(version)
@@ -120,13 +110,13 @@ class ImportedQuestionBank:
             )
             if matches:
                 row = matches[0]
-                stage = _stages(db, matches).get(version)
+                stage = authoring.ready_stages(db, matches).get(version)
                 item = _private_summary(row, stage)
                 if stage is None:
                     item["message"] = (
                         row.message
                         if row.binding_status != "ready"
-                        else "题目归档与版本不匹配，请核对导入记录。"
+                        else authoring.ARCHIVE_WARNING
                     )
                 return item, stage
         elif list_base := getattr(self.base, "list_versions", None):

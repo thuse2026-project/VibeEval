@@ -457,6 +457,23 @@ class BindingTests(unittest.TestCase):
                         db.get(PaperVersionBinding, version).stage = replacement
                     if case != "wrong_task":
                         self.assertNotIn(version, ready_ids())
+                        task_item = admin.get(f"{root}/{task}").json()["items"][0]
+                        home_item = next(
+                            item
+                            for item in admin.get(root).json()["questions"]
+                            if item["task_id"] == task
+                        )
+                        for item in (task_item, home_item, submit()):
+                            self.assertFalse(item["selectable"])
+                            self.assertEqual(item["status"], "imported")
+                            self.assertEqual(item["binding_status"], "failed")
+                            self.assertIn("归档", item["message"])
+                        duplicate_retry = admin.post(
+                            f"{root}/{duplicate}/items", content=clone.getvalue()
+                        )
+                        self.assertEqual(duplicate_retry.status_code, 200)
+                        self.assertFalse(duplicate_retry.json()["selectable"])
+                        self.assertEqual(other.get(f"{root}/{task}").status_code, 404)
                     invalid = admin.post(endpoint, json=room)
                     self.assertEqual(invalid.status_code, 409, invalid.text)
                     self.assertIn("第 1 题", invalid.json()["detail"])
@@ -464,6 +481,12 @@ class BindingTests(unittest.TestCase):
                 finally:
                     with self.factory.begin() as db:
                         db.get(PaperVersionBinding, version).stage = stage
+        # Restoring the archived record suffices, without mutating the original import.
+        self.assertTrue(admin.get(f"{root}/{task}").json()["items"][0]["selectable"])
+        resumed = admin.post(f"{root}/{duplicate}/items", content=clone.getvalue())
+        self.assertTrue(resumed.json()["selectable"])
+        self.assertEqual(resumed.json()["question_version_id"], version)
+        self.assertEqual(ready_ids().count(version), 1)
         self.sandbox.check_paper_image.return_value = False
         self.assertEqual(admin.get(detail_path).status_code, 409)
         unavailable = admin.post(endpoint, json=room)
