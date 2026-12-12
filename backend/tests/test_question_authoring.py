@@ -107,6 +107,13 @@ def test_authoring_task_round_trip(tmp_path):
         assert failed.json()["status"] == "failed"
         assert "QUESTION.md" in failed.json()["message"]
         assert owner.get(f"{ROOT}/{task}").json()["items"] == [failed.json()]
+        listed = owner.get(ROOT).json()
+        assert listed["questions"] == []
+        assert listed["tasks"] == [
+            {**created.json(), "titles": ["Question q2"], "imported": 0, "failed": 1}
+        ]
+        assert other.get(ROOT).json()["tasks"][0]["failed"] == 0
+        assert other.get(ROOT).json()["tasks"][0]["titles"] == []
 
         # A valid task/item identity survives validation errors in other fields.
         broken = BytesIO()
@@ -194,6 +201,9 @@ def test_authoring_task_round_trip(tmp_path):
         )
         assert corrected.status_code == 200
         assert corrected.json()["status"] == "imported"
+        summary = next(i for i in owner.get(ROOT).json()["tasks"] if i["id"] == task)
+        assert summary["failed"] == 0 and summary["imported"] == 2
+        assert set(summary["titles"]) == {"TinyDB", "Question q2"}
         assert len(owner.get(f"{ROOT}/{task}").json()["items"]) == 2
         assert {q["repository"] for q in owner.get(ROOT).json()["questions"]} == {
             "TinyDB",

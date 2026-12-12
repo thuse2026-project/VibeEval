@@ -29,6 +29,27 @@ def _owned_imports(examiner):
     )
 
 
+def _catalogue_rows(db, query):
+    """Prefer an examiner's ready import, retaining the most recent position."""
+    rows = db.scalars(
+        query.order_by(
+            AuthoringItem.updated_at.desc(),
+            AuthoringItem.task_id,
+            AuthoringItem.item_key,
+        )
+    )
+    selected = {}
+    for row in rows:
+        key = row.content_sha256
+        if not key:
+            continue
+        if key not in selected or (
+            selected[key].binding_status != "ready" and row.binding_status == "ready"
+        ):
+            selected[key] = row
+    return list(selected.values())
+
+
 def _stages(db, items):
     ready = {
         question_version_id(item.content_sha256)
@@ -74,9 +95,7 @@ class ImportedQuestionBank:
         if scope != "mine":
             return items
         known = {item["question_version_id"] for item in items}
-        rows = db.scalars(
-            _owned_imports(examiner).order_by(AuthoringItem.updated_at.desc())
-        ).all()
+        rows = _catalogue_rows(db, _owned_imports(examiner))
         stages = _stages(db, rows)
         for item in rows:
             version = question_version_id(item.content_sha256)
@@ -92,16 +111,16 @@ class ImportedQuestionBank:
     def visible_detail(self, db, examiner, key, version):
         # Do not treat knowledge of a private version hash as permission.
         if version.startswith(VERSION_PREFIX):
-            row = db.scalar(
-                _owned_imports(examiner)
-                .where(
+            matches = _catalogue_rows(
+                db,
+                _owned_imports(examiner).where(
                     AuthoringItem.item_key == key,
                     AuthoringItem.content_sha256 == version[len(VERSION_PREFIX) :],
-                )
-                .order_by(AuthoringItem.updated_at.desc())
+                ),
             )
-            if row:
-                stage = _stages(db, [row]).get(version)
+            if matches:
+                row = matches[0]
+                stage = _stages(db, matches).get(version)
                 item = _private_summary(row, stage)
                 if stage is None:
                     item["message"] = (

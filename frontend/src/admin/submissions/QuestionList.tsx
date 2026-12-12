@@ -4,12 +4,7 @@ import { ApiError } from '../../shared/api';
 import { renderMarkdown } from '../../shared/markdown';
 import { request } from './roomModel';
 import { readFilter, saveFilter, type Question, type Scope } from './paperDraft';
-
-export const kinds: Record<string, string> = {
-  repository_understanding: '仓库理解', code_review: '代码审阅',
-  feature_extension: '业务拓展', bug_fix: '缺陷修复',
-};
-const statuses: Record<string, string> = { ready: '已就绪', validating: '准备中', failed: '准备失败' };
+import { questionKinds as kinds, questionStatuses as statuses } from './questionLabels';
 
 export function VersionInfo({ question: q }: { question: Question }) {
   return <dl className="version-info">

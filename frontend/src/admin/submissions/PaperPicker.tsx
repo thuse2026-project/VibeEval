@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
-import QuestionList, { kinds, VersionInfo } from './QuestionList';
+import QuestionList, { VersionInfo } from './QuestionList';
+import { questionKinds as kinds } from './questionLabels';
 import type { PaperSelection, Scope } from './paperDraft';
 
 export function canCreatePaper({ items, sameRepository }: PaperSelection) {

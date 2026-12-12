@@ -29,7 +29,12 @@ from app.admin.paper_binding import (
     resolve_bound_versions,
 )
 from app.admin.stage_evaluation import rule_for
-from app.db.models import ExamGradePublication, PaperVersionBinding, StageGradingJob
+from app.db.models import (
+    AuthoringItem,
+    ExamGradePublication,
+    PaperVersionBinding,
+    StageGradingJob,
+)
 from app.db.session import get_session_factory
 from app.exam_flow import ExamFlowService, PostgresFlowStore
 from app.exams.postgres import PostgresEntryStore
@@ -369,6 +374,28 @@ class BindingTests(unittest.TestCase):
             "image_ref",
         ):
             self.assertNotIn(hidden, detail.text)
+        # One task may still be waiting for resources even though another
+        # import of exactly the same content has already been bound.
+        duplicate = admin.post(root, json={"request_key": str(uuid4())}).json()["id"]
+        clone = BytesIO()
+        with ZipFile(output) as original, ZipFile(clone, "w") as archive:
+            for name in original.namelist():
+                entry = (
+                    json.dumps({**manifest, "task_id": duplicate})
+                    if name == "manifest.json"
+                    else original.read(name)
+                )
+                archive.writestr(name, entry)
+        with patch.dict(os.environ, {"VIBEEVAL_AUTHORING_DATASETTE_BINDINGS": "{}"}):
+            repeated = admin.post(f"{root}/{duplicate}/items", content=clone.getvalue())
+        self.assertEqual(repeated.status_code, 200, repeated.text)
+        self.assertEqual(repeated.json()["binding_status"], "pending")
+        self.assertEqual(repeated.json()["question_version_id"], version)
+        with self.factory.begin() as db:
+            db.get(AuthoringItem, (duplicate, stage_key)).updated_at += 10
+        self.assertEqual(ready_ids().count(version), 1)
+        self.assertEqual(admin.get(detail_path).json(), preview)
+
         wrong_pair = detail_path.replace("/" + stage_key + "/", "/unknown/")
         self.assertEqual(admin.get(wrong_pair).status_code, 404)
         with self.factory() as db:

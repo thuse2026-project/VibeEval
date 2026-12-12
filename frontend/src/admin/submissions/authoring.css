@@ -68,3 +68,6 @@
 .import-locate strong { overflow-wrap: anywhere; }
 .import-locate:hover strong { text-decoration: underline; }
 .import-locate svg { width: 15px; flex: none; }
+
+.authoring-page :is(.task-correction,.import-state[data-status=failed]) { color: var(--danger); }
+.authoring-page .import-records li:has(.import-state[data-status=pending]) > p { color: var(--warning); }

@@ -33,7 +33,7 @@ export function recentDraft(account: string) {
 
 export function saveDraft(account: string, id: string, draft: PaperDraft) {
   try {
-    sessionStorage.setItem(draftKey(account, id), JSON.stringify(draft));
+    sessionStorage.setItem(draftKey(account, id), JSON.stringify({ ...draft, customPaper: !draft.fixed }));
     if (draft.selection.items.length || draft.name || draft.expiry || draft.selection.sameRepository !== null) {
       sessionStorage.setItem(recentKey(account), id);
     } else if (sessionStorage.getItem(recentKey(account)) === id) {
@@ -54,6 +54,7 @@ export function loadDraft(account: string, id: string | null): PaperDraft | null
       || typeof draft.requestKey !== 'string' || !draft.requestKey
       || (draft.pendingCreation != null && typeof draft.pendingCreation !== 'boolean')
       || (draft.fixed != null && typeof draft.fixed !== 'boolean')
+      || (draft.customPaper != null && typeof draft.customPaper !== 'boolean')
       || (draft.scope != null && !['public', 'mine'].includes(draft.scope))
       || (draft.templateVersion != null && typeof draft.templateVersion !== 'string')
       || typeof draft.name !== 'string' || typeof draft.expiry !== 'string'
@@ -62,7 +63,8 @@ export function loadDraft(account: string, id: string | null): PaperDraft | null
         && typeof q.title === 'string' && typeof q.kind === 'string' && typeof q.import_status === 'string'
         && (q.repository_name == null || typeof q.repository_name === 'string')
         && typeof q.repository_id === 'string' && typeof q.source_commit === 'string')) return null;
-    return draft;
+    // The Skill integration writes customPaper, earlier drafts without a mode were all custom.
+    return { ...draft, fixed: draft.fixed ?? (draft.customPaper === false) };
   } catch { return null; }
 }
 

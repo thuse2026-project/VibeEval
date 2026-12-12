@@ -2,22 +2,28 @@ import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../shared/api';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { composeUrl, bankUrl, roomsPath } from './paperDraft';
-import { kinds } from './QuestionList';
+import { questionKinds as kinds, questionStatuses } from './questionLabels';
 import { minute } from './roomModel';
 import './examiner-rooms.css';
 
 const base = '/api/v1/admin/r2';
 const authoring = 'authoring';
 const page = '/admin/r2/authoring';
-type Task = { id: string; created_at: number };
+type Task = { id: string; created_at: number; titles?: string[]; imported?: number; failed?: number };
 type Item = {
   task_id: string; item_key: string; title: string; kind: string; repository: string;
-  source_version: string; status: 'imported' | 'failed'; message: string; selectable: boolean; question_version_id: string | null;
+  source_version: string; binding_status?: string; status: 'imported' | 'failed'; message: string; selectable: boolean; question_version_id: string | null;
 };
 type Home = { tasks: Task[]; questions: Item[] };
 type Detail = Task & { items: Item[] };
 type TaskSection = 'home' | 'instructions' | 'upload' | 'records';
 const date = minute;
+
+function importLabel(item: Item) {
+  if (item.status === 'failed') return '待修正';
+  if (item.selectable) return questionStatuses.ready;
+  return item.binding_status === 'failed' ? questionStatuses.failed : questionStatuses.validating;
+}
 
 async function transfer(path: string, file?: File) {
   try {
@@ -176,11 +182,17 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
       {homeView === 'tasks' ? <section className="author-records">
         {home.tasks.length ? <ul>{home.tasks.map(item => {
           const imported = byTask.get(item.id) ?? [];
-          const title = imported[0]?.title;
+          const title = item.titles?.[0] || imported[0]?.title;
+          const success = item.imported ?? imported.length;
+          const failed = item.failed ?? 0;
+          const count = success + failed;
           return <li key={item.id}>
             <a href={page + '/' + item.id + returnQuery}>
-              <span><strong>{title || '出题任务'}{imported.length > 1 && ' 等 ' + imported.length + ' 题'}</strong>
-                <small>{imported.length ? [...new Set(imported.map(q => q.repository))].join('、') : '尚无入库题目'} · #{item.id.slice(-8)}</small>
+              <span><strong>{title || '出题任务'}{count > 1 && ' 等 ' + count + ' 题'}</strong>
+                <small>{count ? '已入库 ' + success + ' 题' : '尚未上传'}
+                  {failed > 0 && <span className="task-correction"> · 待修正 {failed} 题</span>}
+                  {' · #' + item.id.slice(-8)}
+                </small>
               </span><time>{date(item.created_at)}</time><WorkspaceIcon name="forward" />
             </a>
           </li>;
@@ -193,7 +205,9 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
                 {createdAt.has(item.task_id) && ' · 任务创建于 ' + createdAt.get(item.task_id)}
               </small>
             </span>
-            <small>{item.selectable ? '可组卷' : '待接入组卷'}</small>
+            <small className="import-state" data-status={item.selectable ? 'ready' : item.binding_status ?? 'pending'}>
+              {importLabel(item)}
+            </small>
             <WorkspaceIcon name="forward" />
           </a>
         </li>)}</ul> : <p className="empty-state">还没有通过导入检查的题目。</p>}
@@ -230,7 +244,8 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
             });
             if (result.status === 'failed') setError(result.message);
             else {
-              setNotice(result.selectable ? '题目已入库，可以组卷。' : '题目已入库，暂不可组卷。原因见导入记录。');
+              if (result.binding_status === 'failed') setError('题目已入库，资源绑定失败。请核对导入记录。');
+              else setNotice(result.selectable ? '题目已入库，可以组卷。' : '题目已入库，待绑定资源。');
               if (uploadInput.current) uploadInput.current.value = '';
               setFileName('');
             }
@@ -255,7 +270,9 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
                 aria-label={(fromPaper ? '在组卷中查看 ' : '在题库中查看 ') + item.title}>
                 <strong>{item.title || item.item_key}</strong><WorkspaceIcon name="forward" />
               </a> : <strong>{item.title || item.item_key}</strong>}
-            <span className="import-state" data-status={item.status === 'failed' ? 'failed' : item.selectable ? 'ready' : 'pending'}>{item.status === 'imported' ? (item.selectable ? '已入库 · 可组卷' : '已入库 · 待接入组卷') : '待修正'}</span></div>
+            <span className="import-state" data-status={item.status === 'failed' ? 'failed' : item.selectable ? 'ready' : item.binding_status ?? 'pending'}>
+              {item.status === 'imported' && '已入库 · '}{importLabel(item)}
+            </span></div>
           <small>{[kinds[item.kind], item.repository].filter(Boolean).join(' · ')}</small>
           {item.status === 'failed' && <p>{item.message}</p>}
           {item.status === 'imported' && !item.selectable && <p>{item.message}</p>}

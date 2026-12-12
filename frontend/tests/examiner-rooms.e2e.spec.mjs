@@ -409,3 +409,53 @@ test('an imported version is located without changing the draft or losing the pr
   await order.nth(1).locator('summary').click();
   await expect(order.nth(1)).toContainText('new-v2');
 });
+
+test('PR 18 drafts restore both original paper modes and keep the shared mode flag on edits', async ({ page }) => {
+  await openRooms(page, (route, url) => route.fulfill({ json: url.pathname.endsWith('/questions')
+    ? { items: [] } : { items: [], next_cursor: null, meta: { ...meta, current_template: { title: '原有试卷', can_create: true, version: 'v1' } } } }));
+  for (const [id, customPaper] of [['a', false], ['b', true], ['c', undefined]]) {
+    const key = 'vibeeval:paper:teacher:' + id;
+    const custom = customPaper !== false;
+    await page.evaluate(({ key, customPaper }) => sessionStorage.setItem(key, JSON.stringify({
+      requestKey: 'original-key', name: '老草稿', expiry: '', selection: { items: [], sameRepository: null }, customPaper,
+    })), { key, customPaper });
+    await page.goto('/admin/r2/rooms?draft=' + id + '&scope=mine');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(custom ? '自选组卷' : '创建房间');
+    await expect(page.getByLabel('考生姓名')).toHaveValue('老草稿');
+    await page.getByLabel('考生姓名').fill('恢复后修改');
+    await page.reload();
+    await expect(page.getByLabel('考生姓名')).toHaveValue('恢复后修改');
+    const saved = await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), key);
+    expect(saved).toMatchObject({ customPaper: custom, fixed: !custom });
+  }
+});
+
+test('task summaries separate failed uploads from binding failures and unknown R2 paths do not open the archive', async ({ page }) => {
+  const task = { id: 'author_' + 'a'.repeat(32), created_at: 1800000000, titles: ['任务中的首题'], imported: 1, failed: 1 };
+  const requests = [];
+  await openRooms(page, (route, url) => {
+    requests.push(url.pathname);
+    if (url.pathname.endsWith('/authoring')) return route.fulfill({ json: { tasks: [task], questions: [] } });
+    if (url.pathname.endsWith(task.id)) return route.fulfill({ json: { ...task, items: [
+      { title: '校验未通过', kind: 'code_review', status: 'failed', item_key: 'bad', selectable: false, message: '缺少私有评分' },
+      { title: '等待修复资源', kind: 'bug_fix', status: 'imported', binding_status: 'failed', item_key: 'other',
+        question_version_id: 'archived', repository: 'Datasette', source_version: 'v1', selectable: false, message: '镜像不匹配' },
+    ] } });
+    return route.fulfill({ json: { items: [], next_cursor: null, meta } });
+  });
+  await page.goto('/admin/r2/authoring/');
+  await expect(page).toHaveTitle('命题工作台 · VibeEval');
+  const home = page.getByRole('link', { name: /任务中的首题/ });
+  await expect(home).toContainText('已入库 1 题 · 待修正 1 题');
+  await home.click();
+  await expect(page).toHaveTitle('出题任务 · VibeEval');
+  await expect(page.getByText('已入库 · 资源绑定失败')).toBeVisible();
+  await expect(page.getByText('缺少私有评分')).toBeVisible();
+  await expect(page.getByText('历史 Bug 修复', { exact: false })).toBeVisible();
+  await page.goto('/admin/r2/not-a-page');
+  await expect(page).toHaveTitle('页面不存在 · VibeEval');
+  await expect(page.getByRole('heading', { name: '页面不存在' })).toBeVisible();
+  expect(requests.some(path => path.includes('/submissions'))).toBeFalsy();
+  await page.getByRole('link', { name: /返回考官工作台/ }).click();
+  await expect(page).toHaveTitle('考试房间 · VibeEval');
+});

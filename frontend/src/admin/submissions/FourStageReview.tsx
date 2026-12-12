@@ -453,7 +453,7 @@ export default function FourStageReview({
                 </label>}
                 <div className="review-save">
                   <button className="flow-primary">保存本题评定</button>
-                  {dirty && <span>尚未保存</span>}
+                  {dirty && <span role="status">本题有未保存的修改</span>}
                   {!dirty && review && next?.submission_id &&
                     <a href={reviewUrl(next.submission_id, roomId, archive, timeline)}>下一道待评题 →</a>}
                 </div>

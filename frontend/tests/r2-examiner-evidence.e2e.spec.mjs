@@ -175,6 +175,13 @@ test('examiner can retry unavailable answer grading and save after it passes', a
   await expect(page.getByText('AI 过程建议：8 / 10')).toBeVisible();
   await expect(page.getByRole('spinbutton', { name: '过程分' })).toHaveValue('6');
   await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('核对依据');
+  await expect(page.getByText('本题有未保存的修改')).toBeVisible();
+  const leave = page.waitForEvent('dialog').then(async dialog => {
+    expect(dialog.type()).toBe('beforeunload');
+    await dialog.dismiss();
+  });
+  await Promise.all([leave, page.getByRole('link', { name: /返回答卷列表/ }).click({ noWaitAfter: true })]);
+  await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('核对依据');
   await save.click();
   await expect(page.getByText(/本题最终 90 分/)).toBeVisible();
 });

@@ -9,9 +9,8 @@ import ExaminerRooms from '../admin/submissions/ExaminerRooms';
 import QuestionBank from '../admin/submissions/QuestionBank';
 import QuestionAuthoring from '../admin/submissions/QuestionAuthoring';
 import type { ReviewDraft } from '../admin/submissions/reviewModel';
-import { clearFilters } from '../admin/submissions/paperDraft';
+import { bankPath, clearFilters } from '../admin/submissions/paperDraft';
 import { saveRoomView } from '../admin/submissions/roomModel';
-import { bankPath } from '../admin/submissions/paperDraft';
 import { api, ApiError, type Examiner } from '../shared/api';
 import './style.css';
 import { CandidateAppearance } from '../shared/components/CandidateAppearance';
@@ -52,7 +51,8 @@ function App() {
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
-  const pathname = location.split('?')[0];
+  const path = location.split('?')[0];
+  const pathname = path.startsWith('/admin/r2/') ? path.replace(/\/$/, '') : path;
   const search = location.includes('?') ? location.slice(location.indexOf('?')) : '';
   const detailMatch = pathname.match(/^\/admin\/submissions\/([^/]+)$/);
   const detailId = detailMatch?.[1] ?? null;
@@ -71,6 +71,7 @@ function App() {
   const authoringAdmin = pathname === '/admin/r2/authoring' || authoringTask !== null;
   const roomAdmin = pathname === '/admin/r2' || pathname === '/admin/r2/rooms' || roomId !== null;
   const stagedId = pathname.match(/^\/admin\/r2\/submissions\/([^/]+)$/)?.[1] ?? null;
+  const submissionsAdmin = pathname === '/admin/r2/submissions' || stagedId !== null;
   const source = new URLSearchParams(search).get('source') === 'demo' ? 'demo' : 'live';
   const expireSession = useCallback(() => {
     authRequest.current++;
@@ -99,17 +100,18 @@ function App() {
   useEffect(() => {
     let title = '管理首页';
     if (!user) title = '考官登录';
-    else if (roomAdmin) title = roomId ? '考试结果' : '考试房间';
+    else if (roomAdmin) title = roomId ? '考试结果' : new URLSearchParams(search).has('draft') ? '创建房间' : '考试房间';
     else if (bankAdmin) title = '题库';
     else if (authoringAdmin) title = authoringTask ? '出题任务' : '命题工作台';
     else if (fourId) title = '阅卷工作台';
     else if (stagedId || detailId) title = '答卷详情';
-    else if (stagedAdmin) title = '历史答卷与评分';
+    else if (submissionsAdmin) title = '历史答卷与评分';
+    else if (stagedAdmin) title = '页面不存在';
     document.title = title + ' · VibeEval';
     if (loading || connectionError || detailId || stagedAdmin) return;
     if (user && pathname === '/admin/login') navigate(`/admin${search}`, true);
     else if (!user && pathname !== '/admin/login') navigate(`/admin/login${search}`, true);
-  }, [user, loading, connectionError, detailId, stagedAdmin, bankAdmin, roomAdmin, roomId, fourId, stagedId, authoringAdmin, authoringTask, pathname, search, navigate]);
+  }, [user, loading, connectionError, detailId, stagedAdmin, bankAdmin, roomAdmin, roomId, fourId, stagedId, submissionsAdmin, authoringAdmin, authoringTask, pathname, search, navigate]);
 
   useEffect(() => {
     if (!user) return;
@@ -164,7 +166,12 @@ function App() {
                 onExpired={expireSession} rememberReview={rememberReview} clearInterrupted={clearInterrupted}
                 interrupted={interrupted?.account === user.username && interrupted.sid === fourId ? interrupted : null} />
             </Suspense>
-            : <StageReview key={user.username + ':' + (stagedId ?? 'archive')} submissionId={stagedId} search={search} onNavigate={navigate} onExpired={expireSession} />
+            : submissionsAdmin ? <StageReview key={user.username + ':' + (stagedId ?? 'archive')} submissionId={stagedId} search={search} onNavigate={navigate} onExpired={expireSession} />
+            : <section className="examiner-rooms unknown-page">
+              <h1>页面不存在</h1>
+              <p>请检查链接，或从考试房间重新进入。</p>
+              <a href="/admin/r2/rooms">← 返回考官工作台</a>
+            </section>
           : detailId
           ? <Detail key={`${source}:${detailId}`} submissionId={detailId} source={source} search={search}
             onNavigate={navigate} onExpired={expireSession} onLogout={() => void logout()}
