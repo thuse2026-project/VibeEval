@@ -13,7 +13,8 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import or_, select
+from sqlalchemy import BigInteger, column, func, or_, select, true
+from sqlalchemy.dialects.postgresql import JSONB
 
 from app.admin.evaluation import changes
 from app.admin.router import current_session
@@ -354,38 +355,66 @@ def submissions(
             query = submission_query(examiner)
             if exam_id:
                 query = query.where(Invitation.exam_id == exam_id)
-            # ponytail: bounded course roster; move pagination into JSONB SQL for >1000 attempts.
-            rows = db.execute(
-                query.order_by(ExamSession.admitted_at.desc()).limit(1000)
-            ).all()
-            items = []
-            for attempt, invitation in rows:
-                for stage in attempt.state_json["stages"]:
-                    receipt = stage.get("receipt")
-                    if receipt and (kind == "all" or receipt["kind"] == kind):
-                        items.append(
-                            {
-                                "submission_id": receipt["id"],
-                                "kind": receipt["kind"],
-                                "submitted_at": receipt["submitted_at"],
-                                "definition": attempt.state_json["definition"]["key"],
-                                "close_reason": receipt["close_reason"],
-                                "title": stage["definition"]["title"],
-                                "candidate_id": invitation.candidate_id,
-                                "candidate_name": invitation.candidate_name,
-                                "exam_id": invitation.exam_id,
-                                "exam_title": invitation.exam_title,
-                            }
-                        )
-            items.sort(
-                key=lambda item: (item["submitted_at"], item["submission_id"]),
-                reverse=True,
+            # Expand only authorized attempts and page by receipt, not admission.
+            # A candidate can submit multiple stages or finish much later.
+            attempts = query.with_only_columns(
+                ExamFlowAttempt.state_json,
+                Invitation.candidate_id,
+                Invitation.candidate_name,
+                Invitation.exam_id,
+                Invitation.exam_title,
+            ).subquery()
+            stages = (
+                func.jsonb_array_elements(attempts.c.state_json["stages"])
+                .table_valued(column("value", JSONB))
+                .lateral()
             )
+            stage = stages.c.value
+            receipt = stage["receipt"]
+            submission_id = receipt["id"].astext
+            submitted_at = receipt["submitted_at"].astext.cast(BigInteger)
+            results = (
+                select(
+                    submission_id.label("submission_id"),
+                    receipt["kind"].astext.label("kind"),
+                    submitted_at.label("submitted_at"),
+                    attempts.c.state_json["definition"]["key"].astext.label(
+                        "definition"
+                    ),
+                    receipt["close_reason"].astext.label("close_reason"),
+                    stage["definition"]["title"].astext.label("title"),
+                    attempts.c.candidate_id,
+                    attempts.c.candidate_name,
+                    attempts.c.exam_id,
+                    attempts.c.exam_title,
+                )
+                .select_from(attempts)
+                .join(stages, true())
+                .where(submission_id.is_not(None))
+            )
+            if kind != "all":
+                results = results.where(receipt["kind"].astext == kind)
+            size = 20
+            rows = (
+                db.execute(
+                    results.add_columns(func.count().over().label("row_count"))
+                    .order_by(submitted_at.desc(), submission_id.desc())
+                    .offset((page - 1) * size)
+                    .limit(size)
+                )
+                .mappings()
+                .all()
+            )
+            total = rows[0]["row_count"] if rows else 0
+            if not rows and page > 1:
+                total = db.scalar(results.with_only_columns(func.count()))
             return {
-                "items": items[(page - 1) * 20 : page * 20],
-                "total": len(items),
+                "items": [
+                    {k: v for k, v in row.items() if k != "row_count"} for row in rows
+                ],
+                "total": total,
                 "page": page,
-                "page_size": 20,
+                "page_size": size,
             }
     except Exception:
         raise HTTPException(503, "多阶段答卷列表暂不可读") from None

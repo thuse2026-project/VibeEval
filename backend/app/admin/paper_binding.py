@@ -6,7 +6,7 @@ import json
 import os
 from typing import Annotated, Literal
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
@@ -69,7 +69,18 @@ def resolve_bound_versions(db, visible_ready_ids):
         ).where(PaperVersionBinding.question_version_id.in_(result))
     )
     for version_id, stage in rows:
-        result[version_id] = PaperStageDefinition.model_validate(stage)
+        # This table contains only archived bindings. A corrupt row must not
+        # disable the other versions or fall through to live release resources.
+        try:
+            definition = PaperStageDefinition.model_validate(stage)
+        except ValidationError:
+            continue
+        if (
+            definition.question_version_id == version_id
+            and definition.resource_ref.startswith("paper-resource:")
+            and definition.grading_ref.startswith("paper-rule:")
+        ):
+            result[version_id] = definition
     return result
 
 

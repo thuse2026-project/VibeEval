@@ -100,7 +100,9 @@ def archived_binding(db, metadata):
     ref = metadata["grading_ref"]
     if (
         row
-        and row.stage["grading_ref"] == ref
+        and isinstance(row.stage, dict)
+        and row.stage.get("grading_ref") == ref
+        and isinstance(row.marking, dict)
         and "paper-rule:" + digest(row.marking) == ref
     ):
         return row

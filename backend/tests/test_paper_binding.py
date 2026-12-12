@@ -389,6 +389,29 @@ class BindingTests(unittest.TestCase):
                 self.assertIn(f"第 1 题的{label}", mismatch.json()["detail"])
                 with self.factory.begin() as db:
                     setattr(db.get(PaperVersionBinding, version), field, original)
+        # A bad binding must not break the whole catalogue or issue a credential.
+        with self.factory() as db:
+            stage = db.get(PaperVersionBinding, version).stage
+        replacements = {
+            "missing_fields": {},
+            "wrong_version": {**stage, "question_version_id": "another-version"},
+            "unbound": {**stage, "resource_ref": "unbound"},
+            "wrong_task": {**stage, "task_version": "different-task"},
+        }
+        for case, replacement in replacements.items():
+            with self.subTest(damage=case):
+                try:
+                    with self.factory.begin() as db:
+                        db.get(PaperVersionBinding, version).stage = replacement
+                    if case != "wrong_task":
+                        self.assertNotIn(version, ready_ids())
+                    invalid = admin.post(endpoint, json=room)
+                    self.assertEqual(invalid.status_code, 409, invalid.text)
+                    self.assertIn("第 1 题", invalid.json()["detail"])
+                    self.assertEqual(other.post(endpoint, json=room).status_code, 404)
+                finally:
+                    with self.factory.begin() as db:
+                        db.get(PaperVersionBinding, version).stage = stage
         self.sandbox.check_paper_image.return_value = False
         unavailable = admin.post(endpoint, json=room)
         self.assertEqual(unavailable.status_code, 409, unavailable.text)

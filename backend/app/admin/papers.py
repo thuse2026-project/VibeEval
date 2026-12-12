@@ -44,12 +44,22 @@ def check_archived_resources(db, resources, stages):
         expected = binding.marking.get("objective_sha256")
         if expected and not matches_archived_rule(binding.objective, expected):
             raise HTTPException(409, f"第 {ordinal} 题的客观评分材料与题目版本不匹配")
+        questions = binding.questions
         for phase in stage.phases:
-            items = binding.questions.get(phase.question_ref)
+            items = (
+                questions.get(phase.question_ref)
+                if isinstance(questions, dict)
+                else None
+            )
             if items is None or digest(items) != phase.question_ref:
                 raise HTTPException(409, f"第 {ordinal} 题的公开材料与题目版本不匹配")
         spec = binding.spec
-        if not spec or "paper-resource:" + digest(spec) != stage.resource_ref:
+        if (
+            not isinstance(spec, dict)
+            or spec.get("task_version") != stage.task_version
+            or not spec.get("image_ref")
+            or "paper-resource:" + digest(spec) != stage.resource_ref
+        ):
             raise HTTPException(409, f"第 {ordinal} 题的工作区配置与题目版本不匹配")
         image = spec["image_ref"]
         if image not in checked:
