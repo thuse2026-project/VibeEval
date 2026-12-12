@@ -142,17 +142,26 @@ def exam_state(db, session_id, paper_rules=None):
     attempt = db.scalar(
         select(ExamFlowAttempt).where(ExamFlowAttempt.session_id == session_id)
     )
+    return current_grading(
+        attempt,
+        lambda sid: db.get(StageGradingJob, sid),
+        lambda definition: lookup_rule(db, paper_rules or {}, definition),
+    )
+
+
+def current_grading(attempt, job_for, rule_for):
+    """Use the same review, basis and policy checks for a page of rooms and for one exam."""
     stages = attempt.state_json["stages"]
     custom = attempt.state_json.get("definition", {}).get("key") == "r2-custom-paper"
     rows = []
     for stage in stages:
         sid = (stage.get("receipt") or {}).get("id")
-        job = db.get(StageGradingJob, sid) if sid else None
+        job = job_for(sid) if sid else None
         review = job.components.get("examiner_review") if job else None
         binding_changed = False
         if custom and review:
             definition = stage["definition"]
-            rule = lookup_rule(db, paper_rules or {}, definition)
+            rule = rule_for(definition)
             binding_changed = (
                 rule is None
                 or review.get("marking_rule_hash") != rule.fingerprint

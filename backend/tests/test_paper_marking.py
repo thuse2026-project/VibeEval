@@ -206,6 +206,12 @@ class PaperMarkingTests(unittest.TestCase):
             partial = materials(a)["exam"]
             self.assertEqual([r["score"] for r in partial["stages"]], [85, None])
             self.assertEqual(publish(partial["revision"]).status_code, 409)
+            rooms = "/api/v1/admin/r2/rooms"
+            progress = client.get(f"{rooms}/{room_id}").json()["grading"]
+            self.assertEqual(progress["graded"], 1)
+            self.assertFalse(progress["published"])
+            self.assertIsNone(progress["published_total"])
+            self.assertEqual(progress["review_submission_id"], ids[1])
             self.assertEqual(review(a, 7).json()["final"], 86)
             ready = materials(b)["exam"]
             self.assertEqual(ready["total"], 171)
@@ -223,6 +229,8 @@ class PaperMarkingTests(unittest.TestCase):
             )
             self.assertTrue(grade["published"])
             self.assertEqual(grade["graded"], 2)
+            self.assertEqual(grade["published_total"], 171)
+            self.assertEqual(client.get(f"{rooms}/{room_id}").json()["grading"], grade)
 
     def test_single_stage_requires_current_bindings_and_preserves_cap(self):
         with patch.dict(

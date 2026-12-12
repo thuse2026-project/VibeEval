@@ -25,10 +25,13 @@ from app.db.models import (
     AgentOperation,
     AgentScope,
     ExamFlowAttempt,
+    ExamGradePublication,
     ExaminerRoom,
     ExaminerRoomReview,
     ExamSession,
     Invitation,
+    PaperVersionBinding,
+    StageGradingJob,
 )
 from app.exam_flow.types import ExamDefinition, digest
 from app.exams.postgres import PostgresEntryStore
@@ -173,6 +176,105 @@ class CreateRoom(BaseModel):
         return self
 
 
+def attach_grading(db, pairs, rules):
+    """Batch only the grading data used by completed rooms on this examiner's page."""
+    from app.admin.four_stage import current_grading
+
+    eligible = [
+        (item, attempt)
+        for item, attempt in pairs
+        if item["exam_status"] == "completed"
+        and attempt is not None
+        and attempt.state_json["definition"]["key"]
+        in ("r2-four-stage", "r2-custom-paper")
+    ]
+    if not eligible:
+        return
+    sessions = [attempt.session_id for _, attempt in eligible]
+    publications = {
+        row.session_id: row.record
+        for row in db.scalars(
+            select(ExamGradePublication).where(
+                ExamGradePublication.session_id.in_(sessions)
+            )
+        )
+    }
+    receipts, versions = set(), set()
+    for _, attempt in eligible:
+        for stage in attempt.state_json["stages"]:
+            if attempt.session_id not in publications:
+                receipts.add(stage["receipt"]["id"])
+            definition = stage["definition"]
+            if definition.get("grading_ref", "").startswith("paper-rule:"):
+                versions.add(definition["question_version_id"])
+    jobs = (
+        {
+            row.submission_id: row
+            for row in db.scalars(
+                select(StageGradingJob).where(
+                    StageGradingJob.submission_id.in_(receipts)
+                )
+            )
+        }
+        if receipts
+        else {}
+    )
+    bindings = (
+        {
+            row.question_version_id: row
+            for row in db.execute(
+                select(
+                    PaperVersionBinding.question_version_id,
+                    PaperVersionBinding.stage,
+                    PaperVersionBinding.marking,
+                ).where(PaperVersionBinding.question_version_id.in_(versions))
+            )
+        }
+        if versions
+        else {}
+    )
+    resolved = {}
+
+    def rule_for(definition):
+        key = (definition["question_version_id"], definition["grading_ref"])
+        if key not in resolved:
+            resolved[key] = lookup_rule(db, rules, definition, bindings=bindings)
+        return resolved[key]
+
+    for item, attempt in eligible:
+        publication = publications.get(attempt.session_id)
+        state = (
+            publication
+            if publication is not None
+            else current_grading(attempt, jobs.get, rule_for)
+        )
+        stages = state["stages"]
+        if not stages:
+            continue
+        target = next((s for s in stages if s.get("score") is None), stages[0])
+        review_id = target.get("submission_id")
+        if review_id and attempt.state_json["definition"]["key"] == "r2-custom-paper":
+            source = next(
+                (
+                    s
+                    for s in attempt.state_json["stages"]
+                    if s["receipt"]["id"] == review_id
+                ),
+                None,
+            )
+            if source is None or rule_for(source["definition"]) is None:
+                review_id = None
+        item["grading"] = {
+            "graded": sum(s.get("score") is not None for s in stages),
+            "total": len(stages),
+            "published": publication is not None,
+            "published_total": publication.get("total") if publication else None,
+            "needs_review": publication is None
+            and any(s.get("needs_review") and s.get("score") is None for s in stages),
+            "review_submission_id": review_id,
+        }
+
+
 @router.get("")
 def list_rooms(
     request: Request,
@@ -190,6 +292,21 @@ def list_rooms(
         query = room_query(examiner)
         if q:
             query = query.where(Invitation.candidate_name.icontains(q, autoescape=True))
+        # Keep the receipt check in exam_status. Reduce the number of unrelated
+        # attempts fetched when the examiner filters a large list by status.
+        if status in ("invited", "expired"):
+            query = query.where(
+                ExamSession.session_id.is_(None),
+                Invitation.expires_at <= now
+                if status == "expired"
+                else Invitation.expires_at > now,
+            )
+        elif status == "completed":
+            query = query.where(
+                ExamFlowAttempt.state_json["status"].astext == "completed"
+            )
+        elif status in ("admitted", "in_progress"):
+            query = query.where(ExamSession.session_id.is_not(None))
         if cursor:
             previous = db.get(ExaminerRoom, cursor)
             if previous is None or previous.creator != examiner.username:
@@ -202,46 +319,16 @@ def list_rooms(
             ExaminerRoom.created_at.desc(), ExaminerRoom.room_id.desc()
         )
         rows = []
+        completed = []
         for row in db.execute(query.execution_options(yield_per=100)):
             item = summary(row, now)
             if not status or item["exam_status"] == status:
                 rows.append(item)
-            if len(rows) > limit:
-                break
-        from app.admin.four_stage import exam_state
-
-        for item in rows[:limit]:
-            if item["exam_status"] != "completed":
-                continue
-            _, _, session, attempt = room_row(db, item["id"], examiner)
-            if attempt.state_json["definition"]["key"] not in (
-                "r2-four-stage",
-                "r2-custom-paper",
-            ):
-                continue
-            grading_state = exam_state(
-                db, session.session_id, request.app.state.paper_rules
-            )
-            stages = grading_state["stages"]
-            target = next((s for s in stages if s["score"] is None), stages[0])
-            review_id = target["submission_id"]
-            if attempt.state_json["definition"]["key"] == "r2-custom-paper":
-                target_stage = next(
-                    s
-                    for s in attempt.state_json["stages"]
-                    if s["receipt"]["id"] == review_id
-                )
-                d = target_stage["definition"]
-                if lookup_rule(db, request.app.state.paper_rules, d) is None:
-                    review_id = None
-            item["grading"] = {
-                "graded": sum(s["score"] is not None for s in stages),
-                "total": len(stages),
-                "published": grading_state["publication"] is not None,
-                "needs_review": grading_state["publication"] is None
-                and any(s["needs_review"] and s["score"] is None for s in stages),
-                "review_submission_id": review_id,
-            }
+                if len(rows) > limit:
+                    break
+                if item["exam_status"] == "completed":
+                    completed.append((item, row[3]))
+        attach_grading(db, completed, getattr(request.app.state, "paper_rules", {}))
     return {
         "items": rows[:limit],
         "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
@@ -390,6 +477,9 @@ def detail(room_id: str, request: Request, examiner=Depends(current_session)):
         row = room_row(db, room_id, examiner)
         item = summary(row, int(time.time()))
         attempt = row[3]
+        attach_grading(
+            db, [(item, attempt)], getattr(request.app.state, "paper_rules", {})
+        )
         stages = attempt.state_json["stages"] if attempt else []
         return {
             **item,
@@ -424,10 +514,20 @@ def scores(request, stage, db, session_id):
         rules = request.app.state.paper_rules
         exam = exam_state(db, session_id, rules)
         result = next(
-            row
-            for row in exam["stages"]
-            if row["submission_id"] == stage["receipt"]["id"]
+            (
+                row
+                for row in exam["stages"]
+                if row.get("submission_id") == stage["receipt"]["id"]
+            ),
+            None,
         )
+        if result is None:
+            return {
+                "state": "pending",
+                "final": None,
+                "message": "历史成绩缺少对应回执，可查看封存答卷。",
+            }
+
         definition = stage["definition"]
         if mode == "r2-custom-paper" and lookup_rule(db, rules, definition) is None:
             return {

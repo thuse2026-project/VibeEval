@@ -1028,6 +1028,10 @@ class BindingTests(unittest.TestCase):
         )
         self.assertTrue(item["grading"]["published"])
         self.assertFalse(item["grading"]["needs_review"])
+        self.assertEqual(item["grading"]["published_total"], 299)
+        detail = admin.get(rooms + "/" + item["id"])
+        detail.raise_for_status()
+        self.assertEqual(detail.json()["grading"], item["grading"])
         for submission, questions, answers in submissions:
             result = admin.post(
                 f"/api/v1/admin/r2/submissions/{submission}/four-stage/materials"
