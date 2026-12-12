@@ -44,6 +44,40 @@ test('a plugin programming question selects the coding workspace by kind, not by
   await expect(page.locator('.r2-verification')).toHaveCount(0)
 })
 
+test('both authored Datasette kinds send only the server-selected public test and omit fixed-paper probes', async ({ page }) => {
+  for (const [index, kind] of ['feature_extension', 'bug_fix'].entries()) {
+    await page.unrouteAll()
+    const stage = { id: 'stage-' + index, key: 'item-' + (index + 1), kind, title: '动态编程题', status: 'active', receipt: null }
+    const phase = 'phase-' + index
+    const path = '/api/v2/phases/' + phase
+    const state = attempt(stage, [stage], phase, ['read_repository', 'write_repository', 'use_terminal'])
+    state.current_phase.public_test_profile = 'datasette_unittest_v1'
+    state.next_action = 'finish_phase'
+    await mockEntry(page, state, {
+      [path + '/files']: { files: [{ path: 'README.md', readonly: true }, { path: 'tests/test_public.py', readonly: true }] },
+      [path + '/questions']: { items: [{ body: '动态编程题' }] },
+      [path + '/file']: { path: 'README.md', content: '# 编程任务', version: 1 },
+    })
+    await page.routeWebSocket('**/terminal', () => {})
+    const requests = []
+    await page.route('**/test-run', route => {
+      requests.push([new URL(route.request().url()).pathname, route.request().method(), route.request().postDataJSON()])
+      return route.fulfill({ json: { run_id: phase, status: 'failed', exit_code: 1, output: 'FAILED ' + phase,
+        output_truncated: false, code_version: 'a'.repeat(64), evidence_recorded: true } })
+    })
+    await page.goto('/r2-workspace')
+    await expect(page.locator('.editor-file-status')).toContainText('README.md')
+    await page.getByRole('button', { name: '运行并记录测试' }).click()
+    const panel = page.locator('.r2-verification')
+    await expect(panel).toContainText('FAILED ' + phase)
+    await expect(panel).toContainText('测试未通过')
+    await expect(panel).not.toContainText('复现业务行为')
+    await expect(panel.getByRole('button', { name: '查看公开测试' })).toBeVisible()
+    await expect(panel.getByRole('button', { name: '打开回归测试' })).toHaveCount(0)
+    expect(requests).toEqual([[path + '/test-run', 'POST', {}]])
+  }
+})
+
 test('a plugin reading question selects the reading workspace with an arbitrary key', async ({ page }) => {
   const stage = { id: 'read-stage', key: 'repo-v7', kind: 'repository_understanding', ordinal: 1, title: '阅读新仓库', status: 'active', receipt: null }
   const state = attempt(stage, [stage], 'read-phase', ['read_repository', 'edit_notes', 'read_notes'])

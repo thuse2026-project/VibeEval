@@ -607,6 +607,10 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(
             candidate.post(run, json={"command": "from package"}).status_code, 422
         )
+        with patch.object(self.sandbox, "run_command", None):
+            unavailable = candidate.post(run, json={})
+            self.assertEqual(unavailable.status_code, 503)
+            self.assertIn("TEST_RUN_UNAVAILABLE", unavailable.text)
         result = candidate.post(run, json={})
         result.raise_for_status()
         self.assertEqual(

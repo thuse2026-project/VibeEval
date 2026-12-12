@@ -17,6 +17,10 @@ from examples import r2_exam
 
 
 class PaperPreviewSandbox(Sandbox):
+    # The base test double echoes commands with exit code zero. In a browser
+    # preview report the runner as unavailable rather than certifying a pass.
+    run_command = None
+
     def __init__(self, release_files):
         super().__init__()
         self.releases = {

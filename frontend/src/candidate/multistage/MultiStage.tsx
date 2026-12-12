@@ -199,6 +199,8 @@ function CodeStage({ state, modelReady, refresh, remaining }: {
       setLoadingPath(null)
     }
   }
+  const serverTest = state.current_phase.public_test_profile === 'datasette_unittest_v1'
+  const legacyTask = state.current_stage.key ?? ''
   const terminalAvailable = files.length > 0 && remaining > 0 && state.capabilities.includes('use_terminal')
   return <div className="candidate-workspace workspace-active r2-workspace">
     {error && <div className="workspace-alert" role="alert">{error}<button onClick={() => setError('')}>关闭</button></div>}
@@ -239,8 +241,10 @@ function CodeStage({ state, modelReady, refresh, remaining }: {
         </section>}
         {!taskDocument && <pre>{question || '正在读取题目…'}</pre>}
       </div>}
-      verification={state.current_stage.key && hasDatasetteVerification(state.current_stage.key) ? (openTerminal, selectFile, panel) =>
-        <DatasetteVerification panel={panel} phaseId={phase} task={state.current_stage.key!} disabled={locked || !terminalAvailable}
+      verification={serverTest || hasDatasetteVerification(legacyTask) ? (openTerminal, selectFile, panel) =>
+        <DatasetteVerification panel={panel} phaseId={phase} task={legacyTask} serverTest={serverTest}
+          hasRegressionFile={!serverTest || files.some(file => file.path === 'tests/test_candidate.py' && !file.readonly)}
+          disabled={locked || !terminalAvailable}
           flush={() => queue.flush()} openTerminal={openTerminal} openFile={selectFile} onRunningChange={setTestRunning} /> : undefined}
       agentScope={remaining > 0 && state.capabilities.includes('use_agent') ? phase : null}
       initialAgentOpen={state.capabilities.includes('use_agent')}
