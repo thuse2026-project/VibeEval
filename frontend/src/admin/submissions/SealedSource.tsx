@@ -59,7 +59,15 @@ const SourceText = memo(function SourceText({ file, wrap, range }: {
 });
 
 export function SealedSource({ files, changes, hash, path, setPath, range }: Props) {
-  const [wrap, setWrap] = useState(false);
+  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 600px)').matches);
+  const [manualWrap, setManualWrap] = useState<boolean | null>(null);
+  const wrap = manualWrap ?? compact;
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 600px)');
+    const resize = () => setCompact(query.matches);
+    query.addEventListener('change', resize);
+    return () => query.removeEventListener('change', resize);
+  }, []);
   const changed = useMemo(() => new Map(changes?.map(item => [item.path, item])), [changes]);
   // Some older manifests cover only the README. Prefer source without claiming it was edited.
   const file = files.find(f => f.path === path) ?? files.find(f => changed.has(f.path))
@@ -76,7 +84,7 @@ export function SealedSource({ files, changes, hash, path, setPath, range }: Pro
       </select>
     </label>
     <div className="review-source-tools">
-      <label><input type="checkbox" checked={wrap} onChange={event => setWrap(event.target.checked)} />自动换行</label>
+      <label><input type="checkbox" checked={wrap} onChange={event => setManualWrap(event.target.checked)} />自动换行</label>
       {hash && <details className="review-hash"><summary>代码摘要</summary><code>{hash}</code></details>}
     </div>
     {change?.diff ? <EvidenceDiff key={file.path} diff={change.diff}

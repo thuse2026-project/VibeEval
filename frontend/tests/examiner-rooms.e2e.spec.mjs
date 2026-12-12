@@ -398,11 +398,12 @@ test('an imported version is located without changing the draft or losing the pr
   await page.getByRole('link', { name: /新题/ }).click();
   await page.getByRole('link', { name: '在组卷中查看 新题' }).click();
   await expect(page.getByText('新导入的题面')).toBeVisible();
-  await expect(btn('添加 新题')).toHaveCount(1);
+  await expect(btn('添加 新题 · 版本 new-v2')).toHaveCount(1);
+  await expect(btn('添加 新题 · 版本 new-v1')).toHaveCount(0);
   await expect(page.getByLabel('考生姓名')).toHaveValue('田雨');
   const order = page.getByLabel('本场题序').getByRole('listitem');
   await expect(order).toHaveCount(1);
-  await btn('添加 新题').click();
+  await btn('添加 新题 · 版本 new-v2').click();
   await btn('恢复原筛选').click();
   await expect(page.getByLabel('搜索题目')).toHaveValue('原先');
   await expect(order).toHaveCount(2);
@@ -519,4 +520,38 @@ test('an archived ZIP retries only its original version, keeps an unrelated file
   await expect(page.getByLabel('考生姓名')).toHaveValue('原卷考生');
   await expect(page.getByLabel('本场题序')).toContainText(q.title);
   expect(new URL(page.url()).searchParams.get('draft')).toBe(draft);
+});
+
+test('same title and source use disambiguated version hints through filtering, reorder and creation', async ({ page }) => {
+  const versions = ['abcdf1181402', 'abcdf1181533'].map(id => 'authq_' + id + '0'.repeat(52));
+  const questions = versions.map(question_version_id => ({ question_version_id,
+    title: '表操作审阅', kind: 'code_review', import_status: 'ready', repository_id: 'TinyDB', source_commit: 'd'.repeat(40) }));
+  const created = room('同名题验收');
+  let body;
+  await openRooms(page, (route, url) => {
+    if (url.pathname.endsWith('/questions')) return route.fulfill({ json: { items: questions } });
+    if (route.request().method() === 'POST') {
+      body = route.request().postDataJSON();
+      return route.fulfill({ json: { room: created, token: 'fixture-version', entry_url: '/entry' } });
+    }
+    return route.fulfill({ json: { items: [], next_cursor: null, meta } });
+  });
+  const btn = name => page.getByRole('button', { name, exact: true });
+  await page.getByRole('link', { name: '题库' }).click();
+  await page.getByLabel('搜索题目').fill('1533');
+  await expect(page.locator('.bank-items li')).toHaveCount(1);
+  await btn('用这道题组卷 表操作审阅 · 版本 abcdf1181533').click();
+  await btn('添加 表操作审阅 · 版本 abcdf1181402').click();
+  await page.getByLabel('仓库范围').selectOption('true');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await btn('上移 表操作审阅 · 版本 abcdf1181402').click();
+  await page.reload();
+  await expect(page.getByLabel('本场题序').locator('summary')).toHaveText([/版本 abcdf1181402/, /版本 abcdf1181533/]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await page.getByLabel('考生姓名').fill(created.candidate_name);
+  await page.getByLabel(/入场截止/).fill(new Date(Date.now() + 86400000).toISOString().slice(0, 10) + 'T12:00');
+  await btn('生成凭证').click();
+  await expect.poll(() => body?.paper).toEqual({
+    items: versions.map(question_version_id => ({ question_version_id })), same_repository_only: true,
+  });
 });

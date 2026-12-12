@@ -4,7 +4,7 @@ import { ApiError } from '../../shared/api';
 import { renderMarkdown } from '../../shared/markdown';
 import { request } from './roomModel';
 import { authoringUrl, bankUrl, readFilter, saveFilter, type Question, type Scope } from './paperDraft';
-import { bindingMessage, questionKinds as kinds, questionStatuses as statuses } from './questionLabels';
+import { bindingMessage, questionKinds as kinds, questionStatuses as statuses, versionHints } from './questionLabels';
 
 export function VersionInfo({ question: q }: { question: Question }) {
   return <dl className="version-info">
@@ -132,6 +132,7 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
   const matches = current?.items.filter(q => locate ? q.question_version_id === locate : (!kind || q.kind === kind) && (!status || q.import_status === status)
     && [q.title, q.repository_name, q.repository_id, q.question_id, q.question_version_id, q.source_commit, kinds[q.kind]]
       .some(field => field?.toLowerCase().includes(term))) ?? [];
+  const hintFor = versionHints([...(current?.items ?? []), ...selected]);
   const clear = () => update({ search: '', kind: '', status: '' });
   const full = selected.length >= 16;
   return <div className={'question-catalogue' + (readyOnly ? ' chooser' : '')}>
@@ -180,13 +181,15 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
         <ul className="bank-items" aria-label={readyOnly ? '可选题目' : '题目列表'}>{matches.map(q => {
           const id = q.question_version_id;
           const open = expanded === id;
+          const hint = hintFor(q);
+          const name = hint ? q.title + ' · ' + hint : q.title;
           const count = selected.filter(item => item.question_version_id === id).length;
           const selectable = q.import_status === 'ready';
           return <li key={id}>
             <div className="bank-line">
-              <button type="button" className="question-title" aria-label={'题目版本 ' + q.title} aria-expanded={open}
+              <button type="button" className="question-title" aria-label={'题目版本 ' + name} aria-expanded={open}
                 onClick={() => setExpanded(open ? '' : id)}>
-                <span>{q.title}</span><WorkspaceIcon name="collapse" />
+                <span>{q.title}{hint && <small className="variant-note">{hint}</small>}</span><WorkspaceIcon name="collapse" />
               </button>
               <span className="bank-kind">{kinds[q.kind] ?? q.kind}</span>
               <span className="bank-repo">{q.repository_name || q.repository_id}</span>
@@ -196,7 +199,7 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
               <div className="bank-add">
                 {count > 0 && <small>已选 {count} 次</small>}
                 <button type="button" className="text-action" disabled={full || !selectable || blocked[id]}
-                  aria-label={action + ' ' + q.title} onClick={() => onSelect(q)}>
+                  aria-label={action + ' ' + name} onClick={() => onSelect(q)}>
                   {readyOnly && <WorkspaceIcon name="add" />}{readyOnly ? '添加' : action === '加入当前试卷' ? '加入本卷' : '组卷'}
                   {!readyOnly && <WorkspaceIcon name="forward" />}
                 </button>

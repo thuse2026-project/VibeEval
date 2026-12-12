@@ -393,7 +393,7 @@ for (const outcome of ['same', 'other', 'revised', 'published']) {
 
 test('an unavailable objective can be retried without turning it into zero and citations open the original lines', async ({ page }) => {
   let recovered = false;
-  const short = 'a = 1\r\nb = 2\r\nc = 3\r\n';
+  const short = 'a = 1\r\nb = 2\r\nc = 3  # ' + 'very_long_content'.repeat(15) + '\r\n';
   const large = 'line\n'.repeat(5100) + 'last line';
   const ref = (path, first_line, last_line) => ({ path, first_line, last_line });
   await page.route('**/api/v1/admin/**', route => {
@@ -441,6 +441,12 @@ test('an unavailable objective can be retried without turning it into zero and c
   await page.getByLabel('查看冻结文件').selectOption('a.py');
   await expect(cited).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });
+  const wrap = page.getByLabel('自动换行');
+  await expect(wrap).toBeChecked();
+  await expect.poll(() => source.evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+  expect(await source.textContent()).toBe(short);
+  await wrap.uncheck();
+  expect(await source.evaluate(e => e.scrollWidth - e.clientWidth)).toBeGreaterThan(100);
   await page.getByRole('button', { name: /^a\.py · 第 5/ }).click();
   await expect(page.getByText(/找不到引用行/)).toBeVisible();
   await page.getByRole('button', { name: /^a\.py · 第 2/ }).click();

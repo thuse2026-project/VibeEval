@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../shared/api';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { composeUrl, bankUrl, roomsPath } from './paperDraft';
-import { bindingMessage, questionKinds as kinds, questionStatuses } from './questionLabels';
+import { bindingMessage, questionKinds as kinds, questionStatuses, versionHints } from './questionLabels';
 import { minute } from './roomModel';
 import './examiner-rooms.css';
 
@@ -29,7 +29,7 @@ async function transfer(path: string, file?: Blob) {
   try {
     return await fetch(`${base}/${authoring}/${path}`, {
       method: file ? 'POST' : 'GET',
-      credentials: 'same-origin',
+      credentials: 'same-origin', cache: 'no-store',
       headers: { 'X-VibeEval-Request': '1', ...(file && { 'Content-Type': 'application/zip' }) },
       body: file,
       signal: AbortSignal.timeout(15000),
@@ -70,6 +70,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
   const homeView = params.get('view') === 'imports' ? 'questions' : 'tasks';
   const version = homeView === 'questions' ? params.get('locate') : null;
   const imports = (home?.questions ?? []).filter(item => !version || item.question_version_id === version);
+  const hintFor = versionHints(task?.items ?? home?.questions ?? []);
   const [recordKey, setRecordKey] = useState('');
   const [fileName, setFileName] = useState('');
   const [reload, setReload] = useState(0);
@@ -257,7 +258,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
         {imports.length ? <ul>{imports.map(item => <li key={`${item.task_id}/${item.item_key}`}>
           <a href={`${page}/${item.task_id}${recordsQuery}`}>
             <span><strong>{item.title}</strong>
-              <small>{kinds[item.kind]} · {item.repository}
+              <small>{[kinds[item.kind], item.repository, hintFor(item)].filter(Boolean).join(' · ')}
                 {createdAt.has(item.task_id) && ' · 任务创建于 ' + createdAt.get(item.task_id)}
               </small>
             </span>
@@ -305,13 +306,13 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
           <div className="import-heading">
             {item.selectable && item.question_version_id
               ? <a className="import-locate" href={locate(item.question_version_id)}
-                aria-label={(fromPaper ? '在组卷中查看 ' : '在题库中查看 ') + item.title}>
+                aria-label={(fromPaper ? '在组卷中查看 ' : '在题库中查看 ') + [item.title, hintFor(item)].filter(Boolean).join(' · ')}>
                 <strong>{item.title || item.item_key}</strong><WorkspaceIcon name="forward" />
               </a> : <strong>{item.title || item.item_key}</strong>}
             <span className="import-state" data-status={item.status === 'failed' ? 'failed' : item.selectable ? 'ready' : item.binding_status ?? 'pending'}>
               {item.status === 'imported' && '已入库 · '}{importLabel(item)}
             </span></div>
-          <small>{[kinds[item.kind], item.repository].filter(Boolean).join(' · ')}</small>
+          <small>{[kinds[item.kind], item.repository, hintFor(item)].filter(Boolean).join(' · ')}</small>
           {item.status === 'failed' && <p>{item.message}</p>}
           {item.status === 'imported' && !item.selectable && <p>{bindingMessage(item.message)}</p>}
           {(item.source_version || item.question_version_id || item.item_key) && <details className="question-version"><summary>版本信息</summary>

@@ -32,3 +32,28 @@ export function bindingMessage(message?: string) {
     default: return message;
   }
 }
+
+type VersionedTitle = { title: string; question_version_id: string | null };
+
+// Different versions may have the same title and even the same upstream commit.
+// Show a short discriminator only for ambiguous titles. Repeating a version is valid.
+export function versionHints(items: VersionedTitle[]) {
+  const groups = new Map<string, Set<string>>();
+  const hints = new Map<string, string>();
+  for (const { title, question_version_id: id } of items) {
+    if (!id || !title) continue;
+    const group = groups.get(title) ?? new Set<string>();
+    group.add(id);
+    groups.set(title, group);
+  }
+  for (const ids of groups.values()) {
+    if (ids.size < 2) continue;
+    const keys = [...ids].map(id => [id, id.replace(/^authq_(?=[a-f0-9]{64}$)/, '')] as const);
+    // Use a common length within the group, including when prefixes collide.
+    let length = 8;
+    while (length < 16 && new Set(keys.map(([, key]) => key.slice(0, length))).size !== ids.size) length += 4;
+    const unique = new Set(keys.map(([, key]) => key.slice(0, length))).size === ids.size;
+    for (const [id, key] of keys) hints.set(id, '版本 ' + (unique ? key.slice(0, length) : id));
+  }
+  return (item: VersionedTitle) => hints.get(item.question_version_id ?? '') ?? '';
+}

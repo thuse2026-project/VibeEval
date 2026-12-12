@@ -17,6 +17,7 @@
   border: 0; background: transparent; text-align: left; justify-content: start;
   padding: 0; width: fit-content; font-size: var(--text-15); font-weight: 600;
 }
+.question-title .variant-note { display: block; color: var(--muted); font-size: var(--text-13); font-weight: 400; margin-top: 2px; }
 .question-title svg, .chosen-question small svg { color: var(--muted); width: 14px; }
 .question-title[aria-expanded=true] svg, .chosen-question[open] svg { transform: rotate(180deg); }
 .bank-repo, .bank-kind { color: var(--muted); }
@@ -132,6 +133,8 @@
 .chosen-question summary { display: block; }
 .chosen-question summary:hover { color: var(--accent); }
 .chosen-question small { display: flex; align-items: center; gap: 4px; margin-top: 3px; }
+.chosen-question small span, .question-title > span { min-width: 0; overflow-wrap: anywhere; }
+.chosen-meta { display: flex; flex-wrap: wrap; column-gap: .8em; }
 .chosen-question .version-info { padding: 10px 0 4px; }
 .paper-order li[data-conflict=true] small { color: var(--danger); }
 .order-actions { display: flex; margin-top: 1px; }
