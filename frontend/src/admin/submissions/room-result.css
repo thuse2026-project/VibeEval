@@ -66,8 +66,4 @@
   .dossier-heading .dossier-score { width: 100%; }
   .dossier-heading .dossier-score a { margin-left: auto; }
   .examiner-content .score-note { text-align: left; }
-  .room-dossier .question-markdown table { display: table; }
-  .room-dossier .question-markdown thead { position: static; clip-path: none; }
-  .room-dossier .question-markdown tbody { display: table-row-group; }
-  .room-dossier .question-markdown tr { display: table-row; }
 }

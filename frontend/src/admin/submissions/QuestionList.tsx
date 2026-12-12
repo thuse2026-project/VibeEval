@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { ApiError } from '../../shared/api';
 import { renderMarkdown } from '../../shared/markdown';
@@ -19,6 +19,50 @@ type Detail = Question & {
   phases?: { title: string; duration_seconds: number }[];
   questions?: { title: string; body: string }[];
 };
+
+function PromptPreview({ questions, title, records }: {
+  questions: NonNullable<Detail['questions']>; title: string; records: ReactNode;
+}) {
+  const preview = useRef<HTMLElement>(null);
+  const reader = useRef<HTMLDialogElement>(null);
+  const [long, setLong] = useState(false);
+  const [reading, setReading] = useState(false);
+  const content = useMemo(() => questions.map((q, index) => <article key={index}>
+    {questions.length > 1 && <h3>{q.title}</h3>}
+    <div dangerouslySetInnerHTML={renderMarkdown(q.body, true)} />
+  </article>), [questions]);
+
+  useEffect(() => {
+    const element = preview.current;
+    if (!element) return;
+    const measure = () => setLong(element.scrollHeight > element.clientHeight + 1 ||
+      element.scrollWidth > element.clientWidth + 1);
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    for (const article of element.children) observer.observe(article);
+    measure();
+    return () => observer.disconnect();
+  }, [questions]);
+  useEffect(() => {
+    if (reading && reader.current && !reader.current.open) reader.current.showModal();
+  }, [reading]);
+
+  return <>
+    {(records || long || reading) && <div className="bank-recovery">
+      {(long || reading) && <button className="text-action" type="button" aria-haspopup="dialog" onClick={() => setReading(true)}>
+        <WorkspaceIcon name="book" />阅读完整题面
+      </button>}
+      {records}
+    </div>}
+    <section className="bank-prompt" tabIndex={0} ref={preview} aria-label="公开题面">{content}</section>
+    {reading && <dialog ref={reader} className="prompt-reader" aria-label={title} onClose={() => setReading(false)}>
+      <header><strong>{title}</strong>
+        <button type="button" className="text-action" onClick={() => reader.current?.close()}><WorkspaceIcon name="close" />关闭</button>
+      </header>
+      <section className="bank-prompt" tabIndex={0} aria-label="完整题面">{content}</section>
+    </dialog>}
+  </>;
+}
 
 function QuestionDetail({ item, onExpired, block, records }: {
   item: Question; records: string | null; onExpired: () => void; block: (version: string, value: boolean) => void;
@@ -52,6 +96,7 @@ function QuestionDetail({ item, onExpired, block, records }: {
   if (!key) return <VersionInfo question={item} />;
   const prompts = detail?.questions ?? [];
   const hint = bindingMessage(detail?.message);
+  const recordLink = records && <a href={records}>查看对应入库记录 <WorkspaceIcon name="forward" /></a>;
   return <div className="question-detail">
     {error ? <div className="room-error"><p role="alert">{error}</p>
       <button type="button" onClick={() => { setError(''); setRevision(n => n + 1); }}>重试读取详情</button>
@@ -60,16 +105,8 @@ function QuestionDetail({ item, onExpired, block, records }: {
         {detail.phases.map((p, i) => <span key={i}>{p.title} · {p.duration_seconds % 60
           ? p.duration_seconds + ' 秒' : p.duration_seconds / 60 + ' 分钟'}</span>)}
       </div>}
-      {(hint || records) && <div className="bank-recovery">
-        {hint && <span>{hint}</span>}
-        {records && <a href={records}>查看对应入库记录 <WorkspaceIcon name="forward" /></a>}
-      </div>}
-      {!!prompts.length && <section className="bank-prompt" tabIndex={0} aria-label="公开题面">
-        {prompts.map((q, index) => <article key={index}>
-          {prompts.length > 1 && <h3>{q.title}</h3>}
-          <div dangerouslySetInnerHTML={renderMarkdown(q.body, true)} />
-        </article>)}
-      </section>}
+      {prompts.length ? <PromptPreview questions={prompts} title={item.title} records={recordLink} />
+        : (hint || records) && <div className="bank-recovery">{hint && <span>{hint}</span>}{recordLink}</div>}
     </>}
     <details open={!prompts.length && !!detail && status === 'ready'}>
       <summary>版本信息</summary><VersionInfo question={item} />

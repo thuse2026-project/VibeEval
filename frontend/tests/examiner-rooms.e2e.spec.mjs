@@ -690,3 +690,54 @@ test('a revision distinguishes identical content, a changed key and an unrelated
   }
   await expect(page.locator('.import-records li')).toHaveCount(2);
 });
+
+test('long public prompts open a focused reader without moving or submitting the current draft', async ({ page }) => {
+  const q = { question_id: 'review', question_version_id: 'v1', kind: 'code_review', repository_id: 'TinyDB',
+    source_commit: 'e'.repeat(40), import_status: 'ready', title: '审阅' + 'long'.repeat(25) };
+  const short = { ...q, question_id: 'short', question_version_id: 'v2', title: '短题面' };
+  const body = ['## 审阅任务', '正文 '.repeat(500), '| 操作 | 代码 |\n|---|---|\n| 写入 | insert |', '原题最后一段'].join('\n\n');
+  const calls = [];
+  await openRooms(page, (route, url) => {
+    if (route.request().method() === 'POST') calls.push(url.pathname);
+    if (url.pathname.endsWith('/questions')) return route.fulfill({ json: { items: [q, short] } });
+    if (url.pathname.endsWith('/versions/v1')) return route.fulfill({ json: { ...q, questions: [{ title: q.title, body }] } });
+    if (url.pathname.endsWith('/versions/v2')) return route.fulfill({ json: { ...short, questions: [{ title: short.title, body: '全部题面' }] } });
+    return route.fulfill({ json: { items: [], next_cursor: null, meta } });
+  });
+  const btn = name => page.getByRole('button', { name, exact: true });
+  await btn('自选组卷').click();
+  await btn('添加 短题面').click();
+  await page.getByLabel('考生姓名').fill('考生甲');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await btn('题目版本 短题面').click();
+  await expect(page.getByText('全部题面')).toBeVisible();
+  const open = btn('阅读完整题面');
+  await expect(open).toHaveCount(0);
+  await btn('题目版本 ' + q.title).click();
+  await open.scrollIntoViewIfNeeded();
+  await open.focus();
+  const original = await page.locator('.bank-prompt').innerText();
+  const y = await page.evaluate(() => window.scrollY);
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: q.title });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('columnheader', { name: '操作' })).toBeVisible();
+  const reader = dialog.getByRole('region', { name: '完整题面' });
+  expect(await reader.innerText()).toBe(original);
+  await reader.focus();
+  await page.keyboard.press('End');
+  await expect(dialog.getByText('原题最后一段')).toBeInViewport();
+  await expect(btn('关闭')).toBeInViewport();
+  expect(await reader.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(open).toBeFocused();
+  expect(await page.evaluate(() => window.scrollY)).toBe(y);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open.click();
+  await btn('关闭').click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByLabel('考生姓名')).toHaveValue('考生甲');
+  await expect(page.getByLabel('本场题序').getByRole('listitem')).toHaveCount(1);
+  expect(calls).toEqual([]);
+});
