@@ -24,3 +24,5 @@
   color: var(--muted); font-variant-numeric: tabular-nums; user-select: none;
 }
 .review-code [data-line]:hover { background: var(--wash); }
+.review-code [data-cited] { background: var(--wash); }
+.review-code [data-line][data-cited]::before { color: var(--accent); border-right: 2px solid currentColor; font-weight: 700; }

@@ -3,7 +3,7 @@ import { api, ApiError } from "../../shared/api";
 import { AnswerLayout } from "../../shared/components/AnswerLayout";
 import { archivePage, archiveUrl, minute, resultUrl, reviewUrl } from "./roomModel";
 import { draftProgress, reviewFields, storedReviewMatches, stageStatus, withRelations, type Criterion, type EventRef, type Evidence,
-  type EvidencePage, type Material, type ReviewDraft, type ReferenceTab } from "./reviewModel";
+  type EvidencePage, type Material, type ReviewDraft, type ReferenceTab, type SourceTarget } from "./reviewModel";
 import { ReviewBasis } from "./ReviewBasis";
 import { ReviewPrompt, ReviewReference, TaskPrompts } from "./ReviewReference";
 import { ReviewRubric } from "./ReviewRubric";
@@ -40,6 +40,7 @@ export default function FourStageReview({
     [cursor, setCursor] = useState<number | null>(0);
   const [reference, setReference] = useState<ReferenceTab>(() =>
     window.location.hash === "#examiner-assessment" ? "answers" : "questions");
+  const [source, setSource] = useState<SourceTarget>({ path: "" });
   const [compareId, setCompareId] = useState("");
   const [activePart, setActivePart] = useState("sealed-answer");
   const [conflict, setConflict] = useState(false);
@@ -305,6 +306,15 @@ export default function FourStageReview({
   const compare = (id: string) => {
     if (compareId !== id && !controlled) selectReference("answers", id);
   };
+  const adopt = (values: Record<string, string>) => {
+    const keys = Object.keys(values);
+    const replaces = keys.some(key => pending[key] || (scores[key] && Number(scores[key]) !== Number(values[key])));
+    if (replaces && !window.confirm("用 AI 建议替换已填写的对应分数或待复核标记？")) return;
+    setDirty(true);
+    setConfirm(false);
+    setScores(old => ({ ...old, ...values }));
+    setPending(old => ({ ...old, ...Object.fromEntries(keys.map(key => [key, false])) }));
+  };
   const part = (key: string) => activePart === key ? "location" : undefined;
   const next = exam.stages.find(stage => stage.submission_id && stage.submission_id !== sid && stage.score == null);
   const score = published ? publishedStage?.score : current?.score ?? (current?.needs_review ? null : review?.final);
@@ -328,6 +338,7 @@ export default function FourStageReview({
         </li>)}
       </ol>}
     </>} reference={<ReviewReference data={data} tab={reference} select={selectReference} target={compareId}
+      source={source} setSource={setSource}
       items={items} busy={busy} cursor={cursor} focusedSlice={focusedSlice}
       more={fromStart => void more(fromStart)} jump={id => void jumpToEvidence(id)} />}>
       <header className="review-paper-heading">
@@ -369,16 +380,11 @@ export default function FourStageReview({
           {!data.questions.length && <p className="flow-note">本题没有独立问答。</p>}
         </section>
         {showBreakdown && <ReviewBasis data={data} busy={busy} locked={locked}
+          openSource={target => { setSource(target); selectReference("files"); }}
           evaluate={() => void action(sid + "/evaluate", {}, true)}
           suggest={body => void action(path + "/suggest", body, true)}
           jump={id => void jumpToEvidence(id)}
-          adopt={values => {
-            if (dirty && !window.confirm("用 AI 建议替换已填写的对应分数？")) return;
-            setDirty(true);
-            setConfirm(false);
-            setScores(old => ({ ...old, ...values }));
-            setPending(old => ({ ...old, ...Object.fromEntries(Object.keys(values).map(k => [k, false])) }));
-          }} />}
+          adopt={adopt} />}
         <form id="examiner-assessment" tabIndex={-1}
             onChange={() => {
               setDirty(true);
@@ -421,9 +427,9 @@ export default function FourStageReview({
                 {progress.done > 0 && " · 小计 " + progress.sum + " 分"}
               </span>}
             </div>
-            {controlled && !published && <div className="review-process">
-              {objectiveWaiting && <p>客观评测完成后才能保存本题评定。</p>}
-              {!data.fixed_answers && <p>AI 问答分通过校验后才能保存最终评定。</p>}
+            {controlled && showBreakdown && (!published || process) && <div className="review-process">
+              {!published && objectiveWaiting && objective.status !== "infrastructure_failed" && <p>客观评测完成后才能保存本题评定。</p>}
+              {!published && !data.fixed_answers && <p>AI 问答分通过校验后才能保存最终评定。</p>}
               {process ? <><p>AI 过程建议：{process.score ?? "证据不足"}{process.score != null && " / 10"}</p>
                 {!!process.claims?.length && <ul>{process.claims.map((claim, index) =>
                   <li key={index}>{claim.text}{evidenceLinks(claim.evidence)}</li>
@@ -431,7 +437,8 @@ export default function FourStageReview({
                 {process.review_note && <p>{process.review_note}</p>}
                 {!process.claims && process.reason && <p>{process.reason}</p>}
                 {!process.claims && !!process.evidence?.length && <p>整段参考依据{evidenceLinks(process.evidence)}</p>}
-                {process.score != null && <button type="button" disabled={locked} onClick={() => { setScores({ "process.total": String(process.score) }); setPending({}); setDirty(true); setConfirm(false); }}>采用过程建议</button>}
+                {!published && process.score != null && <button type="button" disabled={locked || scoreWaiting}
+                  onClick={() => adopt({ "process.total": String(process.score) })}>采用过程建议</button>}
               </> : <button type="button" disabled={locked || partial} onClick={() => void action(path + "/suggest-process", {}, true)}>生成 AI 过程建议</button>}
             </div>}
 

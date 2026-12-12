@@ -13,3 +13,6 @@
 .examiner-frame .review-event > button { margin-block: 8px; }
 .examiner-frame .review-event p { margin: 5px 0; }
 .examiner-frame .review-event { overflow-wrap: anywhere; }
+.examiner-frame .review-run-id { margin-block: 7px; font-size: var(--text-13); }
+.examiner-frame .review-run-id summary { color: var(--accent); }
+.examiner-frame .review-run-id code { user-select: all; overflow-wrap: anywhere; }

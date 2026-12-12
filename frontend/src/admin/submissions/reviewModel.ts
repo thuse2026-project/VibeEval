@@ -36,6 +36,16 @@ type Proposal = {
   review_note?: string;
 };
 export type EventRef = { event_id: string };
+export type SourceTarget = { path: string; range?: { first: number; last: number } };
+
+export function fileCitation(value: unknown) {
+  if (!value || typeof value !== "object" || !("path" in value) ||
+      !("first_line" in value) || !("last_line" in value)) return null;
+  const { path, first_line: first, last_line: last } = value;
+  if (typeof path !== "string" || !path || typeof first !== "number" || typeof last !== "number" ||
+      !Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 1 || last < first) return null;
+  return { path, range: { first, last } };
+}
 type ProcessSuggestion = {
   score: number | null;
   reason?: string;

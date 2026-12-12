@@ -176,6 +176,13 @@ test('examiner can retry unavailable answer grading and save after it passes', a
   await expect(page.getByRole('spinbutton', { name: '过程分' })).toHaveValue('6');
   await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('核对依据');
   await expect(page.getByText('本题有未保存的修改')).toBeVisible();
+  const confirm = page.waitForEvent('dialog').then(async dialog => {
+    expect(dialog.type()).toBe('confirm');
+    expect(dialog.message()).toContain('替换');
+    await dialog.dismiss();
+  });
+  await Promise.all([confirm, page.getByRole('button', { name: '采用过程建议' }).click()]);
+  await expect(page.getByRole('spinbutton', { name: '过程分' })).toHaveValue('6');
   const leave = page.waitForEvent('dialog').then(async dialog => {
     expect(dialog.type()).toBe('beforeunload');
     await dialog.dismiss();
@@ -383,3 +390,60 @@ for (const outcome of ['same', 'other', 'revised', 'published']) {
     expect(attempts).toBe(1);
   });
 }
+
+test('an unavailable objective can be retried without turning it into zero and citations open the original lines', async ({ page }) => {
+  let recovered = false;
+  const short = 'a = 1\r\nb = 2\r\nc = 3\r\n';
+  const large = 'line\n'.repeat(5100) + 'last line';
+  const ref = (path, first_line, last_line) => ({ path, first_line, last_line });
+  await page.route('**/api/v1/admin/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/me')) return route.fulfill({ json: identity });
+    if (path.endsWith('/evaluate')) {
+      recovered = true;
+      return route.fulfill({ json: {} });
+    }
+    if (path.endsWith('/materials')) return route.fulfill({ json: {
+      metadata: { title: '封存代码引用', candidate_name: '演练', kind: 'code' }, revision: 'initial',
+      questions: [{ id: 'q1', title: '第1问', body: '说明验证依据' }], answers: { q1: '核对了边界' },
+      rubric: [{ key: 'q1.check', label: '验证依据' }], basis: {}, exam: reviewing,
+      files: [{ path: 'a.py', content: short }, { path: 'b.py', content: large }],
+      fixed_answers: { 'q1.check': 10 },
+      components: {
+        objective: recovered ? { status: 'completed', score: 0 } : { status: 'infrastructure_failed', score: null },
+        answers: { status: 'suggested', suggestion: { marks: [{ key: 'q1.check', score: 10, reason: '引用示例',
+          evidence: [ref('a.py', 2, 3), ref('b.py', 5101, 5101), ref('a.py', 5, 6), ref('lost.py', 1, 2), ref('x.py', -1, 1)] }] } },
+      },
+    } });
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto('/admin/r2/four/submission_edit');
+  const save = page.getByRole('button', { name: '保存本题评定' });
+  await expect(page.getByText(/评测服务未能完成测试/)).toBeVisible();
+  await expect(save).toBeDisabled();
+  await page.getByRole('button', { name: '重试客观评测' }).click();
+  await expect(save).toBeEnabled();
+  await expect(page.getByText('客观评测 · 0 / 70')).toBeVisible();
+  await expect(page.getByRole('button', { name: /客观评测/ })).toHaveCount(0);
+  await page.getByText('分项建议、理由与引用').click();
+  await expect(page.getByText('引用信息不完整')).toBeVisible();
+  await expect(page.getByText(/封存文件不可用/)).toBeVisible();
+  const source = page.locator('.review-code');
+  const cited = source.locator('[data-cited]');
+  await page.getByRole('button', { name: /^a\.py · 第 2/ }).click();
+  await expect(source).toBeFocused();
+  await expect(cited).toHaveCount(2);
+  expect(await source.textContent()).toBe(short);
+  await page.getByRole('button', { name: /^b\.py/ }).click();
+  await expect(cited).toBeInViewport();
+  await expect(cited).toHaveText('last line');
+  expect(await source.textContent()).toBe(large);
+  await page.getByLabel('查看冻结文件').selectOption('a.py');
+  await expect(cited).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: /^a\.py · 第 5/ }).click();
+  await expect(page.getByText(/找不到引用行/)).toBeVisible();
+  await page.getByRole('button', { name: /^a\.py · 第 2/ }).click();
+  await expect(cited.first()).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+});

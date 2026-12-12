@@ -36,6 +36,10 @@ export function EvidenceCard({ event, busy, jump, openFile }: {
     {typeof d.text === "string" && <div className="agent-markdown" dangerouslySetInnerHTML={renderMarkdown(d.text, true)} />}
     {command && <pre>{command}</pre>}
     {typeof d.exit_code === "number" && <small>退出码 {d.exit_code}</small>}
+    {event.kind === "test_run" && typeof d.code_version === "string" && <details className="review-run-id">
+      <summary>测试时的代码版本</summary><code>{d.code_version}</code>
+      {typeof d.run_id === "string" && <p>运行编号 <code>{d.run_id}</code></p>}
+    </details>}
     {output && <pre>{output}</pre>}
     {(d.truncated === true || d.output_truncated === true || d.stdout_preview_has_more === true || d.stderr_preview_has_more === true) && <small>已保存输出的预览</small>}
     {file && typeof d.diff !== "string" && <p>{file}</p>}

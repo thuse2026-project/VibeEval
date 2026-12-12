@@ -1,9 +1,9 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef } from "react";
 import { EvidenceCard } from "./EvidenceCard";
 import { renderMarkdown } from "../../shared/markdown";
 import { SealedSource } from "./SealedSource";
 import { SealedAnswer } from "./SealedAnswer";
-import type { Evidence, Material, ReferenceTab, ReviewQuestion } from "./reviewModel";
+import type { Evidence, Material, ReferenceTab, ReviewQuestion, SourceTarget } from "./reviewModel";
 
 export const ReviewPrompt = memo(function ReviewPrompt({ question }: { question: Pick<ReviewQuestion, "body"> }) {
   return <>
@@ -30,6 +30,8 @@ type Props = {
   tab: ReferenceTab;
   select: (tab: ReferenceTab) => void;
   target: string;
+  source: SourceTarget;
+  setSource: (source: SourceTarget) => void;
   busy: boolean;
   items: Evidence[];
   cursor: number | null;
@@ -38,8 +40,7 @@ type Props = {
   jump: (id: string) => void;
 };
 
-export function ReviewReference({ data, tab, select, target, busy, items, cursor, focusedSlice, more, jump }: Props) {
-  const [path, setPath] = useState("");
+export function ReviewReference({ data, tab, select, target, source, setSource, busy, items, cursor, focusedSlice, more, jump }: Props) {
   const { evidence, code_sha256: hash } = data.basis;
   const container = useRef<HTMLDivElement>(null);
   const tabs: [ReferenceTab, string][] = [];
@@ -78,12 +79,13 @@ export function ReviewReference({ data, tab, select, target, busy, items, cursor
       {focusedSlice && <button type="button" disabled={busy} onClick={() => more(true)}>从头查看完整过程</button>}
       {items.map(item => <EvidenceCard key={item.id} event={item} busy={busy} jump={jump}
         openFile={data.files.some(f => f.path === item.data.path)
-          ? file => { setPath(file); select("files"); } : undefined} />)}
+          ? file => { setSource({ path: file }); select("files"); } : undefined} />)}
       {cursor !== null && <button type="button" disabled={busy} onClick={() => more()}>{busy ? "正在读取…" : items.length ? "加载更多记录" : "读取作答过程"}</button>}
       {cursor === null && items.length === 0 && <p className="flow-note">本题没有已保存的操作记录。</p>}
     </div>}
     <div hidden={current !== "files"} className="review-reference">
-      <SealedSource files={data.files} changes={data.file_changes} hash={hash} path={path} setPath={setPath} />
+      <SealedSource files={data.files} changes={data.file_changes} hash={hash}
+        path={source.path} range={source.range} setPath={path => setSource({ path })} />
     </div>
   </>;
 }

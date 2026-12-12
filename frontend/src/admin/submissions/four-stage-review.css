@@ -121,6 +121,8 @@
 .review-basis .review-warning, .review-tests [data-passed=false] { color: var(--warning); }
 .review-tests [data-passed=true], .publication-panel[data-published=true] > p { color: var(--success); }
 .four-stage-review .review-process .evidence-footnote { padding: 0 5px; font-size: var(--text-12); margin-inline: 3px; }
+.review-citations { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.four-stage-review .review-citations button { max-width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .review-suggestion { padding: 12px 0; border-top: 1px solid var(--hairline); }
 .review-suggestion p, .review-suggestion blockquote, .review-reason p { white-space: pre-wrap; }
 .review-suggestion blockquote { border-left: 2px solid var(--control-line); color: var(--muted); margin-inline: 0; padding-left: 12px; }
