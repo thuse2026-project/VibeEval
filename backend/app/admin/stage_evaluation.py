@@ -358,6 +358,7 @@ def submissions(
             # Expand only authorized attempts and page by receipt, not admission.
             # A candidate can submit multiple stages or finish much later.
             attempts = query.with_only_columns(
+                ExamFlowAttempt.session_id,
                 ExamFlowAttempt.state_json,
                 Invitation.candidate_id,
                 Invitation.candidate_name,
@@ -366,7 +367,8 @@ def submissions(
             ).subquery()
             stages = (
                 func.jsonb_array_elements(attempts.c.state_json["stages"])
-                .table_valued(column("value", JSONB))
+                .table_valued(column("value", JSONB), with_ordinality="position")
+                .render_derived()
                 .lateral()
             )
             stage = stages.c.value
@@ -376,6 +378,11 @@ def submissions(
             results = (
                 select(
                     submission_id.label("submission_id"),
+                    attempts.c.session_id,
+                    stages.c.position.label("stage_number"),
+                    func.jsonb_array_length(attempts.c.state_json["stages"]).label(
+                        "stage_count"
+                    ),
                     receipt["kind"].astext.label("kind"),
                     submitted_at.label("submitted_at"),
                     attempts.c.state_json["definition"]["key"].astext.label(
@@ -408,10 +415,33 @@ def submissions(
             total = rows[0]["row_count"] if rows else 0
             if not rows and page > 1:
                 total = db.scalar(results.with_only_columns(func.count()))
+            # Read only this page's immutable published scores. A receipt with
+            # the same title or position in a different exam is unrelated.
+            scores = {}
+            if rows:
+                publications = db.execute(
+                    select(
+                        ExamGradePublication.session_id,
+                        ExamGradePublication.record["stages"],
+                    ).where(
+                        ExamGradePublication.session_id.in_(
+                            {row["session_id"] for row in rows}
+                        )
+                    )
+                )
+                for sid, recorded in publications:
+                    for entry in recorded or ():
+                        if isinstance(entry, dict) and entry.get("submission_id"):
+                            scores[sid, entry["submission_id"]] = entry.get("score")
+            items = []
+            for row in rows:
+                item = dict(row)
+                item.pop("row_count")
+                key = item.pop("session_id"), item["submission_id"]
+                item["published_score"] = scores.get(key)
+                items.append(item)
             return {
-                "items": [
-                    {k: v for k, v in row.items() if k != "row_count"} for row in rows
-                ],
+                "items": items,
                 "total": total,
                 "page": page,
                 "page_size": size,

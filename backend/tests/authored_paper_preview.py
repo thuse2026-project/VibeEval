@@ -10,7 +10,9 @@ from sqlalchemy import select
 from stage_resource_support import Sandbox
 from test_paper_binding import BindingTests
 
+from app.db.config import get_database_url
 from app.db.models import StageFileRevision, StageWorkspace
+from app.submissions.storage import SnapshotStore
 from examples import r2_exam
 
 
@@ -54,6 +56,16 @@ def site():
     ctx.setUp()
     sandbox = PaperPreviewSandbox(ctx.release_files)
     ctx.resources.sandbox = sandbox
+    # The local preview keeps its database across restarts. Frozen code needs the
+    # same lifetime, separate from both real exams and other preview databases.
+    root = Path(__file__).resolve().parents[2]
+    db_url = get_database_url()
+    identity = f"{db_url.host}:{db_url.port}/{db_url.database}".encode()
+    ctx.resources.snapshots = SnapshotStore(
+        root
+        / "runtime/examiner-preview/snapshots"
+        / hashlib.sha256(identity).hexdigest()
+    )
     # Opt-in recovery for a preview which never delivered its first file list.
     workspace = os.getenv("VIBEEVAL_PREVIEW_UNOPENED_WORKSPACE")
     if workspace:
@@ -78,12 +90,20 @@ def site():
             sandbox.containers[workspace] = row.sandbox_id
     app = ctx.app
     app.add_event_handler("shutdown", ctx.doCleanups)
-    dist = Path(__file__).resolve().parents[2] / "frontend/dist"
+    dist = root / "frontend/dist"
     app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
 
     def index(rest=""):
         return FileResponse(dist / "index.html", headers={"Cache-Control": "no-store"})
 
-    for route in ("/admin/r2", "/admin/r2/{rest:path}", "/entry", "/r2-workspace"):
+    for route in (
+        "/admin",
+        "/admin/login",
+        "/admin/submissions/{rest:path}",
+        "/admin/r2",
+        "/admin/r2/{rest:path}",
+        "/entry",
+        "/r2-workspace",
+    ):
         app.add_api_route(route, index, methods=["GET"], include_in_schema=False)
     return app

@@ -314,6 +314,11 @@ class BindingTests(unittest.TestCase):
         version = pending["question_version_id"]
         self.assertRegex(version, r"^authq_[a-f0-9]{64}$")
         self.assertEqual(pending["binding_status"], "pending")
+        detail_path = f"/api/v1/admin/r2/questions/{stage_key}/versions/{version}"
+        detail = admin.get(detail_path)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["import_status"], "validating")
+        self.assertNotIn("questions", detail.json())
         catalogue = "/api/v1/admin/r2/questions?scope=mine&import_status=ready"
 
         def ready_ids():
@@ -349,6 +354,23 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(ready["question_version_id"], version)
         self.assertEqual(ready["binding_status"], "ready", ready)
         self.assertIn(version, ready_ids())
+        detail = admin.get(detail_path)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        preview = detail.json()
+        self.assertEqual(preview["import_status"], "ready")
+        self.assertEqual(preview["question_version_id"], version)
+        self.assertEqual(preview["questions"][0]["body"], sample.task_text)
+        self.assertTrue(preview["phases"])
+        for hidden in (
+            "grading_ref",
+            "private fixture",
+            "resource_ref",
+            "marking",
+            "image_ref",
+        ):
+            self.assertNotIn(hidden, detail.text)
+        wrong_pair = detail_path.replace("/" + stage_key + "/", "/unknown/")
+        self.assertEqual(admin.get(wrong_pair).status_code, 404)
         with self.factory() as db:
             self.assertIsNotNone(db.get(PaperVersionBinding, version))
             self.assertEqual(
@@ -365,6 +387,7 @@ class BindingTests(unittest.TestCase):
             },
         }
         other = self.admin_client("other")
+        self.assertEqual(other.get(detail_path).status_code, 404)
         listing = other.get(catalogue)
         listing.raise_for_status()
         self.assertNotIn(
@@ -387,6 +410,8 @@ class BindingTests(unittest.TestCase):
                 mismatch = admin.post(endpoint, json=room)
                 self.assertEqual(mismatch.status_code, 409, mismatch.text)
                 self.assertIn(f"第 1 题的{label}", mismatch.json()["detail"])
+                self.assertEqual(admin.get(detail_path).status_code, 409)
+                self.assertEqual(other.get(detail_path).status_code, 404)
                 with self.factory.begin() as db:
                     setattr(db.get(PaperVersionBinding, version), field, original)
         # A bad binding must not break the whole catalogue or issue a credential.
@@ -413,6 +438,7 @@ class BindingTests(unittest.TestCase):
                     with self.factory.begin() as db:
                         db.get(PaperVersionBinding, version).stage = stage
         self.sandbox.check_paper_image.return_value = False
+        self.assertEqual(admin.get(detail_path).status_code, 409)
         unavailable = admin.post(endpoint, json=room)
         self.assertEqual(unavailable.status_code, 409, unavailable.text)
         self.assertIn("第 1 题的沙箱", unavailable.json()["detail"])

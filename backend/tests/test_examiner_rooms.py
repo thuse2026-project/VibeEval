@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.admin import rooms, stage_evaluation
 from app.admin.accounts import hash_password
-from app.db.models import ExamFlowAttempt, ExamSession, Invitation
+from app.db.models import ExamFlowAttempt, ExamGradePublication, ExamSession, Invitation
 from app.db.session import get_session_factory
 from app.exam_flow import ExamDefinition, ExamFlowService, PostgresFlowStore
 from app.exams.postgres import PostgresEntryStore
@@ -126,6 +126,19 @@ class ExaminerRoomTests(unittest.TestCase):
                     )
                 )
             db.execute(ExamFlowAttempt.__table__.insert(), attempts)
+            db.add(
+                ExamGradePublication(
+                    session_id=roster[0],
+                    record={
+                        "stages": [
+                            {"submission_id": "s00", "score": 95},
+                            {"submission_id": "last", "score": 0},
+                        ],
+                        "total": 95,
+                    },
+                )
+            )
+            db.flush()
             request = SimpleNamespace(
                 app=SimpleNamespace(
                     state=SimpleNamespace(
@@ -143,6 +156,13 @@ class ExaminerRoomTests(unittest.TestCase):
 
             first = read(1)
             self.assertEqual(first["total"], 21)
+            last, second, unpublished = first["items"][:3]
+            self.assertEqual((last["stage_number"], last["stage_count"]), (3, 3))
+            self.assertEqual(last["published_score"], 0)
+            self.assertEqual(second["published_score"], 95)
+            self.assertIsNone(unpublished["published_score"])
+            self.assertNotIn("session_id", last)
+            self.assertNotIn("record", last)
             ids = [r["submission_id"] for r in first["items"] + read(2)["items"]]
             self.assertEqual(
                 ids, ["last", "s00"] + [f"s{i:02}" for i in range(19, 0, -1)]

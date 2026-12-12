@@ -2,15 +2,18 @@
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.admin import authoring
 from app.admin.authoring_package import VERSION_PREFIX, question_version_id
 from app.admin.paper_binding import resolve_bound_versions
+from app.admin.papers import check_archived_resources
 from app.admin.router import current_session
 from app.core.security import require_browser_header
-from app.db.models import AuthoringItem, AuthoringTask
+from app.db.models import AuthoringItem, AuthoringTask, PaperVersionBinding
+from app.exam_flow.types import PublicQuestion, digest
 
 router = APIRouter(
     prefix="/api/v1/admin/r2/questions",
@@ -78,30 +81,82 @@ class ImportedQuestionBank:
         for item in rows:
             version = question_version_id(item.content_sha256)
             stage = stages.get(version)
-            item_status = (
-                "ready"
-                if stage
-                else "failed" if item.binding_status == "failed" else "validating"
-            )
-            if not version or version in known or (status and status != item_status):
+            if not version or version in known:
                 continue
-            known.add(version)
-            items.append(
-                {
-                    "question_id": item.item_key,
-                    "question_version_id": version,
-                    "title": item.title,
-                    "kind": item.kind,
-                    "repository_id": stage.repository_id if stage else item.repository,
-                    "repository_name": item.repository,
-                    "source_commit": (
-                        stage.source_commit if stage else item.source_version
-                    ),
-                    "import_status": item_status,
-                    "scope": "mine",
-                }
-            )
+            summary = _private_summary(item, stage)
+            if not status or status == summary["import_status"]:
+                known.add(version)
+                items.append(summary)
         return items
+
+    def visible_detail(self, db, examiner, key, version):
+        # Do not treat knowledge of a private version hash as permission.
+        if version.startswith(VERSION_PREFIX):
+            row = db.scalar(
+                _owned_imports(examiner)
+                .where(
+                    AuthoringItem.item_key == key,
+                    AuthoringItem.content_sha256 == version[len(VERSION_PREFIX) :],
+                )
+                .order_by(AuthoringItem.updated_at.desc())
+            )
+            if row:
+                stage = _stages(db, [row]).get(version)
+                item = _private_summary(row, stage)
+                if stage is None:
+                    item["message"] = (
+                        row.message
+                        if row.binding_status != "ready"
+                        else "题目归档与版本不匹配，请核对导入记录。"
+                    )
+                return item, stage
+        elif list_base := getattr(self.base, "list_versions", None):
+            for scope in ("public", "mine"):
+                for item in list_base(db, examiner, scope):
+                    if (
+                        item.get("question_id") != key
+                        or item.get("question_version_id") != version
+                    ):
+                        continue
+                    visible = self.base.resolve_versions(db, examiner, [version])
+                    if version in visible:
+                        return {
+                            k: item[k] for k in SUMMARY_FIELDS if k in item
+                        }, visible[version]
+        raise HTTPException(404, "未找到可查看的题目版本")
+
+
+SUMMARY_FIELDS = (
+    "question_id",
+    "question_version_id",
+    "title",
+    "kind",
+    "scope",
+    "repository_id",
+    "repository_name",
+    "source_commit",
+    "import_status",
+)
+
+
+def _private_summary(item, stage):
+    if stage:
+        status = "ready"
+    elif item.binding_status in {"failed", "ready"}:
+        status = "failed"
+    else:
+        status = "validating"
+    return {
+        "question_id": item.item_key,
+        "question_version_id": question_version_id(item.content_sha256),
+        "title": item.title,
+        "kind": item.kind,
+        "repository_id": stage.repository_id if stage else item.repository,
+        "repository_name": item.repository,
+        "source_commit": stage.source_commit if stage else item.source_version,
+        "import_status": status,
+        "scope": "mine",
+    }
 
 
 @router.get("")
@@ -116,3 +171,56 @@ def questions(
             db, examiner.username, scope, import_status
         )
         return authoring.response({"items": items})
+
+
+@router.get("/{question_id}/versions/{question_version_id}")
+def question_detail(
+    question_id: str,
+    question_version_id: str,
+    request: Request,
+    examiner=Depends(current_session),
+):
+    """Preview only the visible version's opening prompt, never its grading bundle."""
+    bank = request.app.state.imported_question_bank
+    with authoring.factory(request)() as db:
+        result, stage = bank.visible_detail(
+            db, examiner.username, question_id, question_version_id
+        )
+        if result["import_status"] != "ready":
+            return authoring.response(result)
+        if not stage or stage.question_version_id != question_version_id:
+            raise HTTPException(409, "题目版本已变更，请刷新题库后核对")
+        result["phases"] = [
+            {"title": phase.title, "duration_seconds": phase.duration_seconds}
+            for phase in stage.phases
+        ]
+        if stage.resource_ref.startswith("paper-resource:"):
+            try:
+                check_archived_resources(
+                    db, request.app.state.stage_resources, (stage,)
+                )
+            except HTTPException as exc:
+                if exc.status_code != 409:
+                    raise
+                raise HTTPException(
+                    409, str(exc.detail).replace("第 1 题的", "本题的", 1)
+                ) from exc
+            binding = db.get(PaperVersionBinding, question_version_id)
+            if binding is None or not isinstance(binding.questions, dict):
+                raise HTTPException(409, "本题公开材料暂不可读")
+            prompts = binding.questions.get(stage.phases[0].question_ref)
+            if (
+                not isinstance(prompts, list)
+                or digest(prompts) != stage.phases[0].question_ref
+            ):
+                raise HTTPException(409, "本题公开材料暂不可读")
+            try:
+                result["questions"] = [
+                    PublicQuestion.model_validate(prompt).model_dump(
+                        include={"title", "body"}
+                    )
+                    for prompt in prompts
+                ]
+            except (ValidationError, TypeError) as exc:
+                raise HTTPException(409, "本题公开材料暂不可读") from exc
+        return authoring.response(result)
