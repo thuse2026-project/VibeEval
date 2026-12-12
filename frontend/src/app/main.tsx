@@ -156,7 +156,8 @@ function App() {
         : connectionError ? <div className="status-panel"><h1>暂时无法连接服务</h1><p role="alert">{connectionError}</p><button className="primary" onClick={() => void checkSession()}>重新连接</button></div>
         : user ? stagedAdmin
           ? authoringAdmin
-            ? <QuestionAuthoring key={user.username + ':' + (authoringTask ?? 'home')} taskId={authoringTask} search={search} onNavigate={navigate} onExpired={expireSession} />
+            ? <QuestionAuthoring key={[user.username, authoringTask ?? 'home', new URLSearchParams(search).get('revise')].join(':')}
+              taskId={authoringTask} search={search} onNavigate={navigate} onExpired={expireSession} />
             : bankAdmin
             ? <QuestionBank key={user.username} account={user.username} search={search} onNavigate={navigate} onExpired={expireSession} />
             : roomAdmin

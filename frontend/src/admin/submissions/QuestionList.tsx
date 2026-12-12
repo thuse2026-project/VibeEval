@@ -208,7 +208,7 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
             {!selectable && (!open || !q.question_id) && <Availability question={q} mine={scope === 'mine'} />}
             {blocked[id] && !open && <p className="bank-issue" data-failed="true">当前版本暂不可用，展开题目重试或刷新题库。</p>}
             {open && <QuestionDetail item={q} onExpired={onExpired} block={block}
-              records={!selectable && scope === 'mine' && id.startsWith('authq_')
+              records={!readyOnly && scope === 'mine' && id.startsWith('authq_')
                 ? authoringUrl(bankUrl('mine', draftId), id) : null} />}
           </li>;
         })}</ul>

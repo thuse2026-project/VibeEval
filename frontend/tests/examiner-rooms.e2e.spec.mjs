@@ -555,3 +555,138 @@ test('same title and source use disambiguated version hints through filtering, r
     items: versions.map(question_version_id => ({ question_version_id })), same_repository_only: true,
   });
 });
+
+test('a revision keeps the original ZIP private, reuses its key after a lost reply and preserves the paper', async ({ page }) => {
+  const old = 'author_' + 'a'.repeat(32);
+  const next = 'author_' + 'c'.repeat(32);
+  const item = { task_id: old, title: '表操作审阅', kind: 'code_review', item_key: 'tinydb-review', status: 'imported',
+    repository: 'TinyDB', question_version_id: 'authq_' + 'f'.repeat(64), selectable: true };
+  const original = { ...item, import_status: 'ready', question_id: item.item_key, repository_id: 'TinyDB', source_commit: 'd'.repeat(40) };
+  const keys = [];
+  const task = { id: old, created_at: 1800000000 };
+  let upload;
+  let zipPath;
+  await openRooms(page, (route, url) => {
+    const path = url.pathname;
+    if (path.endsWith('/questions')) return route.fulfill({ json: { items: [original] } });
+    if (path.endsWith('/versions/' + item.question_version_id)) return route.fulfill({ json: original });
+    if (path.endsWith('/authoring')) {
+      if (route.request().method() === 'GET') return route.fulfill({ json: { tasks: [task], questions: [item] } });
+      keys.push(route.request().postDataJSON().request_key);
+      if (keys.length === 1) return route.abort();
+      return route.fulfill({ json: { ...task, id: next } });
+    }
+    if (path.endsWith('/' + old)) return route.fulfill({ json: { ...task, items: [item] } });
+    if (path.endsWith('/' + next)) return route.fulfill({ json: { ...task, id: next, items: upload ? [upload] : [] } });
+    if (path.endsWith('/package')) {
+      zipPath = path;
+      return route.fulfill({ contentType: 'application/zip', body: Buffer.from('zip') });
+    }
+    if (path.endsWith('/' + next + '/items')) {
+      upload = { ...item, task_id: next, question_version_id: 'authq_' + 'e'.repeat(64) };
+      return route.fulfill({ json: upload });
+    }
+    return route.fulfill({ json: { items: [], next_cursor: null, meta } });
+  });
+  const btn = name => page.getByRole('button', { name, exact: true });
+  await btn('自选组卷').click();
+  await btn('我的题库').click();
+  await btn('添加 表操作审阅').click();
+  await page.getByLabel('考生姓名').fill('原卷考生');
+  const draft = new URL(page.url()).searchParams.get('draft');
+  await btn('题库').click();
+  await btn('我的题库').click();
+  await btn('题目版本 表操作审阅').click();
+  await page.getByRole('link', { name: '查看对应入库记录' }).click();
+  await page.getByRole('link', { name: /表操作审阅/ }).click();
+  await page.getByText('版本信息', { exact: true }).click();
+  const revise = btn('新建修订任务');
+  const zip = { name: 'revision.zip', mimeType: 'application/zip', buffer: Buffer.from('repacked') };
+  await page.getByLabel('题目 ZIP').setInputFiles(zip);
+  page.once('dialog', dialog => dialog.dismiss());
+  await revise.click();
+  await expect(page.getByText(zip.name)).toBeVisible();
+  expect(keys).toHaveLength(0);
+  await page.getByLabel('题目 ZIP').setInputFiles([]);
+  await revise.click();
+  await expect(page.getByRole('alert')).toContainText('连接');
+  await revise.click();
+  await expect(btn('下载原题包')).toBeVisible();
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+  await page.reload();
+  const url = new URL(page.url());
+  expect(url.searchParams.get('revise')).toBe(old + ':' + item.item_key);
+  expect(url.searchParams.get('return_to')).toContain(draft);
+  const [download] = await Promise.all([page.waitForEvent('download'), btn('下载原题包').click()]);
+  expect(download.suggestedFilename()).toBe('tinydb-review-original.zip');
+  expect(zipPath).toBe('/api/v1/admin/r2/authoring/' + old + '/items/tinydb-review/package');
+  await btn('复制任务说明').click();
+  await expect(page.getByText('已复制任务说明。')).toBeVisible();
+  const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+  expect(clipboard).toContain('任务编号：' + next);
+  expect(clipboard).toContain(url.href);
+  expect(clipboard).toContain('保留题目编号 tinydb-review');
+  await page.getByLabel('题目 ZIP').setInputFiles(zip);
+  await btn('上传题目').click();
+  await expect(page.getByText('新版本已入库，可以组卷。')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('.instruction-preview pre')).toContainText('本次修订已经入库');
+  await page.getByRole('link', { name: '返回题库' }).click();
+  await page.getByRole('link', { name: /返回当前组卷/ }).click();
+  await expect(page.getByLabel('考生姓名')).toHaveValue('原卷考生');
+  await page.getByLabel('本场题序').locator('summary').click();
+  await expect(page.getByLabel('本场题序')).toContainText(item.question_version_id);
+  expect(new URL(page.url()).searchParams.get('draft')).toBe(draft);
+});
+
+test('revision URLs verify both tasks, reject malformed references and allow recovery without the source', async ({ page }) => {
+  const id = 'author_' + 'b'.repeat(32);
+  const source = 'author_' + 'e'.repeat(32);
+  const requests = [];
+  await openRooms(page, (route, url) => {
+    if (url.pathname.endsWith('/' + id)) return route.fulfill({ json: { id, created_at: 1800000000, items: [] } });
+    if (url.pathname.endsWith('/rooms')) return route.fulfill({ json: { items: [], next_cursor: null, meta } });
+    requests.push(url.pathname);
+    return route.fulfill({ status: 404, json: { detail: '未找到出题任务' } });
+  });
+  const path = '/admin/r2/authoring/' + id;
+  const revise = ref => page.goto(path + '?' + new URLSearchParams({ revise: ref, return_to: '/admin/r2/rooms?draft=a&scope=mine' }));
+  for (const ref of [id + ':same', source + ':../other', source + ':two:keys']) {
+    await revise(ref);
+    await expect(page.getByRole('alert')).toContainText('原题引用无效');
+  }
+  expect(requests).toEqual([]);
+  await revise(source + ':tinydb-review');
+  await expect(page.getByRole('alert')).toHaveText('未找到出题任务');
+  expect(requests).toEqual(['/api/v1/admin/r2/authoring/' + source]);
+  await expect(page.getByRole('button', { name: '下载原题包' })).toHaveCount(0);
+  await expect(page.getByLabel('题目 ZIP')).toHaveCount(0);
+  await page.getByRole('link', { name: '仅打开本次任务' }).click();
+  await expect(page.getByLabel('题目 ZIP')).toBeAttached();
+  await expect(page.getByRole('link', { name: '返回组卷' })).toHaveAttribute('href', '/admin/r2/rooms?draft=a&scope=mine');
+  expect(new URL(page.url()).searchParams.has('revise')).toBe(false);
+});
+
+test('a revision distinguishes identical content, a changed key and an unrelated upload response', async ({ page }) => {
+  const old = 'author_' + 'a'.repeat(32);
+  const id = 'author_' + 'd'.repeat(32);
+  const item = { task_id: old, title: '审阅', item_key: 'review', kind: 'code_review', status: 'imported',
+    selectable: true, repository: 'TinyDB', question_version_id: 'authq_' + '7'.repeat(64) };
+  const responses = [item, { ...item, task_id: id }, { ...item, task_id: id, item_key: 'other' }];
+  await openRooms(page, (route, url) => {
+    const path = url.pathname;
+    if (path.endsWith('/' + old)) return route.fulfill({ json: { id: old, created_at: 1800000000, items: [item] } });
+    if (path.endsWith('/' + id)) return route.fulfill({ json: { id, created_at: 1800000000, items: [] } });
+    if (path.endsWith('/items')) return route.fulfill({ json: responses.shift() });
+    return route.fulfill({ json: { items: [], next_cursor: null, meta } });
+  });
+  await page.goto('/admin/r2/authoring/' + id + '?revise=' + old + ':review');
+  for (const notice of ['返回的题目版本与原记录不一致', '内容未变化，沿用原版本', '题目编号不同，已按上传的编号入库']) {
+    await page.getByLabel('题目 ZIP').setInputFiles({ name: 'zip.zip', mimeType: 'application/zip', buffer: Buffer.from('zip') });
+    await page.getByRole('button', { name: '上传题目' }).click();
+    await expect(page.getByText(notice)).toBeVisible();
+  }
+  await expect(page.locator('.import-records li')).toHaveCount(2);
+});

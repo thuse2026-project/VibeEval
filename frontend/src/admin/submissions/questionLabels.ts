@@ -27,8 +27,8 @@ export function bindingMessage(message?: string) {
       : '本题的运行材料暂不可用。请核对发布版本后重新校验。';
     case 'GRADING_UNAVAILABLE': return '评分材料暂不可用。请核对评分版本后重新校验。';
     case 'MATERIAL_MISMATCH': return (mismatch[field] || '题目材料') +
-      '与平台发布的版本不一致。请核对发布配置，如需修改题包，请换新题目编号。';
-    case 'VERSION_CONFLICT': return '该版本已绑定其他材料。请核对版本，修改后的题包需使用新题目编号。';
+      '与平台发布的版本不一致。请核对发布配置。修改此题请从版本信息新建修订任务。';
+    case 'VERSION_CONFLICT': return '该版本已绑定其他材料。请核对版本。修订原题请新建任务并沿用题目编号。';
     default: return message;
   }
 }

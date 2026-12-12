@@ -15,9 +15,16 @@ type Item = {
   source_version: string; binding_status?: string; status: 'imported' | 'failed'; message: string; selectable: boolean; question_version_id: string | null;
 };
 type Home = { tasks: Task[]; questions: Item[] };
-type Detail = Task & { items: Item[] };
-type TaskSection = 'home' | 'instructions' | 'upload' | 'records';
+type Detail = Task & { items: Item[]; source?: Item };
+type TaskSection = 'home' | 'instructions' | 'upload' | 'records' | 'revision';
 const date = minute;
+
+function importNotice(item: Item, source?: Item) {
+  if (!source) return '题目已入库';
+  if (item.item_key !== source.item_key) return '题目编号不同，已按上传的编号入库';
+  if (!item.question_version_id || !source.question_version_id) return '题目已入库';
+  return item.question_version_id === source.question_version_id ? '内容未变化，沿用原版本' : '新版本已入库';
+}
 
 function importLabel(item: Item) {
   if (item.status === 'failed') return '待修正';
@@ -44,6 +51,18 @@ async function readFailure(response: Response) {
   throw new ApiError(response.status, typeof payload.detail === 'string' ? payload.detail : '请求未完成，请重试。');
 }
 
+// A revision is a new task. Its source is only a navigation aid and must
+// come from the signed-in examiner's own original record, even on reload.
+async function revisionSource(value: string, task: string) {
+  const ref = /^(author_[a-f0-9]{32}):([A-Za-z0-9_-]{1,64})$/.exec(value);
+  if (!ref || ref[0] !== value || ref[1] === task) throw new Error('原题引用无效，请从入库记录重新打开。');
+  const original = await api<Detail>(authoring + '/' + ref[1], undefined, base, undefined, 'no-store');
+  if (original.id !== ref[1]) throw new Error('返回的原任务与记录不一致，请重新读取。');
+  const item = original.items.find(q => q.task_id === ref[1] && q.item_key === ref[2] && q.status === 'imported');
+  if (!item) throw new Error('未找到原题包，请核对入库记录。');
+  return item;
+}
+
 function safeReturn(search: string) {
   const value = new URLSearchParams(search).get('return_to');
   if (!value?.startsWith('/') || value.startsWith('//')) return null;
@@ -67,6 +86,8 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
   const [busy, setBusy] = useState(false);
   const [section, setSection] = useState<TaskSection>('home');
   const params = new URLSearchParams(search);
+  const revise = taskId ? params.get('revise') || null : null;
+  const source = task?.source;
   const homeView = params.get('view') === 'imports' ? 'questions' : 'tasks';
   const version = homeView === 'questions' ? params.get('locate') : null;
   const imports = (home?.questions ?? []).filter(item => !version || item.question_version_id === version);
@@ -74,24 +95,27 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
   const [recordKey, setRecordKey] = useState('');
   const [fileName, setFileName] = useState('');
   const [reload, setReload] = useState(0);
-  const requestKey = useRef('');
+  const requestKeys = useRef(new Map<string, string>());
   const uploadInput = useRef<HTMLInputElement>(null);
   const instructions = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
     let live = true;
     const path = taskId ? `${authoring}/${taskId}` : authoring;
-    void api<Home | Detail>(path, undefined, base).then(value => {
+    void api<Home | Detail>(path, undefined, base, undefined, 'no-store').then(async value => {
       if (!live) return;
-      if ('items' in value) setTask(value);
-      else setHome(value);
+      if ('items' in value) {
+        if (value.id !== taskId) throw new Error('返回的任务与当前页面不一致，请重新读取。');
+        const source = revise ? await revisionSource(revise, value.id) : undefined;
+        if (live) setTask({ ...value, source });
+      } else setHome(value);
     }).catch((value: unknown) => {
       if (!live) return;
       if (value instanceof ApiError && value.status === 401) onExpired();
       else setError(value instanceof Error ? value.message : '暂时无法读取出题任务。');
     });
     return () => { live = false; };
-  }, [taskId, onExpired, reload]);
+  }, [taskId, revise, onExpired, reload]);
 
   useEffect(() => {
     if (version && task?.id) {
@@ -124,11 +148,14 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
 
   async function upload(file: Blob, original?: Item) {
     const response = await transfer(`${taskId}/items`, file);
+    if (response.status === 409 && !original) {
+      throw new Error('同一任务中已入库的题目不能覆盖。修订原题请在版本信息中新建任务，新增题目请使用不同编号。');
+    }
     if (!response.ok && response.status !== 422) await readFailure(response);
     const result = await response.json() as Item & { detail?: string };
     if (!result.item_key) throw new ApiError(response.status, result.detail ?? '无法识别这个题目包。');
-    if (original && (result.item_key !== original.item_key || result.task_id !== taskId ||
-        (original.question_version_id && result.question_version_id !== original.question_version_id))) {
+    if (result.task_id !== taskId || (original && (result.item_key !== original.item_key ||
+        (original.question_version_id && result.question_version_id !== original.question_version_id)))) {
       throw new Error('返回的题目版本与原记录不一致，请刷新任务核对。');
     }
     setTask(previous => {
@@ -144,8 +171,9 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
       else setNotice('已重新校验，资源仍未就绪。');
       return;
     }
-    if (result.binding_status === 'failed') setError('题目已入库，资源绑定失败。请核对导入记录。');
-    else setNotice(result.selectable ? '题目已入库，可以组卷。' : '题目已入库，待绑定资源。');
+    const label = importNotice(result, source);
+    if (result.binding_status === 'failed') setError(label + '，资源绑定失败。请核对导入记录。');
+    else setNotice(label + (result.selectable ? '，可以组卷。' : '，待绑定资源。'));
     if (uploadInput.current) uploadInput.current.value = '';
     setFileName('');
   }
@@ -168,6 +196,23 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
   const importsQuery = returnQuery + (returnQuery ? '&' : '?') + 'view=imports';
   const recordsQuery = homeView === 'questions'
     ? importsQuery + (version ? '&' + new URLSearchParams({ locate: version }) : '') : returnQuery;
+  function createTask(item?: Item) {
+    if (fileName && !window.confirm('已选的 ZIP 尚未上传。离开后需重新选择文件，继续新建任务吗？')) return;
+    const ref = item ? item.task_id + ':' + item.item_key : '';
+    setRecordKey(item?.item_key ?? '');
+    void run(item ? 'revision' : 'home', async () => {
+      const key = requestKeys.current.get(ref) ?? crypto.randomUUID();
+      requestKeys.current.set(ref, key);
+      const origin = window.location.href;
+      const value = await api<Task>(authoring, { request_key: key }, base);
+      if (origin !== window.location.href) return;
+      requestKeys.current.delete(ref);
+      const next = new URLSearchParams(returnQuery);
+      if (item) next.set('revise', ref);
+      onNavigate(page + '/' + value.id + (next.size ? '?' + next : ''));
+    });
+  }
+
   const createdAt = new Map(home?.tasks.map(item => [item.id, date(item.created_at)]));
   const byTask = new Map<string, Item[]>();
   for (const item of home?.questions ?? []) {
@@ -178,8 +223,16 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
   const recordedItems = task?.items.map(item =>
     `- ${item.item_key} · ${item.status === 'imported' ? '已入库，新增题目请换编号' : '待修正，原因见任务页'}`
   ).join('\n');
+  const uploadQuery = new URLSearchParams(returnQuery);
+  if (source) uploadQuery.set('revise', source.task_id + ':' + source.item_key);
+  const revised = source && task?.items.find(item => item.item_key === source.item_key && item.status === 'imported');
+  const plan = revised
+    ? '本次修订已经入库，继续修订请从入库记录另建任务。新增题目请使用独立题目编号。'
+    : source
+      ? '请根据我提供的原题包修订题目。保留题目编号 ' + source.item_key + '，改用本次任务编号重新打包。请核对版本、公开材料和私有评分依据。'
+      : '我会告诉你想用的仓库、版本和考查内容。每道题使用独立题目编号，完成后单独成包。';
   const launch = taskId
-    ? `请读取命题 Skill 中的 SKILL.md，帮我规划本次出题。\n任务编号：${taskId}\n上传页面：${window.location.origin}${page}/${taskId}${returnQuery}\n我会告诉你想用的仓库、版本和考查内容。每道题使用独立题目编号，完成后单独成包。修正上传失败的题时沿用原编号。${recordedItems ? `\n\n以下是平台状态记录：\n${recordedItems}` : ''}`
+    ? `请读取命题 Skill 中的 SKILL.md，帮我规划本次出题。\n任务编号：${taskId}\n上传页面：${window.location.origin}${page}/${taskId}${uploadQuery.size ? '?' + uploadQuery : ''}\n${plan}修正上传失败的题时沿用原编号。${recordedItems ? `\n\n以下是平台状态记录：\n${recordedItems}` : ''}`
     : '';
 
   const destination = returnTo ?? '/admin/r2/questions?scope=mine';
@@ -216,16 +269,16 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
         </div>}
       </div>
       {taskId && <a className="task-return" href={destination}>{fromPaper ? '返回组卷' : '返回题库'} <WorkspaceIcon name="forward" /></a>}
-      {!taskId && home && <button type="button" className="flow-primary" disabled={busy} onClick={() => void run('home', async () => {
-        requestKey.current ||= crypto.randomUUID();
-        const value = await api<Task>(authoring, { request_key: requestKey.current }, base);
-        requestKey.current = '';
-        onNavigate(`${page}/${value.id}${returnQuery}`);
-      })}><WorkspaceIcon name="add" />新建出题任务</button>}
+      {!taskId && home && <button type="button" className="flow-primary" disabled={busy} onClick={() => createTask()}>
+        <WorkspaceIcon name="add" />新建出题任务
+      </button>}
     </div>
     {section === 'home' && feedback}
     {!(taskId ? task : home) && (error
-      ? <button type="button" onClick={() => { setError(''); setReload(value => value + 1); }}>重新读取</button>
+      ? <div className="examiner-toolbar">
+        <button type="button" onClick={() => { setError(''); setReload(value => value + 1); }}>重新读取</button>
+        {revise && <a href={page + '/' + taskId + returnQuery}>仅打开本次任务</a>}
+      </div>
       : <p role="status">正在读取…</p>)}
     {!taskId && home && <>
       <div className="ink-tabs" role="group" aria-label="命题记录">
@@ -271,6 +324,14 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
       </section>}
     </>}
     {taskId && task && <>
+      {source && <div className="task-source">
+        <div><strong>修订 · {source.title}</strong>
+          <p>{revised ? '已入库，题目编号 ' : '用本次任务号打包，沿用题目编号 '}<code>{source.item_key}</code>。原试卷不变。</p>
+        </div>
+        <button type="button" disabled={busy} onClick={() => void run('instructions', () => download(
+          `${source.task_id}/items/${source.item_key}/package`, `${source.item_key}-original.zip`,
+        ))}><WorkspaceIcon name="download" />下载原题包</button>
+      </div>}
       <section className="task-step">
         <div className="step-caption"><span aria-hidden="true">01</span><h2>交给 Agent 命题</h2></div>
         <div className="step-content"><p>首次使用请下载并解压命题 Skill，再把任务说明发给你的 Agent。</p>
@@ -283,7 +344,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
       </section>
       <section className="task-step">
         <div className="step-caption"><span aria-hidden="true">02</span><h2>上传题包</h2></div>
-        <div className="step-content"><p>每题上传一个 ZIP。待修正的题沿用原编号，已入库的题如需修改，请换新编号。</p>
+        <div className="step-content"><p>每题上传一个 ZIP。待修正的题沿用原编号。{(!source || revised) && '修订已入库的题，请从下方版本信息新建任务。'}</p>
         <form className="task-upload" onSubmit={event => {
           event.preventDefault();
           const file = uploadInput.current?.files?.[0];
@@ -319,7 +380,10 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
             <div>题目编号 <code>{item.item_key}</code></div>
             {item.source_version && <div>源码版本 <code>{item.source_version}</code></div>}
             {item.question_version_id && <div>题目版本 <code>{item.question_version_id}</code></div>}
-            {!item.selectable && bindingMessage(item.message) !== item.message && <div>{item.message}</div>}</details>}
+            {!item.selectable && bindingMessage(item.message) !== item.message && <div>{item.message}</div>}
+            {item.status === 'imported' && <button type="button" className="text-action revision-action" disabled={busy}
+              onClick={() => createTask(item)}>{section === 'revision' && recordKey === item.item_key && busy ? '正在创建…' : '新建修订任务'} <WorkspaceIcon name="forward" /></button>}
+          </details>}
           {item.status === 'imported' && <div className="import-actions">
             {!item.selectable && <button type="button" disabled={busy} onClick={() => recheck(item)}>
               {busy && section === 'records' && recordKey === item.item_key ? '校验中…' : '重新校验资源'}
@@ -329,7 +393,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
               void run('records', () => download(`${taskId}/items/${item.item_key}/package`, `${item.item_key}.zip`));
             }}><WorkspaceIcon name="download" />下载已入库题包</button>
           </div>}
-          {section === 'records' && recordKey === item.item_key && feedback}
+          {(section === 'records' || section === 'revision') && recordKey === item.item_key && feedback}
         </li>)}</ul> : <p>上传题包后，在这里查看导入结果。</p>}
         {section === 'records' && !recordKey && feedback}
         </div>

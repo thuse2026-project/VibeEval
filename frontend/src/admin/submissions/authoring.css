@@ -75,3 +75,12 @@
 .authoring-page :is(.task-correction,.import-state[data-status=failed]) { color: var(--danger); }
 .authoring-page .import-records li:has(.import-state[data-status=pending]) > p:not(.task-feedback) { color: var(--warning); }
 .authoring-page .task-feedback[role=alert] { color: var(--danger); }
+
+.task-source {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 12px 20px; padding: 16px 20px; background: var(--wash); border-left: 3px solid var(--accent);
+}
+.task-source > div { min-width: 0; overflow-wrap: anywhere; }
+.task-source p { font-size: var(--text-14); margin: 3px 0 0; color: var(--muted); }
+.task-source code { color: var(--ink); user-select: all; }
+.examiner-rooms .question-version .revision-action { margin-top: 4px; padding-left: 0; }
