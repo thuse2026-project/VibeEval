@@ -43,7 +43,7 @@ test('test observations preserve rubric drafts and never award automatic points'
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
-test('login preserves the R2 room entry', async ({ page }) => {
+test('login opens the two examiner workflows and preserves room deep links', async ({ page }) => {
   let authenticated = false
   const identity = { username: 'teacher', name: '考官', expires_at: Math.floor(Date.now() / 1000) + 10800, server_time: Math.floor(Date.now() / 1000) }
   await page.route('**/api/**', async route => {
@@ -53,12 +53,22 @@ test('login preserves the R2 room entry', async ({ page }) => {
     if (path.endsWith('/rooms')) return route.fulfill({ json: { items: [], next_cursor: null, meta: { current_template: null } } })
     return route.fulfill({ status: 204 })
   })
-  await page.goto('/admin/r2')
+  await page.goto('/admin/login')
+  await page.getByLabel('账号', { exact: true }).fill('teacher')
+  await page.getByLabel('密码', { exact: true }).fill('fixture-password')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '考官工作台' })).toBeVisible()
+  await expect(page).toHaveURL(/\/admin\/r2$/)
+  await expect(page.getByRole('link', { name: '出题', exact: true })).toHaveAttribute('href', '/admin/r2/authoring')
+  await page.getByRole('link', { name: '阅卷', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '考试房间' })).toBeVisible()
+  authenticated = false
+  await page.goto('/admin/r2/rooms')
   await page.getByLabel('账号', { exact: true }).fill('teacher')
   await page.getByLabel('密码', { exact: true }).fill('fixture-password')
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await expect(page.getByRole('heading', { name: '考试房间' })).toBeVisible()
-  await expect(page).toHaveURL(/\/admin\/r2$/)
+  await expect(page).toHaveURL(/\/admin\/r2\/rooms$/)
 })
 
 test('examiner sees ungraded values, saves a justified score, and restores it', async ({ page }) => {

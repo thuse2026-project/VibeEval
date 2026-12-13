@@ -106,7 +106,7 @@ test('real workspace saves, conflicts, PTY tests, submission and examiner snapsh
     test.info().annotations.push({type:'coverage',description:'Candidate workflow verified; examiner credentials not supplied, examiner snapshot check not rerun.'});
     return;
   }
-  await page.goto('/admin');
+  await page.goto('/admin?source=live');
   await page.getByLabel('账号', { exact: true }).fill(process.env.VIBEEVAL_E2E_ADMIN_USER ?? 'examiner');
   await page.getByLabel('密码', { exact: true }).fill(process.env.VIBEEVAL_E2E_ADMIN_PASSWORD);
   await page.getByRole('button', { name: '登录', exact: true }).click();

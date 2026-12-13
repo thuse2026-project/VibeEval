@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 
 test('examiner evaluates the real final submission and sees persisted 60/60 with process ungraded', async ({ page }) => {
   test.skip(!process.env.VIBEEVAL_E2E_ADMIN_PASSWORD, 'Provide the private test examiner password');
-  await page.goto('/admin');
+  await page.goto('/admin?source=live');
   await page.getByLabel('账号', {exact:true}).fill(process.env.VIBEEVAL_E2E_ADMIN_USER ?? 'examiner');
   await page.getByLabel('密码', {exact:true}).fill(process.env.VIBEEVAL_E2E_ADMIN_PASSWORD);
   await page.getByRole('button',{name:'登录',exact:true}).click();
