@@ -5,17 +5,12 @@ import './examiner-rooms.css';
 const base = '/api/v1/admin/r2';
 const authoring = 'authoring';
 const page = '/admin/r2/authoring';
-const kinds: Record<string, string> = {
-  repository_understanding: '仓库理解',
-  code_review: '代码审阅',
-  feature_extension: '业务拓展',
-  bug_fix: '历史 Bug 修复',
-};
+import { questionKinds as kinds, questionStatuses } from './questionLabels';
 
-type Task = { id: string; created_at: number };
+type Task = { id: string; created_at: number; titles?: string[]; imported?: number; failed?: number };
 type Item = {
   task_id: string; item_key: string; title: string; kind: string; repository: string;
-  source_version: string; status: 'imported' | 'failed'; message: string; selectable: boolean; question_version_id: string | null;
+  source_version: string; status: 'imported' | 'failed'; message: string; binding_status: string; selectable: boolean; question_version_id: string | null;
 };
 type Home = { tasks: Task[]; questions: Item[] };
 type Detail = Task & { items: Item[] };
@@ -114,10 +109,14 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
 
   return <section className="examiner-rooms">
     <div className="examiner-heading">
-      <div><h1>{taskId ? '出题任务' : '我的题库'}</h1>
+      <div><h1>{taskId ? '出题任务' : '出题任务列表'}</h1>
         <p>{taskId ? '在自己的 Agent 中完成命题，再回到这里逐题上传。' : '创建出题任务，或继续处理此前上传的题目。'}</p>
       </div>
-      <a href={taskId ? page + returnQuery : '/admin/r2/questions?scope=mine'}>{taskId ? '返回出题任务列表' : '返回我的题库'}</a>
+      <nav className="examiner-toolbar" aria-label="命题导航">
+        {taskId && <a href={page + returnQuery}>返回出题任务列表</a>}
+        {returnTo ? <a href={returnTo}>{new URL(returnTo, window.location.origin).pathname === '/admin/r2/questions' ? '返回题库' : '返回组卷'}</a>
+          : <a href="/admin/r2/questions?scope=mine">我的题库</a>}
+      </nav>
     </div>
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
@@ -134,15 +133,10 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
       <section className="examiner-card">
         <h2>出题任务</h2>
         {home.tasks.length ? <ul>{home.tasks.map(item => <li key={item.id}>
-          <a href={`${page}/${item.id}${returnQuery}`}>继续任务 · {date(item.created_at)}</a> <small>{item.id.slice(-8)}</small>
+          <a href={`${page}/${item.id}${returnQuery}`}>{item.titles?.join("、") || "出题任务"} · {date(item.created_at)}</a> <small>{item.id.slice(-8)}{item.imported != null && ` · 已入库 ${item.imported} · 待修正 ${item.failed}`}</small>
         </li>)}</ul> : <p>还没有出题任务。</p>}
       </section>
-      <section className="examiner-card">
-        <h2>已入库的题目</h2>
-        {home.questions.length ? <ul>{home.questions.map(item => <li key={`${item.task_id}/${item.item_key}`}>
-          <a href={`${page}/${item.task_id}${returnQuery}`}>{item.title}</a> · {kinds[item.kind]} · {item.selectable ? '可组卷' : '待接入组卷'}
-        </li>)}</ul> : <p>还没有通过导入检查的题目。</p>}
-      </section>
+
     </>}
     {taskId && task && <>
       <section className="examiner-card">
@@ -194,12 +188,11 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
       </section>
       <section className="examiner-card">
         <div className="examiner-heading"><h2>3. 查看导入结果</h2>
-          {returnTo && task.items.some(item => item.status === 'imported') && <a href={returnTo}>{new URL(returnTo, window.location.origin).pathname === '/admin/r2/questions' ? '返回题库' : '返回组卷'}</a>}
         </div>
         {task.items.length ? <ul>{task.items.map(item => <li key={item.item_key}>
           <div><strong>{item.title}</strong>{item.kind && ` · ${kinds[item.kind]}`} · <code>{item.item_key}</code></div>
           {item.repository && <small>{item.repository} · <code title={item.source_version}>{item.source_version.slice(0, 12)}</code></small>}
-          <div>{item.status === 'imported' ? (item.selectable ? '已入库 · 可组卷' : '已入库 · 待接入组卷') : `待修正 — ${item.message}`}</div>
+          <div>{item.status === 'imported' ? ('已入库 · ' + questionStatuses[item.selectable ? 'ready' : item.binding_status === 'failed' ? 'failed' : 'validating']) : `待修正 — ${item.message}`}</div>
           {item.status === 'imported' && !item.selectable && <p>{item.message}</p>}
           {item.question_version_id && <small>题目版本 <code>{item.question_version_id}</code></small>}
           {item.status === 'imported' && <button type="button" disabled={busy} onClick={() => void run(() => download(

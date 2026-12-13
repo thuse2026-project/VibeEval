@@ -114,7 +114,11 @@
 .bank-page { max-width: 60rem; }
 .bank-page > a { display: inline-block; margin-bottom: 12px; }
 .bank-page .examiner-heading { margin-bottom: 18px; }
-.bank-controls, .bank-controls > label { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bank-tabs { margin-bottom: 18px; }
+.bank-tabs a { padding: 8px 12px; border-bottom: 2px solid transparent; }
+.bank-tabs a[aria-current='page'] { border-color: var(--accent); font-weight: 600; }
+.bank-scope-heading h2 { margin: 0; }
+.bank-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .examiner-frame .bank-page a.flow-primary { color: var(--surface); }
 .bank-items { list-style: none; padding: 0; margin: 12px 0 0; }
 .bank-items li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }

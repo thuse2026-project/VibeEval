@@ -184,6 +184,15 @@ export default function FourStageReview({
   }, [evidenceTarget]);
   const [confirm, setConfirm] = useState(false);
   const [dirty, setDirty] = useState(false);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
   const path = sid + "/four-stage";
   const room = new URLSearchParams(window.location.search).get("room");
   const roomQuery = room && /^room_[a-f0-9]{32}$/.test(room) ? "?room=" + room : "";
@@ -613,6 +622,7 @@ export default function FourStageReview({
                 </label>
               )}
               <button>保存本题评定</button>
+              {dirty && <span role="status">本题有未保存的修改</span>}
             </fieldset>
           </form>
           <section>
