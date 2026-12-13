@@ -63,6 +63,9 @@ test('the room homepage leads to the full question bank and retains the paper dr
       return route.fulfill({ json: { items: [{
         question_version_id: mine ? 'private-v1' : 'public-v1', title,
         kind: 'feature_extension', repository_id: 'sample', source_commit: 'abcd', import_status: 'ready',
+      }, {
+        question_version_id: 'pending-v1', title: '待绑定样题',
+        kind: 'code_review', repository_id: 'sample', source_commit: 'efgh', import_status: 'validating',
       }] } })
     }
     if (path.endsWith('/authoring')) return route.fulfill({ json: { tasks: [], questions: [] } })
@@ -79,14 +82,20 @@ test('the room homepage leads to the full question bank and retains the paper dr
   await page.getByRole('button', { name: /返回考试房间/ }).click()
   await page.getByRole('link', { name: '题库', exact: true }).click()
   await expect(page.getByRole('heading', { name: '公共题库' })).toBeVisible()
+  await expect(page.getByText('公共样题', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /用这道题组卷|加入当前试卷/ })).toHaveCount(0)
   await expect(page.getByRole('link', { name: '新建题目' })).toHaveCount(0)
   await page.getByRole('link', { name: '我的题库', exact: true }).click()
   await expect(page.getByRole('link', { name: '新建题目' })).toBeVisible()
+  await expect(page.getByText('私人样题', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /用这道题组卷|加入当前试卷/ })).toHaveCount(0)
   await page.getByRole('link', { name: /考试房间/ }).click()
   await page.getByRole('button', { name: '创建房间' }).click()
   await page.getByLabel('考生姓名').fill('草稿考生')
   await page.getByLabel('仓库范围').selectOption('false')
   await page.getByRole('button', { name: '从题库选题' }).click()
+  await expect(page.getByText('待绑定样题', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '加入当前试卷 待绑定样题' })).toHaveCount(0)
   await page.getByRole('button', { name: '加入当前试卷 公共样题' }).click()
   await page.getByRole('link', { name: '新建题目' }).click()
   await expect(page.getByRole('heading', { name: '出题任务列表' })).toBeVisible()

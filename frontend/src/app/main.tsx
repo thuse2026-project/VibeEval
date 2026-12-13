@@ -128,7 +128,7 @@ function App() {
           ? authoringAdmin
             ? <QuestionAuthoring key={user.username + ':' + (authoringTask ?? 'home')} taskId={authoringTask} search={search} onNavigate={navigate} onExpired={expireSession} />
             : bankAdmin
-            ? <QuestionBank key={user.username} account={user.username} search={search} onNavigate={navigate} onExpired={expireSession} />
+            ? <QuestionBank key={user.username} account={user.username} search={search} onExpired={expireSession} />
             : roomAdmin
             ? <ExaminerRooms key={user.username + ':' + (roomId ?? new URLSearchParams(search).get('draft') ?? 'list')} account={user.username} roomId={roomId} onNavigate={navigate} onExpired={expireSession} />
             : fourId ? <Suspense fallback={<p className="examiner-frame-alert" role="status">正在加载阅卷工作台…</p>}>

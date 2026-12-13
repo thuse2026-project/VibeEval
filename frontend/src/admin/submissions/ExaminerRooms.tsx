@@ -271,10 +271,9 @@ export default function ExaminerRooms({ account, roomId, onNavigate, onExpired }
       <div className="examiner-heading">
         <div><h1>考试房间</h1><p>查看入场状态、各题成绩与作答过程。</p></div>
         <div className="examiner-toolbar">
-        <button className="flow-primary" aria-expanded={creating} disabled={busy || creating || !(list?.meta.current_template?.can_create || list?.meta.can_create_paper)} onClick={startDraft}>创建房间</button>
-        {creating && customPaper
-          ? <button type="button" disabled={busy} onClick={() => leaveWithDraft()}>题库</button>
-          : <a href={bankUrl('public', null)}>题库</a>}
+          {!creating && (list?.meta.current_template?.can_create || list?.meta.can_create_paper) &&
+            <button className="flow-primary" disabled={busy} onClick={startDraft}>创建房间</button>}
+          {!(creating && customPaper) && <a href={bankUrl('public', null)}>题库</a>}
         </div>
       </div>
       <section className="examiner-card examiner-list">

@@ -2,8 +2,8 @@ import { useState } from 'react';
 import QuestionList from './QuestionList';
 import { authoringUrl, bankUrl, composeUrl, loadDraft, roomsPath, saveDraft, type Question } from './paperDraft';
 
-export default function QuestionBank({ account, search, onNavigate, onExpired }: {
-  account: string; search: string; onNavigate: (url: string) => void; onExpired: () => void;
+export default function QuestionBank({ account, search, onExpired }: {
+  account: string; search: string; onExpired: () => void;
 }) {
   const params = new URLSearchParams(search);
   const scope = params.get('scope') === 'mine' ? 'mine' : 'public';
@@ -13,15 +13,14 @@ export default function QuestionBank({ account, search, onNavigate, onExpired }:
   const [notice, setNotice] = useState('');
   const authoring = authoringUrl(bankUrl('mine', draft ? draftId : null));
   function select(question: Question) {
-    const id = draft && draftId ? draftId : crypto.randomUUID();
-    const previous = loadDraft(account, id) ?? { name: '', expiry: '', selection: { items: [], sameRepository: null } };
-    if (previous.selection.items.length >= 16) return;
+    if (!draftId || question.import_status !== 'ready') return;
+    const previous = loadDraft(account, draftId);
+    if (!previous || previous.selection.items.length >= 16) return;
     try {
-      saveDraft(account, id, { ...previous, requestKey: crypto.randomUUID(),
+      saveDraft(account, draftId, { ...previous, requestKey: crypto.randomUUID(),
         customPaper: true, selection: { ...previous.selection, items: [...previous.selection.items, question] } });
       setError('');
-      if (draft && draftId) setNotice(`已加入「${question.title}」，本场已选 ${previous.selection.items.length + 1} 题。`);
-      else onNavigate(composeUrl(id, scope));
+      setNotice(`已加入「${question.title}」，本场已选 ${previous.selection.items.length + 1} 题。`);
     } catch (e) { setError((e as Error).message); }
   }
   return <section className="examiner-rooms bank-page">
@@ -37,12 +36,11 @@ export default function QuestionBank({ account, search, onNavigate, onExpired }:
     </div>
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
-    {draftId && !draft && <p role="status">当前标签页没有这份组卷草稿，可以重新选题。</p>}
+    {draftId && !draft && <p role="status">当前标签页没有这份组卷草稿。请回考试房间重新组卷。</p>}
     {draft && <p>本场已选 {draft.selection.items.length} / 16 题</p>}
     <section className="examiner-card">
-      <QuestionList scope={scope}
-        action={draft ? '加入当前试卷' : '用这道题组卷'} disabled={(draft?.selection.items.length ?? 0) >= 16}
-        onSelect={select} onExpired={onExpired} />
+      <QuestionList scope={scope} onSelect={draft && draft.selection.items.length < 16 ? select : undefined}
+        onExpired={onExpired} />
     </section>
   </section>;
 }

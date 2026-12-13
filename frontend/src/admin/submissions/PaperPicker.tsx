@@ -22,8 +22,8 @@ export default function PaperPicker({ value, onChange }: {
     <strong>本场试卷（{value.items.length} / 16）</strong>
     <ol aria-label="本场题序">{value.items.map((q, index) => <li key={index}>
       <span>{index + 1}. {q.title}<small>{q.repository_name || q.repository_id} · {q.source_commit.slice(0, 8)} · 题目版本 {q.question_version_id}</small></span><div>
-        <button type="button" disabled={!index} aria-label={`上移 ${q.title}`} onClick={() => move(index, -1)}>上移</button>
-        <button type="button" disabled={index === value.items.length - 1} aria-label={`下移 ${q.title}`} onClick={() => move(index, 1)}>下移</button>
+        {index > 0 && <button type="button" aria-label={`上移 ${q.title}`} onClick={() => move(index, -1)}>上移</button>}
+        {index < value.items.length - 1 && <button type="button" aria-label={`下移 ${q.title}`} onClick={() => move(index, 1)}>下移</button>}
         <button type="button" aria-label={`移除 ${q.title}`} onClick={() => onChange({ ...value, items: value.items.filter((_, i) => i !== index) })}>移除</button>
       </div></li>)}</ol>
     {value.sameRepository && value.items.some(q => q.repository_id !== value.items[0].repository_id)
