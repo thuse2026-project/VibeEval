@@ -5,6 +5,7 @@
 .examiner-frame .status-panel { background: var(--surface); color: var(--ink); border-color: var(--line); }
 .examiner-frame p[role="alert"] { color: var(--danger); }
 .examiner-frame :is(.examiner-rooms,.four-stage-review) a { color: var(--accent); }
+.examiner-frame .examiner-rooms a.flow-primary { color: var(--surface); }
 .examiner-frame .r2-review { color: var(--ink); }
 .examiner-frame .r2-review :is(.r2-review-table,select,input,textarea) { background: var(--surface); color: var(--ink); border-color: var(--line); }
 .examiner-frame .r2-review :is(th,td) { border-color: var(--line); }
@@ -12,16 +13,6 @@
 .examiner-frame .r2-review pre { background: var(--chrome); color: var(--ink); border-color: var(--line); }
 .examiner-list-frame .candidate-frame-main { padding-top: clamp(24px,5vh,60px); }
 .examiner-workspace-frame .candidate-frame-main { padding: 0; }
-.examiner-home { width: min(100%, 760px); margin: 0 auto; color: var(--ink); }
-.examiner-home h1 { margin: 0 0 24px; }
-.examiner-home nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 16px; }
-.examiner-home nav a {
-  display: grid; gap: 8px; padding: 24px; border: 1px solid var(--line);
-  border-radius: 8px; background: var(--surface); color: var(--ink); text-decoration: none;
-}
-.examiner-home nav a:hover, .examiner-home nav a:focus-visible { border-color: var(--accent); }
-.examiner-home nav strong { color: var(--accent); font-size: 20px; }
-.examiner-home nav span { color: var(--muted); }
 .examiner-login label:not(:first-child) { margin-top: 16px; }
 .examiner-login .examiner-password { position: relative; }
 .examiner-password input { padding-right: 62px; }
