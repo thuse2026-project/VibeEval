@@ -116,6 +116,7 @@ function QuestionDetail({ item, onExpired, block, records }: {
 }
 
 function Availability({ question, mine }: { question: Question; mine: boolean }) {
+  if (!mine && question.question_version_id.startsWith('fixed-')) return null;
   const failed = question.import_status === 'failed';
   const hint = failed
     ? mine ? '请展开题目查看原因，并在出题任务中核对材料。' : '运行或评分材料不可用，请联系题库维护者。'
@@ -126,7 +127,7 @@ function Availability({ question, mine }: { question: Question; mine: boolean })
 type Props = {
   account: string; draftId: string | null;
   scope: Scope; onScope: (scope: Scope) => void; readyOnly?: boolean; action: string;
-  selected?: Question[]; onSelect: (q: Question) => void; onExpired: () => void;
+  selected?: Question[]; onSelect?: (q: Question) => void; onExpired: () => void;
 };
 
 export default function QuestionList({ account, draftId, scope, onScope, readyOnly = false, action, selected = [], onSelect, onExpired }: Props) {
@@ -172,7 +173,8 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
   const hintFor = versionHints([...(current?.items ?? []), ...selected]);
   const clear = () => update({ search: '', kind: '', status: '' });
   const full = selected.length >= 16;
-  return <div className={'question-catalogue' + (readyOnly ? ' chooser' : '')}>
+  const actions = readyOnly || (onSelect && !full && matches.some(q => q.import_status === 'ready'));
+  return <div className={'question-catalogue' + (readyOnly ? ' chooser' : actions ? '' : ' browse-only')}>
     <div className="library-heading">
       <div className="ink-tabs" role="group" aria-label="题库范围">
         {(['public','mine'] as const).map(value => <button key={value} type="button" aria-pressed={scope === value}
@@ -210,10 +212,12 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
         <strong>{readyOnly ? '当前题库没有就绪的题目' : '当前题库还没有题目'}</strong>
         {scope === 'public' ? <button type="button" className="text-action" onClick={() => onScope('mine')}>查看我的题库 <WorkspaceIcon name="forward" /></button>
           : <p>{readyOnly ? '组卷只显示已就绪的版本，可在题库查看准备状态。' : '出题后上传题包，通过校验的题目会显示在这里。'}</p>}
-      </div> : !matches.length ? <div className="empty-state"><strong>没有匹配的题目</strong><button type="button" className="text-action" onClick={clear}>清除筛选</button></div>
+      </div> : matches.length === 0 ? <div className="empty-state"><strong>没有匹配的题目</strong><button type="button" className="text-action" onClick={clear}>清除筛选</button></div>
       : <>
+        {!readyOnly && scope === 'public' && matches.some(q => q.question_version_id.startsWith('fixed-') && q.import_status !== 'ready') &&
+          <p className="flow-note">原固定卷中的待绑定题暂不能单独选用，可在创建房间时使用原固定卷。</p>}
         {!readyOnly && <div className="bank-header" aria-hidden="true">
-          <span>题目</span><span>题型</span><span>仓库</span><span>准备状态</span><span>操作</span>
+          <span>题目</span><span>题型</span><span>仓库</span><span>准备状态</span>{actions && <span>操作</span>}
         </div>}
         <ul className="bank-items" aria-label={readyOnly ? '可选题目' : '题目列表'}>{matches.map(q => {
           const id = q.question_version_id;
@@ -235,11 +239,10 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
               </span>}
               <div className="bank-add">
                 {count > 0 && <small>已选 {count} 次</small>}
-                <button type="button" className="text-action" disabled={full || !selectable || blocked[id]}
+                {onSelect && selectable && (readyOnly || !full) && <button type="button" className="text-action" disabled={full || blocked[id]}
                   aria-label={action + ' ' + name} onClick={() => onSelect(q)}>
-                  {readyOnly && <WorkspaceIcon name="add" />}{readyOnly ? '添加' : action === '加入当前试卷' ? '加入本卷' : '组卷'}
-                  {!readyOnly && <WorkspaceIcon name="forward" />}
-                </button>
+                  <WorkspaceIcon name="add" />{readyOnly ? '添加' : '加入本卷'}
+                </button>}
               </div>
             </div>
             {!selectable && (!open || !q.question_id) && <Availability question={q} mine={scope === 'mine'} />}

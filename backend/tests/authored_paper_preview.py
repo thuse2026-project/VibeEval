@@ -10,6 +10,7 @@ from sqlalchemy import select
 from stage_resource_support import Sandbox
 from test_paper_binding import BindingTests
 
+from app.admin.authoring_bank import FixedPaperCatalogue
 from app.db.config import get_database_url
 from app.db.models import StageFileRevision, StageWorkspace
 from app.submissions.storage import SnapshotStore
@@ -93,6 +94,9 @@ def site():
             )
             sandbox.containers[workspace] = row.sandbox_id
     app = ctx.app
+    app.state.imported_question_bank.base = FixedPaperCatalogue.from_exam(
+        ctx.exam, ctx.resources.specs
+    )
     app.add_event_handler("shutdown", ctx.doCleanups)
     dist = root / "frontend/dist"
     app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")

@@ -267,6 +267,38 @@ class BindingTests(unittest.TestCase):
     def test_facet_authoring_upload_retries_binding_on_same_version(self):
         self.check_authoring_retry("facet-pagination")
 
+    def test_fixed_catalogue_is_public_but_cannot_supply_a_custom_stage(self):
+        from app.admin.authoring_bank import FixedPaperCatalogue
+
+        bank = self.app.state.imported_question_bank
+        bank.base = FixedPaperCatalogue.from_exam(self.exam, self.resources.specs)
+        admin = self.enterContext(
+            TestClient(self.app, headers={"X-VibeEval-Request": "1"})
+        )
+        admin.post(
+            "/api/v1/admin/login", json={"username": "author", "password": "fixture"}
+        ).raise_for_status()
+        root = "/api/v1/admin/r2/questions"
+        items = admin.get(root + "?scope=public").json()["items"]
+        self.assertEqual(len(items), 4)
+        versions = {q["question_version_id"] for q in items}
+        self.assertEqual(len(versions), 4)
+        for item in items:
+            self.assertEqual(item["import_status"], "validating")
+            detail = admin.get(
+                f"{root}/{item['question_id']}/versions/{item['question_version_id']}"
+            ).json()
+            self.assertEqual(detail, item)
+        self.assertFalse(
+            admin.get(root + "?scope=public&import_status=ready").json()["items"]
+        )
+        mine = admin.get(root + "?scope=mine").json()["items"]
+        self.assertTrue(versions.isdisjoint(q["question_version_id"] for q in mine))
+        with self.factory() as db:
+            self.assertEqual(
+                bank.resolve_versions(db, "author", versions), dict.fromkeys(versions)
+            )
+
     def check_authoring_retry(self, stage_key):
         sample = self.imports[stage_key]
         headers = {"X-VibeEval-Request": "1"}

@@ -1,5 +1,7 @@
-"""Expose private authored versions only to their owning examiner."""
+"""Expose the public catalogue and each examiner’s private imports."""
 
+import json
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -47,6 +49,68 @@ def _catalogue_rows(db, query):
         ):
             selected[key] = row
     return list(selected.values())
+
+
+class FixedPaperCatalogue:
+    """Advertise existing fixed-paper questions while their custom bindings are pending."""
+
+    @classmethod
+    def from_exam(cls, definition, specs):
+        tinydb_commit = None
+        if any(stage.key.startswith("tinydb-") for stage in definition.stages):
+            tinydb_manifest = (
+                Path(__file__).resolve().parents[3]
+                / "maintainer/tinydb-pilot/package-manifest-v1.json"
+            )
+            tinydb_commit = json.loads(tinydb_manifest.read_text(encoding="utf-8"))[
+                "source_commit"
+            ]
+        return cls(
+            definition.stages,
+            specs,
+            {
+                "tinydb-understanding": (
+                    "repository_understanding",
+                    "TinyDB",
+                    tinydb_commit,
+                ),
+                "tinydb-review": ("code_review", "TinyDB", tinydb_commit),
+                "column-statistics": ("feature_extension", "Datasette", None),
+                "facet-pagination": ("bug_fix", "Datasette", None),
+            },
+        )
+
+    def __init__(self, stages, specs, sources):
+        self.items = []
+        for stage in stages:
+            source = sources.get(stage.key)
+            if source is None:
+                continue
+            kind, repository, revision = source
+            spec = specs[stage.resource_ref]
+            version = digest(
+                [stage.model_dump(mode="json"), spec.model_dump(mode="json")]
+            )
+            self.items.append(
+                {
+                    "question_id": stage.key,
+                    "question_version_id": f"fixed-{version}",
+                    "title": stage.title,
+                    "kind": kind,
+                    "scope": "public",
+                    "repository_id": repository.lower(),
+                    "repository_name": repository,
+                    "source_commit": revision or stage.task_version,
+                    "import_status": "validating",
+                }
+            )
+        self.versions = {item["question_version_id"] for item in self.items}
+
+    def list_versions(self, _db, _examiner, scope):
+        return self.items if scope == "public" else []
+
+    def resolve_versions(self, _db, _examiner, versions):
+        return {version: None for version in versions if version in self.versions}
 
 
 class ImportedQuestionBank:

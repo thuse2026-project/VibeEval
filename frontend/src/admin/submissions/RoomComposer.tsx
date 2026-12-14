@@ -147,7 +147,7 @@ export default function RoomComposer({ account, id, draft, scope, initialMeta, o
           </select>
         </label>}
         {!fixed && <>
-          <button type="button" disabled={busy} onClick={() => { if (persist(form)) onNavigate(bankUrl(scope, id)); }}><WorkspaceIcon name="book" />题库</button>
+          <button type="button" disabled={busy} onClick={() => { if (persist(form)) onNavigate(bankUrl(scope, id)); }}><WorkspaceIcon name="book" />从题库选题</button>
           <button type="button" disabled={!author || busy} onClick={() => { if (author && persist(form)) window.location.assign(author); }}>
             <WorkspaceIcon name="edit" />{author ? '出题' : '出题（待接入）'}
           </button>

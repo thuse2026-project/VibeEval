@@ -297,9 +297,11 @@ def list_rooms(
         if status in ("invited", "expired"):
             query = query.where(
                 ExamSession.session_id.is_(None),
-                Invitation.expires_at <= now
-                if status == "expired"
-                else Invitation.expires_at > now,
+                (
+                    Invitation.expires_at <= now
+                    if status == "expired"
+                    else Invitation.expires_at > now
+                ),
             )
         elif status == "completed":
             query = query.where(

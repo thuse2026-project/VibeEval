@@ -56,7 +56,8 @@ function App() {
   const search = location.includes('?') ? location.slice(location.indexOf('?')) : '';
   const detailMatch = pathname.match(/^\/admin\/submissions\/([^/]+)$/);
   const detailId = detailMatch?.[1] ?? null;
-  const stagedAdmin = pathname === '/admin/r2' || pathname.startsWith('/admin/r2/');
+  const roomHome = pathname === '/admin' && !search;
+  const stagedAdmin = roomHome || pathname === '/admin/r2' || pathname.startsWith('/admin/r2/');
   useEffect(() => {
     if (!stagedAdmin) return;
     // Do not revive cached admission tokens or editable forms after publication or logout.
@@ -69,7 +70,7 @@ function App() {
   const bankAdmin = pathname === bankPath;
   const authoringTask = pathname.match(/^\/admin\/r2\/authoring\/(author_[a-f0-9]{32})$/)?.[1] ?? null;
   const authoringAdmin = pathname === '/admin/r2/authoring' || authoringTask !== null;
-  const roomAdmin = pathname === '/admin/r2' || pathname === '/admin/r2/rooms' || roomId !== null;
+  const roomAdmin = roomHome || pathname === '/admin/r2' || pathname === '/admin/r2/rooms' || roomId !== null;
   const stagedId = pathname.match(/^\/admin\/r2\/submissions\/([^/]+)$/)?.[1] ?? null;
   const submissionsAdmin = pathname === '/admin/r2/submissions' || stagedId !== null;
   const source = new URLSearchParams(search).get('source') === 'demo' ? 'demo' : 'live';
@@ -109,7 +110,7 @@ function App() {
     else if (stagedAdmin) title = '页面不存在';
     document.title = title + ' · VibeEval';
     if (loading || connectionError || detailId || stagedAdmin) return;
-    if (user && pathname === '/admin/login') navigate(`/admin${search}`, true);
+    if (user && pathname === '/admin/login') navigate(search ? `/admin${search}` : '/admin/r2', true);
     else if (!user && pathname !== '/admin/login') navigate(`/admin/login${search}`, true);
   }, [user, loading, connectionError, detailId, stagedAdmin, bankAdmin, roomAdmin, roomId, fourId, stagedId, submissionsAdmin, authoringAdmin, authoringTask, pathname, search, navigate]);
 
@@ -195,7 +196,7 @@ function App() {
   </CandidateFrame>;
 
   return <div className="shell">
-    <header className="topbar"><a className="brand" href="/admin">VibeEval<span className="brand-separator">/</span><span className="brand-context">考核管理</span></a><a className="r2-review-entry" href="/admin/r2">多阶段评阅</a></header>
+    <header className="topbar"><a className="brand" href="/admin?source=live">VibeEval<span className="brand-separator">/</span><span className="brand-context">考核管理</span></a><a className="r2-review-entry" href="/admin/r2">返回考官工作台</a></header>
     <main className="dashboard-main">{content}</main>
     <footer>VibeEval · 考官管理端</footer>
   </div>;

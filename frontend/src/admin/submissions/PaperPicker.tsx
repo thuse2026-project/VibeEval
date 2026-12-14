@@ -75,8 +75,8 @@ export default function PaperPicker({ account, draftId, value, onChange, onExpir
             <VersionInfo question={q} />
           </details>
           <div className="order-actions">
-            <button type="button" className="tool-action" data-move="-1" disabled={!index} title="上移" aria-label={'上移 ' + name} onClick={() => move(index, -1)}><WorkspaceIcon name="collapse" /></button>
-            <button type="button" className="tool-action" data-move="1" disabled={index === items.length - 1} title="下移" aria-label={'下移 ' + name} onClick={() => move(index, 1)}><WorkspaceIcon name="collapse" /></button>
+            <button type="button" className="tool-action" data-move="-1" hidden={!index} disabled={!index} title="上移" aria-label={'上移 ' + name} onClick={() => move(index, -1)}><WorkspaceIcon name="collapse" /></button>
+            <button type="button" className="tool-action" data-move="1" hidden={index === items.length - 1} disabled={index === items.length - 1} title="下移" aria-label={'下移 ' + name} onClick={() => move(index, 1)}><WorkspaceIcon name="collapse" /></button>
             <button type="button" className="tool-action" title="移除" aria-label={'移除 ' + name}
               onClick={() => onChange({ ...value, items: items.filter((_, i) => i !== index) })}><WorkspaceIcon name="close" /></button>
           </div></li>;

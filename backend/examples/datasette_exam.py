@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from threading import Event
 
+from app.admin.authoring_bank import FixedPaperCatalogue
 from app.db.models import StageWorkspace
 from app.exam_flow import ExamDefinition, PublicQuestion
 from app.stage_resources import ResourceSpec
@@ -126,6 +127,9 @@ def create_app():
         questions, specs, definition = load_exam(root, images)
     app = build_stage_app(questions, specs)
     app.state.datasette_definition = definition
+    app.state.imported_question_bank.base = FixedPaperCatalogue.from_exam(
+        definition, specs
+    )
     return app
 
 

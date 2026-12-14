@@ -1,3 +1,4 @@
+.examiner-rooms .order-actions button[hidden] { visibility: hidden; }
 .question-catalogue { min-width: 0; container-type: inline-size; }
 .library-heading { border-bottom: 1px solid var(--line); }
 .library-heading .ink-tabs { margin-bottom: -1px; }
@@ -7,6 +8,11 @@
   display: grid; align-items: center; gap: 10px 22px;
   grid-template-columns: minmax(0,2.5fr) minmax(0,.85fr) minmax(0,1fr) minmax(0,.85fr) minmax(calc(7 * var(--text-14)),auto);
   padding-inline: 16px;
+}
+@container (min-width: 826px) {
+  .browse-only :is(.bank-header,.bank-line) { grid-template-columns: minmax(0,2.5fr) minmax(0,.85fr) minmax(0,1fr) minmax(0,.85fr); }
+  .browse-only .bank-status { justify-self: end; }
+  .browse-only .bank-add { display: none; }
 }
 .bank-header span:last-child { text-align: right; }
 .bank-items > li { border-bottom: 1px solid var(--hairline); }

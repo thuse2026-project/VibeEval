@@ -43,22 +43,75 @@ test('test observations preserve rubric drafts and never award automatic points'
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
-test('login preserves the R2 room entry', async ({ page }) => {
+test('the room homepage leads to the full question bank and retains the paper draft', async ({ page }) => {
   let authenticated = false
   const identity = { username: 'teacher', name: '考官', expires_at: Math.floor(Date.now() / 1000) + 10800, server_time: Math.floor(Date.now() / 1000) }
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/admin/login')) { authenticated = true; return route.fulfill({ json: identity }) }
     if (path.endsWith('/admin/me')) return route.fulfill(authenticated ? { json: identity } : { status: 401, json: { detail: '请登录' } })
-    if (path.endsWith('/rooms')) return route.fulfill({ json: { items: [], next_cursor: null, meta: { current_template: null } } })
+    if (path.endsWith('/rooms')) return route.fulfill({ json: {
+      items: [{ id: 'room_complete', candidate_name: '已完成考生', exam_title: '验收卷', exam_status: 'completed', admission_expires_at: 1794990000 }],
+      next_cursor: null, meta: { can_create_paper: true, current_template: null },
+    } })
+    if (path.endsWith('/rooms/room_complete')) return route.fulfill({ json: {
+      id: 'room_complete', candidate_name: '已完成考生', exam_title: '验收卷', exam_status: 'completed', stages: [],
+    } })
+    if (path.endsWith('/questions')) {
+      const mine = new URL(route.request().url()).searchParams.get('scope') === 'mine'
+      const title = mine ? '私人样题' : '公共样题'
+      return route.fulfill({ json: { items: [{
+        question_version_id: mine ? 'private-v1' : 'public-v1', title,
+        kind: 'feature_extension', repository_id: 'sample', source_commit: 'abcd', import_status: 'ready',
+      }, {
+        question_version_id: 'pending-v1', title: '待绑定样题',
+        kind: 'code_review', repository_id: 'sample', source_commit: 'efgh', import_status: 'validating',
+      }] } })
+    }
+    if (path.endsWith('/authoring')) return route.fulfill({ json: { tasks: [], questions: [] } })
     return route.fulfill({ status: 204 })
   })
-  await page.goto('/admin/r2')
+  await page.goto('/admin/login')
   await page.getByLabel('账号', { exact: true }).fill('teacher')
   await page.getByLabel('密码', { exact: true }).fill('fixture-password')
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await expect(page.getByRole('heading', { name: '考试房间' })).toBeVisible()
   await expect(page).toHaveURL(/\/admin\/r2$/)
+  await page.getByRole('row', { name: /已完成考生/ }).getByRole('button', { name: '查看结果' }).click()
+  await expect(page.getByRole('heading', { name: '已完成考生' })).toBeVisible()
+  await page.getByRole('link', { name: /返回考试房间/ }).click()
+  await page.getByRole('link', { name: '题库', exact: true }).click()
+  await expect(page.getByRole('button', { name: '公共题库' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText('公共样题', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /用这道题组卷|加入当前试卷/ })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: '出题', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '我的题库', exact: true }).click()
+  await expect(page.getByRole('link', { name: '出题', exact: true })).toBeVisible()
+  await expect(page.getByText('私人样题', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /用这道题组卷|加入当前试卷/ })).toHaveCount(0)
+  await page.getByRole('link', { name: /考试房间/ }).click()
+  await page.getByRole('button', { name: '创建房间' }).click()
+  await page.getByLabel('考生姓名').fill('草稿考生')
+  await page.getByLabel('仓库范围').selectOption('false')
+  await page.getByRole('button', { name: '从题库选题' }).click()
+  await expect(page.getByText('待绑定样题', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '加入当前试卷 待绑定样题' })).toHaveCount(0)
+  await page.getByRole('button', { name: '加入当前试卷 公共样题' }).click()
+  await page.getByRole('link', { name: '出题', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '命题工作台' })).toBeVisible()
+  await page.getByRole('link', { name: /返回我的题库/ }).click()
+  await expect(page.getByRole('button', { name: '我的题库' })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: '加入当前试卷 私人样题' }).click()
+  await page.getByRole('link', { name: /返回当前组卷/ }).click()
+  await expect(page.getByLabel('考生姓名')).toHaveValue('草稿考生')
+  await expect(page.getByLabel('本场题序').locator('li summary strong')).toHaveText([/公共样题/, /私人样题/])
+  authenticated = false
+  await page.goto('/admin/r2/rooms')
+  await page.getByLabel('账号', { exact: true }).fill('teacher')
+  await page.getByLabel('密码', { exact: true }).fill('fixture-password')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '考试房间' })).toBeVisible()
+  await expect(page).toHaveURL(/\/admin\/r2\/rooms$/)
 })
 
 test('examiner sees ungraded values, saves a justified score, and restores it', async ({ page }) => {
