@@ -12,7 +12,7 @@ from app.grading.interview import Criterion, Rubric, Text
 
 
 class AnswerCriterion(Contract):
-    key: Identifier
+    key: str = Field(max_length=128, pattern=r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$")
     label: Text
     maximum: int = Field(strict=True, ge=1, le=100)
     answer_id: Identifier
@@ -95,21 +95,28 @@ class PaperRule(Contract):
         return questions, answers, lines, interview
 
 
-def archived_binding(db, metadata):
-    row = db.get(PaperVersionBinding, metadata["question_version_id"])
+def archived_binding(db, metadata, *, bindings=None):
+    version = metadata["question_version_id"]
+    row = (
+        db.get(PaperVersionBinding, version)
+        if bindings is None
+        else bindings.get(version)
+    )
     ref = metadata["grading_ref"]
     if (
         row
-        and row.stage["grading_ref"] == ref
+        and isinstance(row.stage, dict)
+        and row.stage.get("grading_ref") == ref
+        and isinstance(row.marking, dict)
         and "paper-rule:" + digest(row.marking) == ref
     ):
         return row
     return None
 
 
-def lookup_rule(db, rules, metadata):
+def lookup_rule(db, rules, metadata, *, bindings=None):
     if metadata["grading_ref"].startswith("paper-rule:"):
-        row = archived_binding(db, metadata)
+        row = archived_binding(db, metadata, bindings=bindings)
         return PaperRule.model_validate(row.marking) if row else None
     return rules.get((metadata["question_version_id"], metadata["grading_ref"]))
 

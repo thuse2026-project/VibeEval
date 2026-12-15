@@ -6,7 +6,10 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from app.admin.paper_binding import PaperBindingError, check_image_available
 from app.exam_flow.types import ExamDefinition, Identifier, PaperStageDefinition, digest
+from app.grading.datasette import matches_archived_rule
+from app.grading.paper_rules import archived_binding
 
 
 class PaperItem(BaseModel):
@@ -26,6 +29,47 @@ class QuestionBank(Protocol):
     ) -> dict[str, PaperStageDefinition | None]:
         """Return visible versions only. None denotes a visible, unready version."""
         ...
+
+
+def check_archived_resources(db, resources, stages):
+    checked = set()
+    for ordinal, stage in enumerate(stages, start=1):
+        if not stage.resource_ref.startswith("paper-resource:"):
+            continue
+        binding = archived_binding(
+            db, stage.model_dump(include={"question_version_id", "grading_ref"})
+        )
+        if binding is None:
+            raise HTTPException(409, f"第 {ordinal} 题的评分材料与题目版本不匹配")
+        expected = binding.marking.get("objective_sha256")
+        if expected and not matches_archived_rule(binding.objective, expected):
+            raise HTTPException(409, f"第 {ordinal} 题的客观评分材料与题目版本不匹配")
+        questions = binding.questions
+        for phase in stage.phases:
+            items = (
+                questions.get(phase.question_ref)
+                if isinstance(questions, dict)
+                else None
+            )
+            if items is None or digest(items) != phase.question_ref:
+                raise HTTPException(409, f"第 {ordinal} 题的公开材料与题目版本不匹配")
+        spec = binding.spec
+        if (
+            not isinstance(spec, dict)
+            or spec.get("task_version") != stage.task_version
+            or not spec.get("image_ref")
+            or "paper-resource:" + digest(spec) != stage.resource_ref
+        ):
+            raise HTTPException(409, f"第 {ordinal} 题的工作区配置与题目版本不匹配")
+        image = spec["image_ref"]
+        if image not in checked:
+            try:
+                check_image_available(resources, image)
+            except PaperBindingError as exc:
+                raise HTTPException(
+                    409, f"第 {ordinal} 题的沙箱镜像或运行环境暂不可用"
+                ) from exc
+            checked.add(image)
 
 
 def build_exam(paper: Paper, bank: QuestionBank | None, db, examiner: str):

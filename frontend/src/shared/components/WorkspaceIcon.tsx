@@ -21,6 +21,10 @@ const paths = {
   refresh: 'M16.5 8a6.5 6.5 0 1 0 0 5m.5-10v5h-5',
   copy: 'M7 7h10v10H7zM4 13H3V3h10v1',
   lock: 'M4 9h12v8H4zM6 9V6a4 4 0 0 1 8 0v3',
+  search: 'M13 8a5 5 0 1 1-10 0 5 5 0 0 1 10 0Zm-1.4 3.6 5.2 5.2',
+  forward: 'M3 10h13m-5-5 5 5-5 5',
+  upload: 'M10 13V2m-4 4 4-4 4 4M3 12v5h14v-5',
+  download: 'M10 2v11m-4-4 4 4 4-4M3 14v3h14v-3',
 } as const
 
 export function WorkspaceIcon({ name }: { name: keyof typeof paths }) {

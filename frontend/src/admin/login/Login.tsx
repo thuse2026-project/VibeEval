@@ -21,7 +21,7 @@ export default function Login({ onLogin, notice }: { onLogin: (user: Examiner) =
 
   return <section className="entry-form examiner-login" aria-labelledby="login-title">
     <h1 id="login-title">考官登录</h1>
-    <p className="flow-intro">使用分配的账号进入考试房间与阅卷工作台。</p>
+    <p className="flow-intro">登录后可组卷、管理考试和评阅答卷。</p>
     {notice && <p className="flow-note" role="status">{notice}</p>}
     <form onSubmit={submit}>
       <label htmlFor="username">账号</label>
@@ -38,6 +38,6 @@ export default function Login({ onLogin, notice }: { onLogin: (user: Examiner) =
       {error && <p id="login-error" className="flow-error" role="alert">{error}</p>}
       <button className="flow-primary" disabled={busy}>{busy ? '正在登录…' : '登录'}</button>
     </form>
-    <aside className="entry-help"><h2>关于考官账号</h2><p>登录有效期为 3 小时。需要账号时请联系项目维护者。</p></aside>
+    <aside className="entry-help"><p>登录有效期为 3 小时。获取账号请联系项目维护者。</p></aside>
   </section>;
 }

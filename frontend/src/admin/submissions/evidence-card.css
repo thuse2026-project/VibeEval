@@ -1,0 +1,18 @@
+.review-event { border-bottom: 1px solid var(--line); padding: 9px 0; }
+.review-event:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+.review-event summary { color: var(--ink); width: 100%; }
+.review-event time { margin-inline-start: 10px; }
+.review-event-related { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.review-event-preview { display: block; width: 100%; color: var(--muted); }
+.review-event[open] .review-event-preview { display: none; }
+.review-event .diff-add { color: var(--success); }
+.review-event .diff-remove { color: var(--danger); }
+
+.examiner-frame .review-event time { font-size: var(--text-13); color: var(--muted); }
+.examiner-frame .review-event summary { cursor: pointer; display: list-item; }
+.examiner-frame .review-event > button { margin-block: 8px; }
+.examiner-frame .review-event p { margin: 5px 0; }
+.examiner-frame .review-event { overflow-wrap: anywhere; }
+.examiner-frame .review-run-id { margin-block: 7px; font-size: var(--text-13); }
+.examiner-frame .review-run-id summary { color: var(--accent); }
+.examiner-frame .review-run-id code { user-select: all; overflow-wrap: anywhere; }

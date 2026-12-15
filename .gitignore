@@ -24,6 +24,8 @@ htmlcov/
 
 # Local runtime data: snapshots, database files, logs, candidate data
 /runtime/
+/output/playwright/
+/.playwright-cli/
 *.log
 
 # OS metadata

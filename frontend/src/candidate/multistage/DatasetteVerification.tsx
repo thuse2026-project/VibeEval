@@ -86,10 +86,12 @@ export function hasDatasetteVerification(task: string) {
 
 const testCommand = 'cd /workspace && python -m unittest discover -s tests -p "test_*.py" -v'
 
-export function DatasetteVerification({ task, phaseId, disabled, flush, openTerminal, openFile, onRunningChange, panel }: {
+export function DatasetteVerification({ task, phaseId, serverTest, hasRegressionFile, disabled, flush, openTerminal, openFile, onRunningChange, panel }: {
   panel?: { open: boolean; show: () => void }
   phaseId: string
   task: string
+  serverTest: boolean
+  hasRegressionFile: boolean
   disabled: boolean
   flush: () => Promise<void>
   openTerminal: () => void
@@ -104,8 +106,9 @@ export function DatasetteVerification({ task, phaseId, disabled, flush, openTerm
     run_id?: string; status: string; exit_code: number | null; output: string; output_truncated: boolean;
     code_version: string; evidence_recorded: boolean; error_code: string | null
   } | null>(null)
-  const scenario = scenarios[task]
-  if (!scenario) return null
+  // A dynamic stage key is its position in the paper. A test profile does
+  // not imply either fixed-paper reproduction scenario.
+  const scenario = !serverTest && hasDatasetteVerification(task) ? scenarios[task] : null
 
   async function copy(label: string, command: string) {
     setCopying(true)
@@ -136,7 +139,7 @@ export function DatasetteVerification({ task, phaseId, disabled, flush, openTerm
     onRunningChange(true)
     try {
       await flush()
-      const value = await examRequest<NonNullable<typeof result>>(`/api/v2/phases/${phaseId}/test-run`, 'POST', { command: testCommand })
+      const value = await examRequest<NonNullable<typeof result>>(`/api/v2/phases/${phaseId}/test-run`, 'POST', serverTest ? {} : { command: testCommand })
       if (isReviewTestSample(value)) {
         setStatus(testUnavailable)
       } else if (!value.run_id) {
@@ -155,14 +158,17 @@ export function DatasetteVerification({ task, phaseId, disabled, flush, openTerm
     }
   }
 
-  const reproduce = `cd /workspace && python - <<'PY'
+  const reproduce = scenario ? `cd /workspace && python - <<'PY'
 ${fixture}${scenario.probe}        finally:
             app.close()
 
 asyncio.run(inspect())
-PY`
+PY` : ''
+  const description = hasRegressionFile
+    ? '公开测试覆盖部分核心行为。可在回归文件中补充边界用例，再一起运行。'
+    : '公开测试覆盖部分核心行为。测试使用当前已保存的代码。'
 
-  const reproduction = <>
+  const reproduction = scenario && <>
     <h2>复现业务行为</h2>
     <p>{scenario.description}</p>
     <p>{scenario.expected}</p>
@@ -188,7 +194,7 @@ PY`
       <section className="problem-pane r2-verification verification-guide" hidden={!panel.open}>
         <h2>测试与验证</h2>
         {result && <section className="r2-test-run-result" aria-live="polite">
-          {task === 'column-statistics' ? <TestRunRecord key={result.run_id} data={result} at={receivedAt} received /> : <>
+          {serverTest || task === 'column-statistics' ? <TestRunRecord key={result.run_id} data={result} at={receivedAt} received /> : <>
             <header data-passed={passed}>
               <strong>{passed && <WorkspaceIcon name="check" />}{outcome}</strong>
               <span>退出码 {result.exit_code ?? '不可用'}</span>
@@ -201,20 +207,20 @@ PY`
         </section>}
         {status && <p role="status">{status}</p>}
         <section className="guide-section">
-          <h3>公开测试与回归用例</h3>
-          <p>公开测试覆盖部分核心行为。可在回归文件中补充边界用例，再一起运行。</p>
+          <h3>{hasRegressionFile ? '公开测试与回归用例' : '公开测试'}</h3>
+          <p>{description}</p>
           <div className="test-files">
             <button onClick={() => openFile('tests/test_public.py')}><WorkspaceIcon name="code" />查看公开测试</button>
-            <button onClick={() => openFile('tests/test_candidate.py')}><WorkspaceIcon name="code" />打开回归测试</button>
+            {hasRegressionFile && <button onClick={() => openFile('tests/test_candidate.py')}><WorkspaceIcon name="code" />打开回归测试</button>}
           </div>
           {commandDetails('测试', testCommand)}
         </section>
-        <section className="guide-section">
+        {scenario && <section className="guide-section">
           <h3>复现业务行为</h3>
           <p>{scenario.description}</p>
           <blockquote><strong>预期表现</strong>{scenario.expected}</blockquote>
           {commandDetails('复现', reproduce)}
-        </section>
+        </section>}
       </section>
     </>
   }
@@ -222,7 +228,7 @@ PY`
     <section className="problem-pane r2-verification">
       {reproduction}
       <h2>运行测试</h2>
-      <p>公开测试覆盖部分核心行为。可在回归测试文件中补充边界用例，然后运行同一命令。</p>
+      <p>{description}</p>
       <button type="button" disabled={disabled || copying || running} onClick={() => void copy('测试', testCommand)}>复制测试命令</button>
       {runButton}
       <details><summary>查看测试命令</summary><pre>{testCommand}</pre></details>
@@ -234,7 +240,7 @@ PY`
       </section>}
       <div className="r2-verification-files">
         <button type="button" onClick={() => openFile('tests/test_public.py')}>查看公开测试</button>
-        <button type="button" onClick={() => openFile('tests/test_candidate.py')}>打开回归测试</button>
+        {hasRegressionFile && <button type="button" onClick={() => openFile('tests/test_candidate.py')}>打开回归测试</button>}
       </div>
 
       {status && <p role="status">{status}</p>}

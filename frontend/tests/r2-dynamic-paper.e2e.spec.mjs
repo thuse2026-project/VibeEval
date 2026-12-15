@@ -44,6 +44,40 @@ test('a plugin programming question selects the coding workspace by kind, not by
   await expect(page.locator('.r2-verification')).toHaveCount(0)
 })
 
+test('both authored Datasette kinds send only the server-selected public test and omit fixed-paper probes', async ({ page }) => {
+  for (const [index, kind] of ['feature_extension', 'bug_fix'].entries()) {
+    await page.unrouteAll()
+    const stage = { id: 'stage-' + index, key: 'item-' + (index + 1), kind, title: '动态编程题', status: 'active', receipt: null }
+    const phase = 'phase-' + index
+    const path = '/api/v2/phases/' + phase
+    const state = attempt(stage, [stage], phase, ['read_repository', 'write_repository', 'use_terminal'])
+    state.current_phase.public_test_profile = 'datasette_unittest_v1'
+    state.next_action = 'finish_phase'
+    await mockEntry(page, state, {
+      [path + '/files']: { files: [{ path: 'README.md', readonly: true }, { path: 'tests/test_public.py', readonly: true }] },
+      [path + '/questions']: { items: [{ body: '动态编程题' }] },
+      [path + '/file']: { path: 'README.md', content: '# 编程任务', version: 1 },
+    })
+    await page.routeWebSocket('**/terminal', () => {})
+    const requests = []
+    await page.route('**/test-run', route => {
+      requests.push([new URL(route.request().url()).pathname, route.request().method(), route.request().postDataJSON()])
+      return route.fulfill({ json: { run_id: phase, status: 'failed', exit_code: 1, output: 'FAILED ' + phase,
+        output_truncated: false, code_version: 'a'.repeat(64), evidence_recorded: true } })
+    })
+    await page.goto('/r2-workspace')
+    await expect(page.locator('.editor-file-status')).toContainText('README.md')
+    await page.getByRole('button', { name: '运行并记录测试' }).click()
+    const panel = page.locator('.r2-verification')
+    await expect(panel).toContainText('FAILED ' + phase)
+    await expect(panel).toContainText('测试未通过')
+    await expect(panel).not.toContainText('复现业务行为')
+    await expect(panel.getByRole('button', { name: '查看公开测试' })).toBeVisible()
+    await expect(panel.getByRole('button', { name: '打开回归测试' })).toHaveCount(0)
+    expect(requests).toEqual([[path + '/test-run', 'POST', {}]])
+  }
+})
+
 test('a plugin reading question selects the reading workspace with an arbitrary key', async ({ page }) => {
   const stage = { id: 'read-stage', key: 'repo-v7', kind: 'repository_understanding', ordinal: 1, title: '阅读新仓库', status: 'active', receipt: null }
   const state = attempt(stage, [stage], 'read-phase', ['read_repository', 'edit_notes', 'read_notes'])
@@ -59,6 +93,107 @@ test('a plugin reading question selects the reading workspace with an arbitrary 
   await expect(page.getByText('第 1 / 1 题 · 阅读新仓库')).toBeVisible()
   await expect(page.locator('.editor-file-status')).toContainText('repository/README.md')
   await expect(page.locator('.ide-terminal')).toHaveCount(0)
+})
+
+test('a self-composed code-review inspect phase loads and displays its public question body', async ({ page }) => {
+  const stage = { id: 'review-stage', key: 'item-1', kind: 'code_review', ordinal: 1, title: 'TinyDB 代码审阅', status: 'active', receipt: null }
+  const state = attempt(stage, [stage], 'review-inspect', ['read_repository'])
+  state.current_phase = { ...state.current_phase, key: 'inspect', title: '阅读源码' }
+  state.next_action = 'submit_stage'
+  const body = '# 审阅要求\n\n请审阅 `repository/tinydb/table.py`，重点判断查询和删除行为。'
+  await mockEntry(page, state, {
+    '/api/v2/phases/review-inspect/files': { files: [{ path: 'repository/tinydb/table.py' }] },
+    '/api/v2/phases/review-inspect/file': { content: 'class Table: pass' },
+    '/api/v2/phases/review-inspect/questions': { items: [{ id: 'inspect-brief', title: '审阅要求', body }] },
+  })
+
+  await page.goto('/r2-workspace')
+  await expect(page.getByRole('heading', { name: '审阅要求' })).toBeVisible()
+  await expect(page.locator('.reading-task')).toContainText('repository/tinydb/table.py')
+  await expect(page.locator('.reading-task')).toContainText('查询和删除行为')
+  await expect(page.locator('.ide-terminal')).toHaveCount(0)
+})
+
+test('a self-composed code-review report phase keeps the existing findings report form', async ({ page }) => {
+  const stage = { id: 'review-stage', key: 'item-1', kind: 'code_review', ordinal: 1, title: 'TinyDB 代码审阅', status: 'active', receipt: null }
+  const state = attempt(stage, [stage], 'review-answer', ['read_repository', 'edit_answers'])
+  state.current_phase = { ...state.current_phase, key: 'review', title: '填写缺陷报告' }
+  state.next_action = 'submit_stage'
+  await mockEntry(page, state, {
+    '/api/v2/phases/review-answer/questions': { items: [{ id: 'findings', title: '独立代码审阅', body: '请按 findings 格式提交审阅结论。' }] },
+    '/api/v2/phases/review-answer/answers': {},
+    '/api/v2/phases/review-answer/files': { files: [{ path: 'repository/tinydb/table.py' }] },
+    '/api/v2/phases/review-answer/file': { content: 'class Table: pass' },
+  })
+
+  await page.goto('/r2-workspace')
+  await expect(page.getByLabel('审阅结论')).toBeVisible()
+  await expect(page.getByRole('button', { name: '添加问题报告' })).toBeVisible()
+  await page.getByRole('button', { name: '添加问题报告' }).click()
+  await expect(page.getByLabel('位置')).toBeVisible()
+  await expect(page.getByLabel('根因解释')).toBeVisible()
+})
+
+test('a TinyDB findings report survives refresh and is saved before stage submission', async ({ page }) => {
+  const stage = { id: 'review-stage', key: 'item-1', kind: 'code_review', ordinal: 1, title: 'TinyDB 代码审阅', status: 'active', receipt: null }
+  let submitted = false
+  let saved = { revision: 0, value: null }
+  let submittedReport = null
+  const now = Math.floor(Date.now() / 1000)
+  const state = () => ({
+    ...attempt(stage, [stage], 'review-answer', submitted ? [] : ['read_repository', 'edit_answers']),
+    status: submitted ? 'completed' : 'running',
+    state_version: submitted ? 2 : 1,
+    next_action: submitted ? null : 'submit_exam',
+    current_phase: { id: 'review-answer', key: 'review', title: '填写缺陷报告', status: submitted ? 'closed' : 'active', deadline_at: submitted ? null : now + 1200 },
+  })
+  await page.route(/\/(api\/v[12]\/|r2-preview\/model)/, async route => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    if (path === '/r2-preview/model') return route.fulfill({ json: { configured: true } })
+    if (path.endsWith('/sessions/current')) return route.fulfill({ json: { session_id: 'candidate' } })
+    if (path.endsWith('/exam-access') || path.endsWith('/attempts/current')) return route.fulfill({ json: state() })
+    if (path.endsWith('/questions')) return route.fulfill({ json: { items: [{ id: 'findings', title: '独立代码审阅', body: '审阅 TinyDB。' }] } })
+    if (path.endsWith('/answers') && route.request().method() === 'GET') return route.fulfill({ json: saved.value ? { findings: saved } : {} })
+    if (path.endsWith('/answers/findings') && route.request().method() === 'PUT') {
+      saved = { revision: saved.revision + 1, value: route.request().postDataJSON().value }
+      return route.fulfill({ json: { ...saved, saved_at: now } })
+    }
+    if (path.endsWith('/files')) return route.fulfill({ json: { files: [{ path: 'repository/tinydb/table.py' }] } })
+    if (path.endsWith('/file')) return route.fulfill({ json: { content: 'class Table: pass' } })
+    if (path.endsWith('/stages/review-stage/submit')) {
+      submittedReport = saved.value
+      submitted = true
+      return route.fulfill({ json: { id: 'receipt-review', close_reason: 'manual' } })
+    }
+    return route.fulfill({ status: 404, json: { detail: { code: 'NOT_FOUND' } } })
+  })
+
+  await page.goto('/r2-workspace')
+  await page.getByLabel('审阅结论').selectOption('found')
+  await page.getByRole('button', { name: '添加问题报告' }).click()
+  await page.getByLabel('位置').fill('Table.search')
+  await page.getByLabel('触发条件').fill('查询包含不存在的字段')
+  await page.getByLabel('实际行为').fill('抛出异常')
+  await page.getByLabel('期望行为').fill('忽略缺失字段并继续查询')
+  await page.getByLabel('根因解释').fill('字段访问未处理缺失键')
+  await expect.poll(() => saved.value?.reports?.[0]?.cause).toBe('字段访问未处理缺失键')
+
+  await page.reload()
+  await expect(page.getByLabel('审阅结论')).toHaveValue('found')
+  await expect(page.getByLabel('位置')).toHaveValue('Table.search')
+  await expect(page.getByLabel('触发条件')).toHaveValue('查询包含不存在的字段')
+  await expect(page.getByLabel('实际行为')).toHaveValue('抛出异常')
+  await expect(page.getByLabel('期望行为')).toHaveValue('忽略缺失字段并继续查询')
+  await expect(page.getByLabel('根因解释')).toHaveValue('字段访问未处理缺失键')
+
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: '提交整场考试' }).click()
+  await expect(page.getByRole('heading', { name: '答卷已提交' })).toBeVisible()
+  expect(submittedReport).toEqual({
+    conclusion: 'found',
+    reports: [{ location: 'Table.search', trigger: '查询包含不存在的字段', actual: '抛出异常', expected: '忽略缺失字段并继续查询', cause: '字段访问未处理缺失键' }],
+  })
 })
 
 test('an unknown question kind fails closed instead of exposing a workspace', async ({ page }) => {

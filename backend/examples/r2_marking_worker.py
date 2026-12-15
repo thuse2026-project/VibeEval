@@ -1,48 +1,84 @@
-"""Run alongside the candidate API. Only grade submissions from the selected edition."""
+"""Run alongside the candidate API. Grade the selected fixed edition and sealed custom papers in this database."""
 
 import argparse
 import logging
 import time
 from types import SimpleNamespace
 
-from sqlalchemy import select
+from sqlalchemy import and_, column, func, or_, select, true
+from sqlalchemy.dialects.postgresql import JSONB
 
 from app.admin import four_stage, stage_evaluation
-from app.db.models import ExamFlowAttempt, StageGradingJob
+from app.db.models import (
+    ExamFlowAttempt,
+    ExamGradePublication,
+    StageGradingJob,
+    StageWorkspace,
+)
 from examples.datasette_exam import create_app
 
 
-def sweep(app):
+def pending_query(version, session_id=None):
+    # A custom paper has its own digest and may repeat a question. Select by
+    # receipt, never by question ID. Both grading paths recheck the bound rule.
+    state = ExamFlowAttempt.state_json
+    stages = (
+        func.jsonb_array_elements(state["stages"])
+        .table_valued(column("value", JSONB), with_ordinality="ordinality")
+        .lateral()
+    )
+    stage = stages.c.value
+    receipt = stage["receipt"]
+    sid = receipt["id"].astext
+    parts = StageGradingJob.components
+    objective = and_(
+        receipt["kind"].astext == "code",
+        parts["objective"]["status"].astext.is_distinct_from("completed"),
+    )
+    answers = func.coalesce(parts["answers"]["status"].astext, "pending").in_(
+        ("pending", "retryable")
+    )
+    query = (
+        select(sid, objective, answers)
+        .select_from(ExamFlowAttempt)
+        .join(stages, true())
+        .join(
+            StageWorkspace,
+            and_(
+                StageWorkspace.session_id == ExamFlowAttempt.session_id,
+                StageWorkspace.stage_id == stage["id"].astext,
+                StageWorkspace.status == "sealed",
+            ),
+        )
+        .outerjoin(StageGradingJob, StageGradingJob.submission_id == sid)
+        .outerjoin(
+            ExamGradePublication,
+            ExamGradePublication.session_id == ExamFlowAttempt.session_id,
+        )
+        .where(
+            or_(
+                state["definition"]["version"].astext == version,
+                state["definition"]["key"].astext == "r2-custom-paper",
+            ),
+            sid.is_not(None),
+            ExamGradePublication.session_id.is_(None),
+            parts["examiner_review"].is_(None),
+            or_(objective, answers),
+        )
+        .order_by(ExamFlowAttempt.session_id, stages.c.ordinality)
+    )
+
+    if session_id is not None:
+        query = query.where(ExamFlowAttempt.session_id == session_id)
+    return query
+
+
+def sweep(app, *, session_id=None):
     factory = app.state.stage_resources.factory
     version = app.state.datasette_definition.version
     request = SimpleNamespace(app=app)
     with factory() as db:
-        states = db.scalars(
-            select(ExamFlowAttempt.state_json).where(
-                ExamFlowAttempt.state_json["definition"]["version"].astext == version
-            )
-        ).all()
-        pending = []
-        for state in states:
-            for stage in state["stages"]:
-                receipt = stage.get("receipt")
-                if not receipt:
-                    continue
-                sid = receipt["id"]
-                job = db.get(StageGradingJob, sid)
-                components = job.components if job else {}
-                if "examiner_review" in components:
-                    continue
-                objective = (
-                    receipt["kind"] == "code"
-                    and components.get("objective", {}).get("status") != "completed"
-                )
-                subjective = components.get("answers", {}).get("status", "pending") in {
-                    "pending",
-                    "retryable",
-                }
-                if objective or subjective:
-                    pending.append((sid, objective, subjective))
+        pending = db.execute(pending_query(version, session_id)).all()
     for sid, objective, subjective in pending:
         if objective:
             try:
@@ -68,10 +104,13 @@ def sweep(app):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true")
+    parser.add_argument(
+        "--session-id", help="Limit grading to one admitted exam session"
+    )
     args = parser.parse_args()
     app = create_app()
     while True:
-        sweep(app)
+        sweep(app, session_id=args.session_id)
         if args.once:
             break
         time.sleep(60)
