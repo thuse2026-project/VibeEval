@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from manual.build_datasette_grading_bundle import TASKS as GRADING_TASKS
 from manual.build_datasette_grading_bundle import build
-from stage_resource_support import IMAGE, Model, Sandbox
+from stage_resource_support import IMAGE, Model, Sandbox, completion
 from test_question_authoring import document
 
 from app.admin.accounts import hash_password
@@ -44,7 +44,7 @@ from app.main import create_app
 from app.stage_resources import StageResources
 from app.stage_resources.sandbox import StageSandboxAdapter
 from app.submissions.storage import SnapshotStore
-from examples import r2_exam
+from examples import r2_exam, r2_marking_worker
 from examples.datasette_exam import TASKS
 from examples.r2_exam import INTERVIEW_DRAFT, assemble
 
@@ -612,7 +612,7 @@ class BindingTests(unittest.TestCase):
     def admit(self, admin, version):
         return self.enter_room(self.create_room(admin, version))
 
-    def create_room(self, admin, version):
+    def create_room(self, admin, version, *others):
         room = admin.post(
             "/api/v1/admin/r2/rooms",
             json={
@@ -621,7 +621,7 @@ class BindingTests(unittest.TestCase):
                 "request_key": uuid4().hex,
                 "paper": {
                     "same_repository_only": True,
-                    "items": [{"question_version_id": version}],
+                    "items": [{"question_version_id": v} for v in (version, *others)],
                 },
             },
         )
@@ -640,6 +640,108 @@ class BindingTests(unittest.TestCase):
         session = admitted.json()["session_id"]
         candidate.post(f"/api/v1/sessions/{session}/exam-access").raise_for_status()
         return candidate, session
+
+    def test_repeated_version_isolates_agent_workspace_and_conversations(self):
+        stage = self.bind()
+        self.app.state.question_bank = SimpleNamespace(
+            resolve_versions=lambda db, user, ids: resolve_bound_versions(db, ids)
+        )
+        self.enterContext(
+            patch.dict(
+                "stage_resource_support.FILES",
+                self.release_files["column-statistics"],
+                clear=True,
+            )
+        )
+        version = stage.question_version_id
+        candidate, session = self.enter_room(
+            self.create_room(self.admin_client(), version, version)
+        )
+        state = self.flow.prepare(
+            session, self.flow.current(session)["state_version"], "prepare"
+        )
+        path = self.data.writable[0]
+        workspaces = set()
+        previous = None
+        for index in range(2):
+            stage_id = state["current_stage"]["id"]
+            state = self.flow.start(
+                session, stage_id, state["state_version"], f"start-{index}"
+            )
+            phase = state["current_phase"]["id"]
+            workspace = state["current_stage"]["workspace_id"]
+            self.assertNotIn(workspace, workspaces)
+            workspaces.add(workspace)
+            conversations = f"/api/v2/phases/{phase}/agent/conversations"
+            if previous:
+                self.assertIn(candidate.get(previous).status_code, (403, 404, 409))
+            self.assertEqual(candidate.get(conversations).json()["items"], [])
+            candidate.post(conversations, json={}).raise_for_status()
+            cid = candidate.get(conversations).json()["items"][0]["conversation_id"]
+            self.assertEqual(
+                self.resources.read(session, phase, path)["content"], "# baseline\n"
+            )
+            content = f"# independently edited {index}\n"
+            self.resources.client.responses = [
+                completion(
+                    calls=(
+                        (
+                            "write_file",
+                            {"path": path, "expected_version": 1, "content": content},
+                        ),
+                    )
+                ),
+                completion(),
+            ]
+            turn = candidate.post(
+                f"{conversations}/{cid}/turns",
+                json={"request_key": "edit", "text": "edit", "mode": "confirm_actions"},
+            )
+            turn.raise_for_status()
+            run = f"{conversations}/{cid}/runs/{turn.json()['run_id']}"
+            result = candidate.post(run + "/advance")
+            result.raise_for_status()
+            self.assertEqual(result.json()["status"], "waiting_approval")
+            self.assertEqual(
+                self.resources.read(session, phase, path)["content"], "# baseline\n"
+            )
+            iid = candidate.get(run + "/interactions").json()["items"][0][
+                "interaction_id"
+            ]
+            candidate.post(
+                f"{run}/interactions/{iid}/approval", json={"decision": "approve"}
+            ).raise_for_status()
+            self.assertEqual(
+                candidate.post(run + "/advance").json()["status"], "completed"
+            )
+            self.assertEqual(
+                self.resources.read(session, phase, path)["content"], content
+            )
+            state = self.flow.finish_phase(
+                session, phase, state["state_version"], f"finish-{index}"
+            )
+            answer_phase = state["current_phase"]["id"]
+            self.assertEqual(
+                candidate.get(
+                    f"/api/v2/phases/{answer_phase}/agent/conversations"
+                ).status_code,
+                403,
+            )
+            self.assertIn(candidate.get(conversations).status_code, (403, 404, 409))
+            self.assertIn(
+                candidate.get(run + "/interactions").status_code, (403, 404, 409)
+            )
+            previous = conversations
+            for q in self.flow.get_questions(session, answer_phase):
+                self.flow.save_answer(session, answer_phase, q["id"], 0, "答复")
+            self.flow.submit(
+                session,
+                stage_id,
+                self.flow.current(session)["state_version"],
+                f"submit-{index}",
+            )
+            state = self.flow.current(session)
+        self.assertEqual(state["status"], "completed")
 
     def finish_code_room(self, admin, candidate, session, data, task):
         self.enterContext(
@@ -832,6 +934,15 @@ class BindingTests(unittest.TestCase):
         state = self.flow.start(session, stage, state["state_version"], "start")
         phase = state["current_phase"]["id"]
         self.assertEqual(state["current_stage"]["kind"], "repository_understanding")
+        self.assertEqual(self.resources.runtime_for(phase).policy.mode, "read_only")
+        conversations = f"/api/v2/phases/{phase}/agent/conversations"
+        candidate.post(conversations, json={}).raise_for_status()
+        cid = candidate.get(conversations).json()["items"][0]["conversation_id"]
+        denied = candidate.post(
+            f"{conversations}/{cid}/turns",
+            json={"request_key": "edit", "text": "edit", "mode": "confirm_actions"},
+        )
+        self.assertEqual(denied.status_code, 422)
         self.assertTrue(self.sandbox.calls[0][1].read_only)
         self.assertEqual(set(self.sandbox.calls[0][1].allowed_files), set(files))
         self.assertEqual(
@@ -858,6 +969,13 @@ class BindingTests(unittest.TestCase):
             session, stage, self.flow.current(session)["state_version"], "submit"
         )
         marking = f"/api/v1/admin/r2/submissions/{receipt['id']}/four-stage/"
+        with self.factory() as db:
+            self.assertEqual(
+                db.execute(
+                    r2_marking_worker.pending_query(self.exam.version, session)
+                ).all(),
+                [(receipt["id"], False, True)],
+            )
         response = admin.post(marking + "materials")
         response.raise_for_status()
         materials = response.json()
@@ -1005,6 +1123,13 @@ class BindingTests(unittest.TestCase):
         )
 
         marking = f"/api/v1/admin/r2/submissions/{receipt['id']}/four-stage/"
+        with self.factory() as db:
+            self.assertEqual(
+                db.execute(
+                    r2_marking_worker.pending_query(self.exam.version, session)
+                ).all(),
+                [(receipt["id"], False, True)],
+            )
         response = admin.post(marking + "materials")
         response.raise_for_status()
         materials = response.json()
@@ -1093,6 +1218,21 @@ class BindingTests(unittest.TestCase):
                     uuid4().hex,
                 )
                 submissions.append((receipt["id"], questions, answers))
+
+        def pending(version):
+            with self.factory() as db:
+                return db.execute(
+                    r2_marking_worker.pending_query(version, session)
+                ).all()
+
+        self.assertEqual(pending("other-edition"), [])
+        self.assertEqual(
+            pending(self.exam.version),
+            [
+                (item[0], stage.submission_kind == "code", True)
+                for item, stage in zip(submissions, self.exam.stages, strict=True)
+            ],
+        )
         # Restore a historical publication independently of mutable grading jobs.
         rows = [
             {"title": stage.title, "score": score, "submission_id": item[0]}
@@ -1105,6 +1245,7 @@ class BindingTests(unittest.TestCase):
         )
         with self.factory.begin() as db:
             db.add(ExamGradePublication(session_id=session, record=record))
+        self.assertEqual(pending(self.exam.version), [])
         listing = admin.get(rooms, params={"q": "历史固定卷"})
         listing.raise_for_status()
         item = next(
@@ -1258,42 +1399,103 @@ class BindingTests(unittest.TestCase):
                     ("completed", score, cap),
                 )
 
-        # Run the examiner endpoint with the real assertions and a controlled sandbox response.
-        with patch(
-            "app.admin.stage_evaluation.evaluate",
-            side_effect=lambda files, bound, image, url: trusted_tests(
-                FacetResponses("links"), bound
+        # Run the actual scanner, grading services and validators. Substitute
+        # only the sandbox execution and model response, never the stored scores.
+        self.app.state.datasette_definition = self.exam
+        sid = meta["submission_id"]
+        session = meta["session_id"]
+        marking = endpoint + "/four-stage/"
+        initial = admin.post(marking + "materials").json()
+        draft = dict(
+            process_only=True,
+            revision=initial["revision"],
+            scores={"process.total": 8},
+            reason="已核对修改",
+        )
+        invalid = {**draft, "scores": {"process.total": 8, "q1.trigger": 4}}
+        self.assertEqual(admin.post(marking + "review", json=invalid).status_code, 422)
+        saved = admin.post(marking + "review", json=draft)
+        saved.raise_for_status()
+        self.assertIsNone(saved.json()["final"])
+        self.assertEqual(admin.post(marking + "review", json=draft).status_code, 409)
+        interim = admin.post(marking + "materials").json()
+        self.assertEqual(
+            interim["components"]["process_review"]["scores"], draft["scores"]
+        )
+        self.assertNotIn("examiner_review", interim["components"])
+        self.assertFalse(interim["exam"]["ready"])
+        self.assertEqual(
+            admin.post(
+                marking + "publish",
+                json={"confirm": True, "revision": interim["exam"]["revision"]},
+            ).status_code,
+            409,
+        )
+        marks = {
+            "q1": {"trigger": 4, "cause": 4, "check": 2},
+            "q2": {"coverage": 4, "risk": 3, "followup": 3},
+        }
+        answer = json.dumps(
+            {
+                "marks": [
+                    dict(
+                        key=f"{qid}.{key}",
+                        score=points,
+                        reason="引用核对",
+                        quote="答复",
+                        evidence=(
+                            [
+                                {
+                                    "path": "datasette/facets.py",
+                                    "first_line": 1,
+                                    "last_line": 1,
+                                }
+                            ]
+                            if key in ("check", "coverage")
+                            else []
+                        ),
+                    )
+                    for qid, criteria in marks.items()
+                    for key, points in criteria.items()
+                ],
+                "review_note": "",
+            }
+        )
+        model = AsyncMock(return_value={"choices": [{"message": {"content": answer}}]})
+        with (
+            patch(
+                "app.admin.stage_evaluation.evaluate",
+                side_effect=lambda files, bound, image, url: trusted_tests(
+                    FacetResponses("links"), bound
+                ),
+            ) as evaluate,
+            patch(
+                "app.grading.four_worker.load_settings",
+                return_value=self.resources.settings,
             ),
+            patch("app.grading.four_worker.LLMClient.complete", model),
         ):
+            self.assertEqual(r2_marking_worker.sweep(self.app, session_id=session), 1)
+            self.assertEqual(r2_marking_worker.sweep(self.app, session_id=session), 0)
+            # A manual request must reuse the same immutable objective report.
             objective = admin.post(endpoint + "/evaluate")
             objective.raise_for_status()
+            evaluate.assert_called_once()
+            model.assert_awaited_once()
         self.assertEqual(objective.json()["score"], 45)
-        sid = meta["submission_id"]
-        with self.factory.begin() as db:
+        with self.factory() as db:
             row = db.get(StageGradingJob, sid)
-            # The AI service's two answer scores are fixture inputs to this publication test.
-            marks = {
-                "q1": {"trigger": 4, "cause": 4, "check": 2},
-                "q2": {"coverage": 4, "risk": 3, "followup": 3},
-            }
-            answers = {
-                "status": "suggested",
-                "suggestion": {
-                    "questions": [
-                        {
-                            "question_id": qid,
-                            "marks": [
-                                {"criterion_id": criterion, "score": points}
-                                for criterion, points in criteria.items()
-                            ],
-                        }
-                        for qid, criteria in marks.items()
-                    ]
-                },
-            }
-            row.components = {**row.components, "answers": answers}
-        marking = endpoint + "/four-stage/"
-        revision = admin.post(marking + "materials").json()["revision"]
+            self.assertEqual(
+                row.components["answers"]["status"],
+                "suggested",
+                row.components["answers"],
+            )
+        updated = admin.post(marking + "materials").json()
+        self.assertFalse(updated["exam"]["ready"])
+        self.assertEqual(
+            updated["components"]["process_review"]["scores"], draft["scores"]
+        )
+        revision = updated["revision"]
         review = admin.post(
             marking + "review",
             json={
@@ -1305,7 +1507,15 @@ class BindingTests(unittest.TestCase):
         review.raise_for_status()
         result = review.json()
         self.assertEqual((result["raw"], result["cap"], result["final"]), (75, 50, 50))
-        revision = admin.post(marking + "materials").json()["exam"]["revision"]
+        final = admin.post(marking + "materials").json()
+        self.assertNotIn("process_review", final["components"])
+        self.assertEqual(
+            admin.post(
+                marking + "review", json={**draft, "revision": final["revision"]}
+            ).status_code,
+            409,
+        )
+        revision = final["exam"]["revision"]
         publication = admin.post(
             marking + "publish", json={"revision": revision, "confirm": True}
         )

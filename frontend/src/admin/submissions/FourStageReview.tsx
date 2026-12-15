@@ -60,19 +60,31 @@ export default function FourStageReview({
     }
     const sheet = groupNav.current?.closest(".answer-sheet");
     const redraw = () => {
-      const top = (groupNav.current?.getBoundingClientRect().bottom ?? 0) + 40;
-      const assessment = document.getElementById("examiner-assessment");
-      const publication = document.getElementById("exam-publication");
-      const atEnd = sheet && sheet.scrollHeight > sheet.clientHeight &&
-        sheet.scrollHeight - sheet.scrollTop - sheet.clientHeight < 4;
-      setActivePart(publication && (publication.getBoundingClientRect().top <= top || atEnd)
-        ? "exam-publication" : assessment && assessment.getBoundingClientRect().top <= top
-          ? "examiner-assessment" : "sealed-answer");
+      const navBottom = groupNav.current?.getBoundingClientRect().bottom ?? 0;
+      const viewport = sheet && getComputedStyle(sheet).overflowY === "auto"
+        ? sheet.getBoundingClientRect().bottom : window.innerHeight;
+      const assessment = document.getElementById("examiner-assessment")?.getBoundingClientRect();
+      const publication = document.getElementById("exam-publication")?.getBoundingClientRect();
+      if (!assessment || !publication) return;
+      // Short sections can share the same scroll position at the bottom.
+      const target = window.location.hash;
+      if (target === "#examiner-assessment" && assessment.top >= navBottom - 4 && assessment.top < viewport) {
+        setActivePart("examiner-assessment");
+      } else if (publication.top <= navBottom + 40 || (publication.bottom <= viewport &&
+          (assessment.top < navBottom || target === "#exam-publication"))) {
+        setActivePart("exam-publication");
+      } else {
+        setActivePart(assessment.top <= navBottom + 40 ? "examiner-assessment" : "sealed-answer");
+      }
     };
     redraw();
+    window.addEventListener("hashchange", redraw);
+    window.addEventListener("resize", redraw);
     sheet?.addEventListener("scroll", redraw, { passive: true });
     window.addEventListener("scroll", redraw, { passive: true });
     return () => {
+      window.removeEventListener("hashchange", redraw);
+      window.removeEventListener("resize", redraw);
       sheet?.removeEventListener("scroll", redraw);
       window.removeEventListener("scroll", redraw);
     };
@@ -138,9 +150,12 @@ export default function FourStageReview({
     setPendingRead(null);
     setConflict(false);
     setError("");
-    if (draftBasis && !m.exam.publication && !(checkSave && storedReviewMatches(m.components.examiner_review, checkSave))) {
-      if (JSON.stringify([m.basis, m.rubric, m.components.examiner_review]) !==
-          JSON.stringify([draftBasis.basis, draftBasis.rubric, draftBasis.components.examiner_review])) {
+    const r = m.components.examiner_review ?? m.components.process_review;
+    if (draftBasis && !m.exam.publication && !(checkSave && storedReviewMatches(r, checkSave))) {
+      const basis = (record: Material) => JSON.stringify([
+        record.basis, record.rubric, record.components.examiner_review, record.components.process_review,
+      ]);
+      if (basis(m) !== basis(draftBasis)) {
         throw new ApiError(409, checkSave
           ? "服务端已有不同的评定记录，请保留草稿内容，读取最新记录后核对是否保存。"
           : "本题评定记录或评分依据已更新。请保留草稿内容，刷新后核对最新记录。");
@@ -151,7 +166,6 @@ export default function FourStageReview({
       return;
     }
     setData(m);
-    const r = m.components.examiner_review;
     const draft = resume.current;
     if (draft) {
       resume.current = null;
@@ -220,6 +234,12 @@ export default function FourStageReview({
     } finally {
       setBusy(false);
     }
+  }
+  async function refreshScores() {
+    setBusy(true);
+    try { await reload(dirty && data ? data : undefined); }
+    catch (e) { fail(e); }
+    finally { setBusy(false); }
   }
   async function retryRead() {
     setBusy(true);
@@ -296,8 +316,13 @@ export default function FourStageReview({
   const current = exam.stages.find(stage => stage.submission_id === sid);
   const showBreakdown = !published || (review?.final != null && review.final === publishedStage?.score);
   const progress = draftProgress(editable, scores, pending, data.answers);
-  const objectiveWaiting = !!objective && (objective.status !== "completed" || objective.score == null);
-  const scoreWaiting = objectiveWaiting || (controlled && !data.fixed_answers);
+  const objectiveWaiting = controlled && (objective?.status !== "completed" || objective.score == null);
+  const waitingFor = [
+    objectiveWaiting && "客观分",
+    controlled && !data.fixed_answers && "AI 问答分",
+  ].filter(Boolean).join("和 ");
+  const scoreWaiting = !!waitingFor;
+  const processOnly = scoreWaiting && !review;
   const selectReference = (tab: ReferenceTab, id = "") => {
     setReference(tab);
     if (tab === "evidence" && data.basis.evidence && !busy && cursor === 0 && !items.length) void more();
@@ -390,9 +415,12 @@ export default function FourStageReview({
               setDirty(true);
               setConfirm(false);
             }}
+            onKeyDown={event => {
+              if (event.key === "Enter" && event.target instanceof HTMLInputElement) event.preventDefault();
+            }}
             onSubmit={(e) => {
               e.preventDefault();
-              if (locked || published || scoreWaiting) return;
+              if (locked || published || (scoreWaiting && !processOnly)) return;
               for (const field of e.currentTarget.querySelectorAll("textarea:required")) {
                 if (field instanceof HTMLTextAreaElement && !field.value.trim()) {
                   field.setCustomValidity("请输入具体依据，不能只填空格。");
@@ -403,6 +431,7 @@ export default function FourStageReview({
               }
               void action(path + "/review", {
                 revision: data.revision,
+                ...(processOnly ? { process_only: true } : {}),
                 ...reviewFields(scores, pending, notes, refs, reason, ack),
               });
             }}
@@ -422,14 +451,15 @@ export default function FourStageReview({
             </details>}
             <div className="review-grading-heading">
               <h2>{published ? "评定记录" : controlled ? "确认过程分" : "考官评定"}</h2>
+              {!published && scoreWaiting && <button type="button" disabled={locked}
+                onClick={() => void refreshScores()}>刷新评分</button>}
               {!published && !controlled && <span>
                 已填 {progress.done} / {editable.length} 项{progress.held > 0 && " · " + progress.held + " 项待复核"}
                 {progress.done > 0 && " · 小计 " + progress.sum + " 分"}
               </span>}
             </div>
             {controlled && showBreakdown && (!published || process) && <div className="review-process">
-              {!published && objectiveWaiting && objective.status !== "infrastructure_failed" && <p>客观评测完成后才能保存本题评定。</p>}
-              {!published && !data.fixed_answers && <p>AI 问答分通过校验后才能保存最终评定。</p>}
+              {!published && scoreWaiting && <p role="status">{processOnly ? "可先暂存过程分，" : ""}待{waitingFor}就绪后保存本题评定。</p>}
               {process ? <><p>AI 过程建议：{process.score ?? "证据不足"}{process.score != null && " / 10"}</p>
                 {!!process.claims?.length && <ul>{process.claims.map((claim, index) =>
                   <li key={index}>{claim.text}{evidenceLinks(claim.evidence)}</li>
@@ -437,12 +467,12 @@ export default function FourStageReview({
                 {process.review_note && <p>{process.review_note}</p>}
                 {!process.claims && process.reason && <p>{process.reason}</p>}
                 {!process.claims && !!process.evidence?.length && <p>整段参考依据{evidenceLinks(process.evidence)}</p>}
-                {!published && process.score != null && <button type="button" disabled={locked || scoreWaiting}
+                {!published && process.score != null && <button type="button" disabled={locked}
                   onClick={() => adopt({ "process.total": String(process.score) })}>采用过程建议</button>}
               </> : <button type="button" disabled={locked || partial} onClick={() => void action(path + "/suggest-process", {}, true)}>生成 AI 过程建议</button>}
             </div>}
 
-            {showBreakdown && <fieldset disabled={locked || scoreWaiting}>
+            {showBreakdown && <fieldset disabled={locked}>
               <ReviewRubric data={data} rows={editable} items={items} compare={compare}
                 scores={scores} pending={pending} notes={notes} refs={refs}
                 setScores={setScores} setPending={setPending} setNotes={setNotes} setRefs={setRefs} />
@@ -459,7 +489,12 @@ export default function FourStageReview({
                   已核实采集缺口及可替代依据
                 </label>}
                 <div className="review-save">
-                  <button className="flow-primary">保存本题评定</button>
+                  <button type="submit" className="flow-primary" disabled={processOnly ? !dirty : scoreWaiting}>
+                    {processOnly ? "暂存过程分" : "保存本题评定"}
+                  </button>
+                  {!dirty && data.components.process_review && <span role="status">
+                    {scoreWaiting ? "过程分已暂存" : "已载入暂存内容，请核对后保存评定"}
+                  </span>}
                   {dirty && <span role="status">本题有未保存的修改</span>}
                   {!dirty && review && next?.submission_id &&
                     <a href={reviewUrl(next.submission_id, roomId, archive, timeline)}>下一道待评题 →</a>}
@@ -501,7 +536,7 @@ export default function FourStageReview({
                 <button disabled={busy} onClick={() => setConfirm(false)}>返回核对</button>
               </div>
             </> : <>
-              {dirty && <p>请先保存本题评定。</p>}
+              {dirty && !scoreWaiting && <p>请先保存本题评定。</p>}
               <button className="flow-primary" disabled={locked || dirty || !exam.ready}
                 onClick={() => setConfirm(true)}>核对并发布</button>
             </>}

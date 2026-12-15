@@ -327,6 +327,7 @@ class Review(BaseModel):
     evidence_refs: dict[str, str] = Field(default_factory=dict)
     reason: str = Field(min_length=1, max_length=4000)
     gap_reviewed: bool = False
+    process_only: bool = False
 
 
 def validate_scores(body, rubric, answers, gap, sources):
@@ -382,13 +383,14 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
         if revision(row, rubric, meta.get("marking_rule_hash")) != body.revision:
             raise HTTPException(409, "分项或依据已更新，请刷新后核对")
         base_scores = {}
-        if interview:
+        if body.process_only:
+            if not interview or "examiner_review" in row.components:
+                raise HTTPException(409, "仅未评定的编程题可暂存过程分")
+        elif interview:
             base_scores = fixed_answer_scores(row.components["answers"], rubric)
             if base_scores is None:
                 raise HTTPException(409, "AI 问答分尚未通过校验")
-            rubric_to_edit = [PROCESS_TOTAL]
-        else:
-            rubric_to_edit = rubric
+        rubric_to_edit = [PROCESS_TOTAL] if interview else rubric
         gap = row.basis.get("evidence", {}).get("completeness") == "partial"
         sources = {"file:" + f["path"] for f in exported.get("files", [])}
         if gap and any(ref.startswith("event:") for ref in body.evidence_refs.values()):
@@ -404,6 +406,18 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
         if set(body.evidence_refs.values()) - sources:
             raise HTTPException(422, "所选依据不在本题冻结材料中")
         validate_scores(body, rubric_to_edit, answers, gap, sources)
+        # A process draft never consumes automated scores or blocks the worker.
+        # Keep the same evidence, ownership, revision and publication checks.
+        if body.process_only:
+            draft = dict(
+                **body.model_dump(exclude={"revision"}),
+                examiner=examiner.username,
+                at=int(time.time()),
+                raw=None,
+                final=None,
+            )
+            row.components = {**row.components, "process_review": draft}
+            return draft
         objective = row.components.get("objective")
         if (interview and objective is None) or (
             objective is not None
@@ -448,10 +462,12 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
             result["marking_rule_hash"] = meta["marking_rule_hash"]
         if interview:
             result["policy"] = "fixed-answers-process-v1"
-        previous = row.components.get("examiner_review")
-        history = row.components.get("review_history", [])
+        components = dict(row.components)
+        components.pop("process_review", None)
+        previous = components.get("examiner_review")
+        history = components.get("review_history", [])
         row.components = {
-            **row.components,
+            **components,
             "examiner_review": result,
             "review_history": [*history, previous] if previous else history,
         }

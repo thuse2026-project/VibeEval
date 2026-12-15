@@ -138,6 +138,7 @@ test('examiner can retry unavailable answer grading and save after it passes', a
       fixed_answers: recovered ? { 'q1.check': 7, 'q2.check': 7 } : null,
       retry_unavailable_after: recovered ? null : 2,
       components: {
+        objective: { status: 'completed', score: 70 },
         answers: { status: recovered ? 'suggested' : 'needs_review', attempts },
         process: processSuggested ? { status: 'suggested', suggestion: { score: 8 } } : undefined,
         examiner_review: review,
@@ -164,13 +165,16 @@ test('examiner can retry unavailable answer grading and save after it passes', a
 
   await page.goto('/admin/r2/four/submission_test');
   const save = page.getByRole('button', { name: '保存本题评定' });
-  await expect(save).toBeDisabled();
+  await expect(page.getByRole('button', { name: '暂存过程分' })).toBeDisabled();
+  await page.getByRole('spinbutton', { name: '过程分' }).fill('6');
+  await page.getByLabel('评定依据及调整原因').fill('核对依据');
+  await expect(save).toHaveCount(0);
   await page.getByRole('button', { name: '重新运行 AI 问答评分' }).click();
   await expect(page.getByText(/AI 问答评分（只读） · 14 \/ 20/)).toBeVisible();
   await expect(page.getByText('模型评分记录（3 次）')).toBeVisible();
   await expect(save).toBeEnabled();
-  await page.getByRole('spinbutton', { name: '过程分' }).fill('6');
-  await page.getByLabel('评定依据及调整原因').fill('核对依据');
+  await expect(page.getByRole('spinbutton', { name: '过程分' })).toHaveValue('6');
+  await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('核对依据');
   await page.getByRole('button', { name: '生成 AI 过程建议' }).click();
   await expect(page.getByText('AI 过程建议：8 / 10')).toBeVisible();
   await expect(page.getByRole('spinbutton', { name: '过程分' })).toHaveValue('6');
@@ -204,7 +208,7 @@ test('a concurrent examiner review leaves the open draft on its original revisio
     if (path.endsWith('/materials')) return route.fulfill({ json: {
       metadata: { title: '业务拓展', candidate_name: '考生', kind: 'code' },
       revision: changed ? 'other-review' : 'original', questions: [], answers: {}, rubric: [], files: [], basis: {},
-      fixed_answers: { q1: 6 }, components: { answers: { status: 'suggested' },
+      fixed_answers: { q1: 6 }, components: { objective: { status: 'completed', score: 63 }, answers: { status: 'suggested' },
         examiner_review: changed ? { scores: { 'process.total': 9 }, reason: '另一份评定', gap_reviewed: false } : null },
       exam: { stages: [], ready: false, publication: null },
     } });
@@ -391,6 +395,65 @@ for (const outcome of ['same', 'other', 'revised', 'published']) {
   });
 }
 
+test('background grading unlocks explicit save without replacing the process draft', async ({ page }) => {
+  let ready = false;
+  let draft;
+  let saves = 0;
+  await page.route('**/api/v1/admin/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/me')) return route.fulfill({ json: identity });
+    if (path.endsWith('/review')) {
+      const body = route.request().postDataJSON();
+      if (body.process_only) {
+        expect(body).toMatchObject({ revision: 'initial', scores: { 'process.total': 7 } });
+        draft = body;
+        return route.fulfill({ json: draft });
+      }
+      saves++;
+      expect(body).toMatchObject({
+        revision: 'ready', scores: { 'process.total': 8 }, reason: '核对记录',
+      });
+      return route.fulfill({ json: {} });
+    }
+    if (path.endsWith('/materials')) return route.fulfill({ json: {
+      metadata: { title: '编程', candidate_name: '考生', kind: 'code' },
+      revision: ready ? 'ready' : 'initial', questions: [], answers: {}, rubric: [], files: [],
+      basis: { content_sha256: 'f'.repeat(64) }, exam: reviewing,
+      fixed_answers: ready ? { q1: 7, q2: 8 } : null,
+      components: {
+        process_review: draft,
+        objective: ready ? { status: 'completed', score: 60 } : { status: 'pending' },
+        answers: { status: ready ? 'suggested' : 'pending' },
+      },
+    } });
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto('/admin/r2/four/submission_edit');
+  const score = page.getByRole('spinbutton', { name: '过程分' });
+  const save = page.getByRole('button', { name: '保存本题评定' });
+  const assessment = page.getByRole('link', { name: '考官评定', exact: true });
+  await assessment.click();
+  await expect(assessment).toHaveAttribute('aria-current', 'location');
+  await score.fill('7');
+  await page.getByLabel('评定依据及调整原因').fill('核对记录');
+  await expect(save).toHaveCount(0);
+  await page.getByRole('button', { name: '暂存过程分' }).click();
+  await expect(page.getByText('过程分已暂存')).toBeVisible();
+  await page.reload();
+  await expect(score).toHaveValue('7');
+  await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('核对记录');
+  await score.fill('8');
+  ready = true;
+  await page.getByRole('button', { name: '刷新评分' }).click();
+  await expect(save).toBeEnabled();
+  await expect(score).toHaveValue('8');
+  await score.press('Enter');
+  await expect(page.getByText('本题有未保存的修改')).toBeVisible();
+  expect(saves).toBe(0);
+  await save.click();
+  await expect.poll(() => saves).toBe(1);
+});
+
 test('an unavailable objective can be retried without turning it into zero and citations open the original lines', async ({ page }) => {
   let recovered = false;
   const short = 'a = 1\r\nb = 2\r\nc = 3  # ' + 'very_long_content'.repeat(15) + '\r\n';
@@ -420,8 +483,14 @@ test('an unavailable objective can be retried without turning it into zero and c
   await page.goto('/admin/r2/four/submission_edit');
   const save = page.getByRole('button', { name: '保存本题评定' });
   await expect(page.getByText(/评测服务未能完成测试/)).toBeVisible();
-  await expect(save).toBeDisabled();
+  await expect(save).toHaveCount(0);
+  const processScore = page.getByRole('spinbutton', { name: '过程分' });
+  await processScore.fill('0');
+  await page.getByLabel('评定依据及调整原因').fill('无过程依据');
+  await expect(save).toHaveCount(0);
   await page.getByRole('button', { name: '重试客观评测' }).click();
+  await expect(processScore).toHaveValue('0');
+  await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('无过程依据');
   await expect(save).toBeEnabled();
   await expect(page.getByText('客观评测 · 0 / 70')).toBeVisible();
   await expect(page.getByRole('button', { name: /客观评测/ })).toHaveCount(0);

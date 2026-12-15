@@ -84,6 +84,7 @@ export type Material = {
       suggestion?: Proposal | null;
     };
     review_history?: { at: number; examiner: string; final: number | null; reason: string }[];
+    process_review?: Material["components"]["examiner_review"];
     examiner_review?: {
       at?: number;
       examiner?: string;
