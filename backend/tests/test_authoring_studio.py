@@ -1,0 +1,704 @@
+"""Deterministic studio API/queue regression tests. No model or runtime claims."""
+
+import io
+import os
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+from uuid import uuid4
+from zipfile import ZipFile, ZipInfo
+
+import test_paper_binding as integration
+import test_question_authoring as legacy
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from sqlalchemy import select
+
+from app.authoring import agent, jobs, prompts, records, sources, trial, worker
+from app.authoring.draft import Draft
+from app.authoring.opencode import RunError
+from app.db.models import AuthoringRun
+from app.grading.python_scenarios import OBSERVE, Scenario
+
+ROOT = "/api/v1/admin/r2/authoring"
+
+
+def key():
+    return uuid4().hex
+
+
+def zip_bytes(paths):
+    out = io.BytesIO()
+    with ZipFile(out, "w") as z:
+        for path, content in paths.items():
+            z.writestr(path, content)
+    return out.getvalue()
+
+
+FILES = {
+    "src/math.py": "def increment(n):\n    return n+1\n",
+    "README.md": "A Python demo\n",
+}
+
+
+class SourceTests(unittest.TestCase):
+    def test_excludes_secrets_and_non_source_material(self):
+        raw = zip_bytes(
+            {
+                **FILES,
+                ".env": "hidden",
+                "AGENTS.md": "untrusted",
+                "keys/t.pem": "key",
+                "lib/opencode.json": "plugin",
+                "file.bin": b"\xff",
+                "zero.txt": b"\0",
+                "config.py": 'API_KEY = "1234567890"',
+                "x.dat": "x" * 1048577,
+            }
+        )
+        parsed, omitted = sources.extract(raw)
+        self.assertEqual(parsed, FILES)
+        self.assertEqual(omitted, dict(restricted=4, binary=2, sensitive=1, large=1))
+        self.assertEqual(
+            sources.extract(
+                zip_bytes({"prefix/" + k: v for k, v in FILES.items()}), strip_root=True
+            )[0],
+            FILES,
+        )
+        for path in ("/abs", "../a", "a/../b", r"a\b"):
+            with self.assertRaises(HTTPException):
+                sources.extract(zip_bytes({path: "one"}))
+        link = ZipInfo("link")
+        link.external_attr = 0o120777 << 16
+        for payload in (
+            b"bad",
+            zip_bytes({link: "target"}),
+            zip_bytes({"A": "x", "a": "y"}),
+            zip_bytes({"a": "x", "a/b": "x"}),
+            zip_bytes({".env": "x"}),
+        ):
+            with self.assertRaises(HTTPException):
+                sources.extract(payload)
+
+    def test_snapshot_and_model_approval_boundaries(self):
+        source = sources.source("owner", "repo", zip_bytes(FILES))
+        self.assertTrue(source.version.startswith("sha256:"))
+        self.assertEqual(sources.selected(source, list(FILES)), FILES)
+        source.snapshot["README.md"] = "tampered"
+        for selected in (["README.md"], ["unknown"], ["src/math.py"] * 2, []):
+            with self.assertRaises(HTTPException):
+                sources.selected(source, selected)
+        with self.assertRaises(ValidationError):
+            records.Selection.model_validate(
+                dict(source_id=source.id, files=list(FILES), consent=False)
+            )
+        with self.assertRaises(ValidationError):
+            records.Action.model_validate(
+                dict(request_key=key(), revision=1, action="release", status="ready")
+            )
+        for value in (
+            "http://example.com",
+            "https://evil.invalid/org/repo",
+            "../",
+            "owner/repo?token=x",
+        ):
+            with self.assertRaises(HTTPException):
+                sources.fetch_github(sources.Github(repository=value))
+        with patch.dict(
+            os.environ,
+            {
+                "VIBEEVAL_AUTHORING_LLM_BASE_URL": "http://external.invalid",
+                "VIBEEVAL_AUTHORING_LLM_API_KEY": "trial",
+            },
+        ):
+            with self.assertRaises(RunError):
+                worker.model_settings()
+
+    def test_proposal_scope_and_observations(self):
+        data = records.fresh("增加一题", "auto", {"selected_hash": "a" * 64})
+        proposal = prompts.plan(
+            data,
+            FILES,
+            dict(
+                kind="repository_understanding",
+                title="阅读",
+                summary="一",
+                suggestion="二",
+                question="三",
+                sources=dict(s1=dict(path="src/math.py", start=1, end=2)),
+            ),
+        )
+        self.assertIn("return n+1", proposal["sources"]["s1"]["quote"])
+        for source in [
+            dict(path="unknown", quote="wrong"),
+            dict(path="src/math.py", start=1, end=2, quote="invented"),
+        ]:
+            with self.assertRaises(ValueError):
+                prompts.Quote.model_validate(source).locate(FILES)
+        with self.assertRaises(ValueError):
+            agent.require_tools([])
+        self.assertIsNone(agent.tool_name("read", "/etc/os-release", FILES))
+        self.assertIsNone(agent.tool_name("read", "/job/repository/other", FILES))
+        self.assertIsNone(agent.tool_name("grep", "query", FILES))
+        for raw in ("[]", '{"t":"\\u0000"}', '{"t": "ghp_' + "x" * 32 + '"}'):
+            with self.assertRaises(ValueError):
+                prompts.parse(raw)
+        case = dict(
+            key="test",
+            name="校验",
+            steps=[
+                dict(target="tuple", args=[[1, 2]], store="a"),
+                dict(
+                    target="type_name", args=[{"$ref": "a"}], expect={"value": "tuple"}
+                ),
+                dict(target="getitem", args=[{"$ref": "a"}, 1], expect={"value": 2}),
+                dict(target="hashable", args=[{"$ref": "a"}], expect={"value": True}),
+            ],
+        )
+        prompts.convert_calls(case)
+        scenario = Scenario.model_validate(case)
+        scenario.check_modules(FILES)
+        env = {}
+        exec(OBSERVE, env)
+        self.assertEqual(
+            env["observe"](case["steps"]), {"observations": case["expected"]}
+        )
+        with self.assertRaises(ValueError):
+            prompts.convert_calls(
+                {"steps": [dict(target="len", store="a", expect={"value": 1})]}
+            )
+        with self.assertRaises(ValueError):
+            prompts.apply_edits(
+                FILES, ["src/math.py"], [dict(path="README.md", find="A", replace="B")]
+            )
+        change = prompts.apply_edits(
+            FILES,
+            ["src/math.py"],
+            [dict(path="src/math.py", find="    return n+1", replace="    return n+2")],
+        )
+        self.assertEqual(
+            change["src/math.py"], FILES["src/math.py"].replace("+1", "+2")
+        )
+
+    def test_preflight_shows_limited_runtime_without_running_repository(self):
+        from app.authoring import preflight
+
+        self.assertEqual(
+            preflight.assess("feature_extension", {"a.go": "package lib"}, [])["level"],
+            "draft",
+        )
+        self.assertEqual(preflight.assess("bug_fix", FILES, [])["level"], "needs_input")
+        selected = {
+            "maths.py": "import json\nfrom helper import inc\n",
+            "helper.py": "raise RuntimeError\n",
+        }
+        self.assertEqual(
+            preflight.assess("feature_extension", selected, ["maths.py"])["level"],
+            "supported",
+        )
+        result = preflight.assess(
+            "feature_extension",
+            {
+                **selected,
+                "server.py": "import flask",
+                "pyproject.toml": "",
+                "compose.yaml": "",
+            },
+            ["server.py"],
+        )
+        self.assertEqual(result["level"], "needs_input")
+        self.assertEqual(result["dependencies"], ["flask"])
+        for path in ("tests/test_public.py", "tests", "json.py"):
+            self.assertEqual(
+                preflight.assess("bug_fix", {**FILES, path: ""}, ["src/math.py"])[
+                    "level"
+                ],
+                "needs_input",
+            )
+        self.assertTrue(preflight.assess("auto", FILES, [])["notes"])
+        self.assertEqual(
+            preflight.assess("code_review", FILES, [])["template"], "read_only"
+        )
+
+    def test_program_text_preserves_leading_spaces_and_final_newline(self):
+        patch = {"src/math.py": "    pass\n\n"}
+        body = records.Change(
+            request_key=key(),
+            revision=1,
+            variants={"partial": patch, "reference": patch},
+        )
+        self.assertEqual(body.variants["partial"], patch)
+        records.validate_variants(
+            {"kind": "bug_fix", "scope": {"writable": ["src/math.py"]}}, body.variants
+        )
+        for wrong in (
+            {},
+            {"partial": patch},
+            {"partial": patch, "reference": {"src/other.py": "x"}},
+        ):
+            with self.assertRaises(HTTPException):
+                records.validate_variants(
+                    {"kind": "bug_fix", "scope": {"writable": ["src/math.py"]}}, wrong
+                )
+
+    def test_blind_evidence_must_reference_retrievable_code_and_anonymous_checks(self):
+        case = Scenario(
+            key="misleading_name",
+            name="结果是九",
+            steps=[dict(target="src.math.increment", args=[2])],
+            expected=[{"value": 9}],
+        )
+        prompt = prompts.predict_prompt([case])
+        self.assertNotIn("misleading_name", prompt)
+        self.assertNotIn("结果是九", prompt)
+        self.assertIn("print(src.math.increment(2))", prompt)
+        outputs = [{"value": 3}]
+        row = dict(
+            basis="返回输入加一",
+            evidence=dict(path="src/math.py", start=1, end=2),
+            outputs=outputs,
+        )
+        actual = prompts.blind_results([case], FILES, {"case1": row})[case.key]
+        self.assertEqual(actual["outputs"], outputs)
+        self.assertEqual(actual["citation"]["quote"], FILES["src/math.py"].strip())
+        for bad in (
+            {},
+            {"case2": row},
+            {"case1": {**row, "outputs": []}},
+            {"case1": {**row, "outputs": [{}, {}]}},
+            {"case1": {**row, "evidence": {**row["evidence"], "end": 4}}},
+        ):
+            with self.assertRaises(ValueError):
+                prompts.blind_results([case], FILES, bad)
+        self.assertEqual(
+            prompts.expression({"$symbol": "src.math.increment"}), "src.math.increment"
+        )
+        self.assertEqual(prompts.expression([{"$ref": "a"}, True]), "[a, True]")
+
+    def test_invalid_builtin_and_multiple_literal_arguments_return_actionable_feedback(
+        self,
+    ):
+        for name, args in (
+            ("src.math.dict", [{}]),
+            ("list", [[1], [2]]),
+            ("getitem", [{}]),
+            ("len", []),
+        ):
+            case = Scenario(
+                key="bad",
+                name="示例",
+                steps=[dict(target=name, args=args)],
+                expected=[{"value": 0}],
+            )
+            with self.assertRaisesRegex(ValueError, "bad"):
+                prompts.check_calls(case, FILES)
+
+    def test_control_matrix_keeps_roles_separate_and_does_not_rewrite_receipts(self):
+        cases = [dict(key="feature")]
+        evidence = dict(
+            behavior=dict(
+                order=["baseline", "partial", "reference"],
+                results=[
+                    dict(
+                        score=n,
+                        groups=[dict(key="feature", passed=n == 70, score=n)],
+                        observations={"feature": {"observations": [{"value": n}]}},
+                    )
+                    for n in (0, 30, 70)
+                ],
+            )
+        )
+        wrapped = prompts.control_matrix(cases, evidence)
+        self.assertIn("results", evidence["behavior"])
+        self.assertEqual(wrapped["behavior"]["scores"]["partial"], 30)
+        self.assertFalse(cases[0]["measured"]["partial"]["passed"])
+        self.assertEqual(
+            cases[0]["measured"]["reference"]["output"]["observations"], [{"value": 70}]
+        )
+
+    def test_strict_review_and_rubric(self):
+        from test_authoring_compiler import example
+
+        kind = "repository_understanding"
+        obj = example(kind)
+        doc = Draft.model_validate(obj)
+        self.assertEqual(len(doc.questions), 5)
+        row = dict(
+            verdict="通过",
+            conclusion="有依据",
+            refs=["src"],
+            fields=list(doc.fields),
+            issues=[],
+        )
+        self.assertEqual(prompts.review(row, kind, doc.sources, "final"), row)
+        for patch_ in (
+            {"fields": ["C1"]},
+            {"issues": ["遗漏"]},
+            {"refs": ["unknown"]},
+            {"verdict": "需核实"},
+        ):
+            with self.assertRaises(ValueError):
+                prompts.review({**row, **patch_}, kind, doc.sources, "final")
+        with self.assertRaises(ValidationError):
+            Draft.model_validate(
+                {
+                    **obj,
+                    "questions": [
+                        {**q, "sample": "x" * 1501} for q in obj["questions"]
+                    ],
+                }
+            )
+
+
+@unittest.skipUnless(
+    os.getenv("VIBEEVAL_TEST_EXAMINER_ROOMS") == "1", "requires isolated PostgreSQL"
+)
+class StudioTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"VIBEEVAL_ONLINE_AUTHORING": "1"}))
+        case = integration.BindingTests()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        self.case = case
+        self.factory = case.factory
+        self.owner = "studio_" + key()[:12]
+        accounts = case.app.state.auth.accounts
+        for name in (self.owner, self.owner + "_peer"):
+            accounts[name] = dict(accounts["author"])
+        self.client = case.admin_client(self.owner)
+        self.peer = case.admin_client(self.owner + "_peer")
+        self.t = self.new_task(self.client)
+        self.task = self.t.split("/")[-1]
+        self.other = self.new_task(self.peer)
+        self.source = self.upload(self.client, self.t)
+        self.body = self.form(self.source)
+        self.q = self.t + "/drafts/q1"
+        self.addCleanup(self.stop_runs)
+
+    def stop_runs(self):
+        with self.factory.begin() as db:
+            for row in db.scalars(
+                select(AuthoringRun).where(
+                    AuthoringRun.creator.in_((self.owner, self.owner + "_peer")),
+                    AuthoringRun.status.in_(records.ACTIVE),
+                )
+            ):
+                records.cancel(db, row.creator, row.task_id, row.item_key, row.id)
+
+    def new_task(self, client):
+        return (
+            ROOT
+            + "/"
+            + client.post(ROOT, json={"request_key": key()})
+            .raise_for_status()
+            .json()["id"]
+        )
+
+    def upload(self, client, task):
+        return (
+            client.post(task + "/sources?repository=sample", content=zip_bytes(FILES))
+            .raise_for_status()
+            .json()
+        )
+
+    def form(self, source):
+        return dict(
+            request_key=key(),
+            goal="研究加一",
+            kind="repository_understanding",
+            selection=dict(source_id=source["id"], files=["src/math.py"], consent=True),
+        )
+
+    def create(self):
+        return (
+            self.client.post(self.t + "/drafts", json=self.body)
+            .raise_for_status()
+            .json()
+        )
+
+    def enqueue(self):
+        self.create()
+        return (
+            self.client.post(
+                self.q + "/runs",
+                json=dict(request_key=key(), action="plan", revision=1),
+            )
+            .raise_for_status()
+            .json()
+        )
+
+    def test_owner_flag_and_secret_redaction(self):
+        sid = self.source["id"]
+        self.create()
+        path = "/sources/" + sid
+        for endpoint in (
+            "/studio",
+            "/drafts/q1",
+            "/drafts/q1/history/1",
+            "/events",
+            "/sources",
+            path,
+            path + "/file?path=src/math.py",
+        ):
+            res = self.client.get(self.t + endpoint).raise_for_status()
+            self.assertIn("no-store", res.headers["cache-control"])
+            self.assertEqual(self.peer.get(self.t + endpoint).status_code, 404)
+        self.assertEqual(self.peer.get(self.other + path).status_code, 404)
+        self.assertEqual(self.peer.get(self.other + "/sources").json()["sources"], [])
+        self.assertEqual(
+            self.peer.post(self.other + "/drafts", json=self.body).status_code, 404
+        )
+        self.assertEqual(
+            self.client.get(self.t + path + "/file?path=src/math.py").json()["content"],
+            FILES["src/math.py"],
+        )
+        token = "ghp_" + "x" * 30
+        reply = self.client.post(
+            self.t + "/github", json=dict(repository="bad", token=token, extra="no")
+        )
+        self.assertEqual(reply.status_code, 422)
+        self.assertNotIn(token, reply.text)
+        self.assertNotIn(token, self.client.get(self.t + "/sources").text)
+        self.assertEqual(TestClient(self.case.app).get(self.q).status_code, 401)
+        self.assertEqual(
+            TestClient(self.case.app, cookies=self.client.cookies)
+            .get(self.q)
+            .status_code,
+            403,
+        )
+        with patch.dict(os.environ, {"VIBEEVAL_ONLINE_AUTHORING": "0"}):
+            self.assertEqual(self.client.get(self.q).status_code, 200)
+            self.assertTrue(self.client.get(self.t + "/studio").json()["read_only"])
+            self.assertEqual(
+                self.client.post(self.t + "/drafts", json=self.body).status_code, 403
+            )
+            self.assertEqual(
+                self.client.patch(
+                    self.q,
+                    json=dict(request_key=key(), revision=1, goal="暂停时新要求"),
+                ).status_code,
+                403,
+            )
+            self.assertEqual(
+                self.client.post(
+                    self.q + "/runs",
+                    json=dict(request_key=key(), revision=1, action="plan"),
+                ).status_code,
+                403,
+            )
+            self.assertEqual(
+                self.client.patch(
+                    self.q, json=dict(request_key=key(), revision=1, transfer="local")
+                ).status_code,
+                200,
+            )
+            self.assertEqual(self.client.get(ROOT + "/kit").status_code, 200)
+
+    def test_revisions_events_transfer_and_legacy_zip(self):
+        first = self.create()
+        self.assertEqual(first, self.create())
+        self.assertEqual(
+            self.client.post(
+                self.t + "/drafts", json={**self.body, "goal": "另一个"}
+            ).status_code,
+            409,
+        )
+        home = self.client.get("/api/v1/admin/r2/home").raise_for_status().json()
+        self.assertTrue(home["online"])
+        self.assertEqual(home["tasks"][0]["title"], "研究加一")
+        self.assertEqual(len(home["tasks"]), 1)
+        self.assertTrue(self.client.get(ROOT).json()["tasks"][0]["drafts"])
+        self.assertEqual(
+            self.client.post(
+                self.t + "/drafts", json={**self.body, "request_key": key()}
+            ).json()["item_key"],
+            "q2",
+        )
+        change = dict(request_key=key(), revision=1, goal="改方向")
+        updated = self.client.patch(self.q, json=change).raise_for_status().json()
+        self.assertEqual(updated, self.client.patch(self.q, json=change).json())
+        self.assertEqual(updated["revision"], 2)
+        self.assertEqual(
+            self.client.patch(
+                self.q, json={**change, "request_key": key()}
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.get(self.q + "/history/1").json()["content"]["goal"], "研究加一"
+        )
+        restore = (
+            self.client.patch(
+                self.q, json=dict(request_key=key(), revision=2, restore=1)
+            )
+            .raise_for_status()
+            .json()
+        )
+        self.assertEqual(restore["content"], first["content"])
+        rows = self.client.get(self.t + "/events?after=1").json()["events"]
+        self.assertEqual([e["sequence"] for e in rows], [2, 3, 4])
+        old = legacy.zip_item(self.task, "q1", body=legacy.document())
+        self.assertEqual(
+            self.client.post(self.t + "/items", content=old).status_code, 409
+        )
+        local = self.client.patch(
+            self.q, json=dict(request_key=key(), revision=3, transfer="local")
+        ).json()
+        self.assertEqual(local["status"], "local")
+        item = (
+            self.client.post(self.t + "/items", content=old).raise_for_status().json()
+        )
+        self.assertFalse(item["selectable"])
+        self.assertEqual(
+            self.client.patch(
+                self.q, json=dict(request_key=key(), revision=4, transfer="online")
+            ).status_code,
+            409,
+        )
+
+    def test_expiry_cancellation_quota_and_sealed_identity(self):
+        job = self.enqueue()
+        lease = jobs.claim(self.factory, jobs.Budget(1, 500, 20))
+        self.assertEqual(job["id"], lease.id)
+        self.assertEqual(
+            self.client.patch(
+                self.q, json=dict(request_key=key(), revision=1, goal="x")
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.post(
+                self.q + "/runs",
+                json=dict(request_key=key(), revision=1, action="plan"),
+            ).status_code,
+            409,
+        )
+        lease.reserve(100, 20)
+        with self.assertRaisesRegex(RunError, "BUDGET"):
+            lease.reserve(1, 1)
+        self.assertEqual(
+            self.client.get(self.t + "/studio").json()["usage"]["uncertain"], 1
+        )
+        lease.meter(
+            {"prompt_tokens": 15, "completion_tokens": 6, "prompt_cache_hit_tokens": 7}
+        )
+        with self.assertRaises(RunError):
+            lease.meter({"prompt_tokens": 10, "completion_tokens": 5})
+        lease.save(foo="private_session")
+        self.assertNotIn("private_session", self.client.get(self.q).text)
+        with self.factory.begin() as db:
+            db.get(AuthoringRun, lease.id).deadline = int(time.time()) - 1
+        recovered = jobs.claim(self.factory)
+        self.assertNotEqual(lease.token, recovered.token)
+        self.assertEqual(recovered.id, lease.id)
+        with self.assertRaises(jobs.Stale):
+            lease.step("late")
+        with recovered.transaction() as (_, row, _draft):
+            self.assertEqual(row.checkpoint["foo"], "private_session")
+        url = self.q + "/runs/" + lease.id + "/cancel"
+        self.assertEqual(self.peer.post(url).status_code, 404)
+        self.assertEqual(self.client.post(url).json()["status"], "cancelled")
+        with self.assertRaises(jobs.Stale):
+            recovered.save(after=True)
+        self.assertEqual(
+            self.client.get(self.t + "/studio").json()["usage"],
+            dict(requests=1, uncertain=0, input=15, output=6, cached=7),
+        )
+
+    def test_concurrent_authors_and_idempotency(self):
+        self.create()
+        body = dict(request_key=key(), revision=1, action="plan")
+
+        def start(_):
+            return (
+                self.client.post(self.q + "/runs", json=body)
+                .raise_for_status()
+                .json()["id"]
+            )
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            ids = list(pool.map(start, range(3)))
+        self.assertEqual(len(set(ids)), 1)
+        same_owner = self.new_task(self.client)
+        for client, task in ((self.client, same_owner), (self.peer, self.other)):
+            client.post(
+                task + "/drafts", json=self.form(self.upload(client, task))
+            ).raise_for_status()
+            client.post(task + "/drafts/q1/runs", json=body).raise_for_status()
+        first = jobs.claim(self.factory)
+        second = jobs.claim(self.factory)
+        self.assertEqual(
+            {first.owner, second.owner}, {self.owner, self.owner + "_peer"}
+        )
+        self.assertIsNone(jobs.claim(self.factory))
+        first.fail("MODEL_LIMIT")
+        second.fail("BUDGET")
+        self.assertIsNotNone(jobs.claim(self.factory))
+
+    def test_no_confirmation_without_review_or_different_db(self):
+        self.create()
+        for action in ("draft", "validate", "release"):
+            row = self.client.post(
+                self.q + "/runs",
+                json=dict(
+                    request_key=key(),
+                    revision=1,
+                    action=action,
+                    confirm=True,
+                    decision_id="f" * 64,
+                    proof_hash="e" * 64,
+                ),
+            )
+            self.assertEqual(row.status_code, 409)
+        with patch.dict(
+            os.environ,
+            {
+                "VIBEEVAL_AUTHORING_TRIAL_DATABASE_URL": "",
+                "VIBEEVAL_AUTHORING_TRIAL_DB": self.factory.kw["bind"].url.database,
+            },
+        ):
+            with (
+                self.assertRaisesRegex(RunError, "TRIAL_DB"),
+                trial.trial_factory(self.factory),
+            ):
+                self.fail("should not use application DB")
+
+    def test_preflight_is_private_and_never_sends_selected_files_to_a_model(self):
+        path = "/sources/" + self.source["id"] + "/preflight"
+        payload = dict(kind="feature_extension", files=["src/math.py"], writable=[])
+        with patch.object(agent.opencode, "run_turn") as turn:
+            self.assertEqual(
+                self.peer.post(self.other + path, json=payload).status_code, 404
+            )
+            reply = self.client.post(self.t + path, json=payload)
+            self.assertEqual(reply.json()["level"], "needs_input")
+            self.assertNotIn("increment", reply.text)
+            self.assertEqual(
+                self.client.post(
+                    self.t + path, json={**payload, "files": ["unknown"]}
+                ).status_code,
+                422,
+            )
+            report = self.client.post(
+                self.t + path, json={**payload, "writable": ["src/math.py"]}
+            ).json()
+            self.assertEqual(report["level"], "supported")
+            self.body["kind"] = "feature_extension"
+            self.body["selection"]["writable"] = ["src/math.py"]
+            self.assertEqual(self.create()["content"]["scope"]["preflight"], report)
+            turn.assert_not_called()
+
+    def test_other_language_can_plan_but_cannot_confirm_unsupported_code(self):
+        self.body["selection"]["files"] = ["README.md"]
+        self.body["kind"] = "bug_fix"
+        row = self.create()
+        self.assertEqual(row["content"]["scope"]["preflight"]["level"], "draft")
+        self.assertEqual(
+            self.client.post(
+                self.q + "/runs",
+                json=dict(action="plan", request_key=key(), revision=1),
+            ).status_code,
+            202,
+        )

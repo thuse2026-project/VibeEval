@@ -119,6 +119,18 @@ class StageSandboxAdapter(BoundSandboxAdapter):
             "Runtimes", {}
         )
 
+    def check_paper_images(self, refs):
+        if "runsc" not in self.client.info().get("Runtimes", {}):
+            return []
+        available = []
+        for ref in refs:
+            try:
+                if self.client.images.get(ref).id == ref:
+                    available.append(ref)
+            except NotFound:
+                continue
+        return available
+
     def validate_path(self, path, *, write=False):
         return validate_file(self.view, path, write=write)
 
@@ -436,6 +448,9 @@ def _operate(pipe, settings, method, view, args):
 class StageSandboxRuntime(SandboxRuntime):
     def check_paper_image(self, image_ref):
         return self._call("check_paper_image", image_ref)
+
+    def check_paper_images(self, refs):
+        return self._call("check_paper_images", tuple(refs))
 
     def _call(self, method, view, *args):
         # Reuse the bounded process runner, selecting only a trusted adapter.

@@ -31,7 +31,7 @@ class QuestionBank(Protocol):
         ...
 
 
-def check_archived_resources(db, resources, stages):
+def check_archived_resources(db, resources, stages, *, available_images=None):
     checked = set()
     for ordinal, stage in enumerate(stages, start=1):
         if not stage.resource_ref.startswith("paper-resource:"):
@@ -41,6 +41,14 @@ def check_archived_resources(db, resources, stages):
         )
         if binding is None:
             raise HTTPException(409, f"第 {ordinal} 题的评分材料与题目版本不匹配")
+        if stage.task_version.startswith("auth-"):
+            from app.authoring.certificate import certified
+
+            if not certified(db, resources, binding):
+                raise HTTPException(
+                    409,
+                    f"第 {ordinal} 题的试考归档或评分环境已变化，请重新核对发布版本",
+                )
         expected = binding.marking.get("objective_sha256")
         if expected and not matches_archived_rule(
             binding.objective, expected, stage=binding.stage, spec=binding.spec
@@ -64,7 +72,10 @@ def check_archived_resources(db, resources, stages):
         ):
             raise HTTPException(409, f"第 {ordinal} 题的工作区配置与题目版本不匹配")
         image = spec["image_ref"]
-        if image not in checked:
+        if available_images is not None:
+            if image not in available_images:
+                raise HTTPException(409, f"第 {ordinal} 题的沙箱镜像或运行环境暂不可用")
+        elif image not in checked:
             try:
                 check_image_available(resources, image)
             except PaperBindingError as exc:

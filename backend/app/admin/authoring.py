@@ -23,7 +23,7 @@ from app.admin.paper_binding import PaperBindingError, resolve_bound_versions
 from app.admin.router import current_session
 from app.authoring.skill import KIT_FILES, SKILL
 from app.core.security import require_browser_header
-from app.db.models import AuthoringItem, AuthoringTask
+from app.db.models import AuthoringDraft, AuthoringItem, AuthoringTask
 from app.exams.postgres import PostgresEntryStore
 
 router = APIRouter(
@@ -59,7 +59,7 @@ def task_summary(task):
     return {"id": task.task_id, "created_at": task.created_at}
 
 
-def ready_stages(db, items):
+def bound_stages(db, items):
     """Batch check only the current examiner's successfully bound imports."""
     ready = {
         question_version_id(item.content_sha256)
@@ -71,9 +71,54 @@ def ready_stages(db, items):
     return resolve_bound_versions(db, ready) if ready else {}
 
 
-def item_summaries(db, items):
+def ready_stages(db, items, resources):
+    """Show a newly published version only while it can pass room admission.
+
+    Check the owner's requested images in one bounded call. Keep older PR #19
+    providers on their own binding path. No availability cache across requests.
+    """
+    from app.admin.papers import check_archived_resources
+    from app.db.models import PaperVersionBinding
+    from app.sandbox.runtime import SandboxOperationFailed
+
+    stages = bound_stages(db, items)
+    candidates = {
+        v: s for v, s in stages.items() if s and s.task_version.startswith("auth-")
+    }
+    if not candidates:
+        return stages
+    bulk = getattr(getattr(resources, "sandbox", None), "check_paper_images", None)
+    available = None
+    if callable(bulk):
+        images = db.scalars(
+            select(PaperVersionBinding.spec["image_ref"].as_string()).where(
+                PaperVersionBinding.question_version_id.in_(candidates)
+            )
+        )
+        refs = {
+            img
+            for img in images
+            if isinstance(img, str) and img.startswith("sha256:") and len(img) == 71
+        }
+        try:
+            available = set(bulk(sorted(refs)))
+        except (TimeoutError, OSError, SandboxOperationFailed):
+            available = set()
+    for version, stage in candidates.items():
+        try:
+            check_archived_resources(
+                db, resources, (stage,), available_images=available
+            )
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+            stages[version] = None
+    return stages
+
+
+def item_summaries(db, items, resources):
     items = list(items)
-    stages = ready_stages(db, items)
+    stages = ready_stages(db, items, resources)
     return [_item_summary(item, stages) for item in items]
 
 
@@ -125,11 +170,41 @@ def list_tasks(request: Request, examiner=Depends(current_session)):
                 summary[item.status] += 1
                 if len(summary["titles"]) < 3 and item.title:
                     summary["titles"].append(item.title)
+        from app.authoring.records import enabled
+
+        if db.get_bind().dialect.name == "postgresql":
+            drafts = db.scalars(
+                select(AuthoringDraft)
+                .join(AuthoringTask)
+                .where(
+                    AuthoringTask.creator == examiner.username,
+                )
+                .order_by(AuthoringDraft.updated_at.desc())
+            )
+            for draft in drafts:
+                summary = summaries[draft.task_id]
+                if draft.status != "local":
+                    summary["studio"] = True
+                if draft.status == "published" or (
+                    draft.status == "local"
+                    and any(
+                        item.item_key == draft.item_key
+                        and item.task_id == draft.task_id
+                        for item in items
+                    )
+                ):
+                    continue
+                summary["drafts"] = summary.get("drafts", 0) + 1
+                if len(summary["titles"]) < 3:
+                    summary["titles"].append(draft.title)
         return response(
             {
+                **({"online": True} if enabled() else {}),
                 "tasks": list(summaries.values()),
                 "questions": item_summaries(
-                    db, (i for i in items if i.status == "imported")
+                    db,
+                    (i for i in items if i.status == "imported"),
+                    request.app.state.stage_resources,
                 ),
             }
         )
@@ -178,6 +253,8 @@ def download_kit():
 def detail(task_id: str, request: Request, examiner=Depends(current_session)):
     with factory(request)() as db:
         task = owned_task(db, task_id, examiner.username)
+        from app.authoring.records import enabled
+
         items = db.scalars(
             select(AuthoringItem)
             .where(AuthoringItem.task_id == task_id)
@@ -186,7 +263,8 @@ def detail(task_id: str, request: Request, examiner=Depends(current_session)):
         return response(
             {
                 **task_summary(task),
-                "items": item_summaries(db, items),
+                **({"online": True} if enabled() else {}),
+                "items": item_summaries(db, items, request.app.state.stage_resources),
             }
         )
 
@@ -207,8 +285,43 @@ def _try_binding(db, app, item, manifest, fingerprint, data):
         )
     else:
         if stage is not None:
-            item.binding_status = "ready"
-            item.message = "运行资源与评分已绑定，可以组卷。"
+            bound_item(item)
+
+
+def bound_item(item):
+    item.binding_status = "ready"
+    item.message = "运行资源与评分已绑定，可以组卷。"
+
+
+def store_item(db, manifest, fingerprint, data, checksum, message=None):
+    """Caller holds task lock and has checked task, package and conflicts."""
+    task_id = manifest.task_id
+    item = db.get(AuthoringItem, (task_id, manifest.item_key))
+    if item is not None and item.status == "imported":
+        raise HTTPException(409, "此题已入库，不能覆盖")
+    if item is None:
+        item = AuthoringItem(
+            task_id=task_id,
+            item_key=manifest.item_key,
+            title=manifest.item_key,
+            kind="",
+            repository="",
+            source_version="",
+        )
+        db.add(item)
+    if isinstance(manifest, PackageManifest):
+        item.title = manifest.title
+        item.kind = manifest.kind
+        item.repository = manifest.repository
+        item.source_version = manifest.source_version
+    item.status = "failed" if message else "imported"
+    item.message = message or "已存入私有题库，等待运行资源与评分接入"
+    item.package_sha256 = checksum if message is None else None
+    item.package = data if message is None else None
+    item.content_sha256 = fingerprint
+    item.updated_at = int(time.time())
+    item.binding_status = "pending"
+    return item
 
 
 def store_upload(db_factory, task_id, examiner, data, app):
@@ -230,6 +343,13 @@ def store_upload(db_factory, task_id, examiner, data, app):
     with db_factory.begin() as db:
         owned_task(db, task_id, examiner, lock=True)
         item = db.get(AuthoringItem, (task_id, manifest.item_key))
+        draft = (
+            db.get(AuthoringDraft, (task_id, manifest.item_key))
+            if db.get_bind().dialect.name == "postgresql"
+            else None
+        )
+        if draft and draft.status not in ("published", "local"):
+            raise HTTPException(409, "此题正在在线命题，请先转到本地或更换题号")
         if item is not None and item.status == "imported":
             if checksum != item.package_sha256:
                 raise HTTPException(409, "此题已入库。创建另一道题时请使用新的题目编号")
@@ -237,32 +357,11 @@ def store_upload(db_factory, task_id, examiner, data, app):
                 item.content_sha256 = fingerprint
             if fingerprint and item.binding_status != "ready":
                 _try_binding(db, app, item, manifest, fingerprint, data)
-            return item_summaries(db, [item])[0]
-        if item is None:
-            item = AuthoringItem(
-                task_id=task_id,
-                item_key=manifest.item_key,
-                title=manifest.item_key,
-                kind="",
-                repository="",
-                source_version="",
-            )
-            db.add(item)
-        if isinstance(manifest, PackageManifest):
-            item.title = manifest.title
-            item.kind = manifest.kind
-            item.repository = manifest.repository
-            item.source_version = manifest.source_version
-        item.status = "failed" if message else "imported"
-        item.message = message or "已存入私有题库，等待运行资源与评分接入"
-        item.package_sha256 = checksum if message is None else None
-        item.package = data if message is None else None
-        item.content_sha256 = fingerprint
-        item.updated_at = int(time.time())
-        item.binding_status = "pending"
+            return item_summaries(db, [item], app.state.stage_resources)[0]
+        item = store_item(db, manifest, fingerprint, data, checksum, message)
         if fingerprint:
             _try_binding(db, app, item, manifest, fingerprint, data)
-        return item_summaries(db, [item])[0]
+        return item_summaries(db, [item], app.state.stage_resources)[0]
 
 
 @router.post("/{task_id}/items")

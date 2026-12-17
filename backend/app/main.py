@@ -22,6 +22,7 @@ from .admin.stage_evaluation import router as stage_evaluation_router
 from .admin.submissions import router as submission_router
 from .agent_integration.router import router as agent_router
 from .agent_integration.worker import StageAgentWorker
+from .authoring.router import router as studio_router
 from .exam_flow.router import bridge as exam_flow_bridge
 from .exam_flow.router import router as exam_flow_router
 from .exam_flow.types import FlowError
@@ -131,6 +132,7 @@ def create_app(
     app.include_router(examiner_rooms_router)
     app.include_router(examiner_home_router)
     app.include_router(authoring_router)
+    app.include_router(studio_router)
     app.include_router(authoring_bank_router)
     app.include_router(four_stage_router)
     app.include_router(llm_router)

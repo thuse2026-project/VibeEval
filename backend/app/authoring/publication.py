@@ -1,0 +1,176 @@
+"""Final examiner authorization, isolated exam and atomic promotion of one seal."""
+
+import json
+import os
+import time
+from io import BytesIO
+from types import SimpleNamespace
+from zipfile import ZipFile
+
+from app.admin import authoring
+from app.admin.authoring_package import question_version_id, read_package
+from app.admin.paper_binding import PaperBindingError
+from app.authoring import certificate, compiler, records, trial, validation
+from app.authoring.jobs import Rejected
+from app.authoring.opencode import RunError
+from app.db.models import AuthoringItem, AuthoringRelease, PaperVersionBinding
+from app.exam_flow.types import digest
+from app.stage_resources.sandbox import StageSandboxAdapter
+
+
+def approval(db, draft, job):
+    checked = records.proof_for(db, draft, "validation")
+    if (
+        not checked
+        or not checked.package
+        or draft.status != "review"
+        or job.checkpoint.get("proof_hash") != checked.evidence_hash
+        or not job.checkpoint.get("confirmed_at")
+        or checked.evidence_hash != digest(checked.evidence)
+        or checked.evidence.get("draft") != draft.digest
+        or checked.evidence["public"]["review"]["verdict"] != "通过"
+        or db.get(AuthoringItem, (draft.task_id, draft.item_key)) is not None
+    ):
+        raise RunError("STALE_APPROVAL")
+    return checked
+
+
+def reconstruct(lease, material, raw, evidence):
+    public = evidence["public"]
+    manifest, fingerprint = read_package(raw)
+    if (
+        manifest.task_id != lease.task
+        or manifest.item_key != lease.item
+        or evidence["draft"] != lease.digest
+        or public["checksum"] != compiler.sha(raw)
+        or public["fingerprint"] != fingerprint
+        or public["question_version_id"] != question_version_id(fingerprint)
+        or public["revision"] != lease.revision
+        or evidence["decision"] != digest(material.data["decision"])
+        or evidence["preliminary"] != digest(material.data["preliminary"])
+    ):
+        raise RunError("STALE_APPROVAL")
+    doc, files = validation.workspace(material)
+    candidate = validation.compile_version(doc, material, files, public["image"])
+    with ZipFile(BytesIO(raw)) as z:
+        packaged = json.loads(z.read("materials/vibeeval-release.json"))
+    if (
+        digest(candidate.release) != public["release_hash"]
+        or digest(packaged) != public["release_hash"]
+    ):
+        raise RunError("CHECKPOINT_MISMATCH")
+    return manifest, fingerprint, candidate, files
+
+
+def release(lease, cfg, material):
+    if not records.releases_enabled(material.data["kind"]):
+        raise RunError("RELEASE_DISABLED")
+    lease.step("approval")
+    with lease.transaction() as (db, job, draft):
+        reviewed = approval(db, draft, job)
+        evidence = reviewed.evidence
+        evidence_hash = reviewed.evidence_hash
+        raw = reviewed.package
+    manifest, fingerprint, candidate, files = reconstruct(
+        lease, material, raw, evidence
+    )
+    if cfg.sandbox.images.get(candidate.spec.image_ref).id != candidate.spec.image_ref:
+        raise RunError("IMAGE_MISMATCH")
+    # A lost attempt must never silently resubmit a candidate or repeat billing.
+    result = material.checkpoint.get("trial_result")
+    if result is None:
+        if material.checkpoint.get("trial_started"):
+            raise RunError("INTERRUPTED")
+        lease.step("admission")
+        lease.save(trial_started=True)
+        seal, receipt = trial.run(
+            lease,
+            candidate,
+            manifest,
+            fingerprint,
+            files,
+            material.data["variants"].get("reference", {}),
+        )
+        result = dict(seal=seal, receipt=receipt, proof=evidence_hash)
+        lease.save(trial_result=result)
+    if (
+        result["proof"] != evidence_hash
+        or result["receipt"]["release_hash"] != evidence["public"]["release_hash"]
+    ):
+        raise RunError("CHECKPOINT_MISMATCH")
+    lease.step("publication")
+    try:
+        promote(lease, cfg, candidate, manifest, fingerprint, evidence_hash, result)
+    except PaperBindingError as exc:
+        raise Rejected(
+            "ARCHIVE", "候选版本与归档不符或运行环境不可用，请检查 " + exc.field
+        ) from None
+
+
+def promote(lease, cfg, candidate, manifest, fingerprint, evidence_hash, result):
+    # The only external check under the transaction is local Docker image
+    # identity and runsc availability, shared with the ordinary binding path.
+    sandbox = StageSandboxAdapter(cfg.sandbox, os.environ["SANDBOX_BACKEND_REF"])
+    resources = SimpleNamespace(sandbox=sandbox)
+    app = SimpleNamespace(state=SimpleNamespace(stage_resources=resources))
+    with lease.transaction() as (db, job, draft):
+        if not records.releases_enabled(draft.kind):
+            raise RunError("RELEASE_DISABLED")
+        checked = approval(db, draft, job)
+        public = checked.evidence["public"]
+        receipt = result["receipt"]
+        if (
+            checked.evidence_hash != evidence_hash
+            or compiler.sha(checked.package) != public["checksum"]
+            or manifest.task_id != draft.task_id
+            or manifest.item_key != draft.item_key
+            or receipt["release_hash"] != public["release_hash"]
+            or public["fingerprint"] != fingerprint
+            or digest(candidate.release) != public["release_hash"]
+        ):
+            raise RunError("STALE_APPROVAL")
+        item = authoring.store_item(
+            db, manifest, fingerprint, checked.package, public["checksum"]
+        )
+        stage = candidate.bind_checked(db, app, manifest, fingerprint)
+        version = stage.question_version_id
+        archive = db.get(PaperVersionBinding, version)
+        seal = certificate.binding_hash(archive)
+        if (
+            version != public["question_version_id"]
+            or seal != result["seal"]
+            or not certificate.compatible(archive, receipt)
+        ):
+            raise RunError("TRIAL_MISMATCH")
+        now = int(time.time())
+        record = dict(
+            public={**public, "trials": receipt["trials"], "published_at": now},
+            validation_hash=evidence_hash,
+            binding_hash=seal,
+            receipt=receipt,
+            checksum=public["checksum"],
+            approved_by=lease.owner,
+            approved_at=job.checkpoint["confirmed_at"],
+            draft=lease.digest,
+        )
+        validation.proof(db, lease, "publication", record)
+        db.add(
+            AuthoringRelease(
+                task_id=lease.task,
+                item_key=lease.item,
+                question_version_id=version,
+                job_id=lease.id,
+                checksum=public["checksum"],
+                binding_hash=seal,
+                receipt=receipt,
+                created_at=now,
+            )
+        )
+        draft.status = "published"
+        draft.updated_at = now
+        lease.complete(db, job)
+        if not certificate.certified(db, resources, archive):
+            raise RunError("TRIAL_MISMATCH")
+        authoring.bound_item(item)
+        if not authoring.item_summaries(db, [item], resources)[0]["selectable"]:
+            raise RunError("TRIAL_MISMATCH")
