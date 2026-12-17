@@ -17,7 +17,7 @@ from sqlalchemy.orm import aliased
 
 from app.admin.authoring import owned_task
 from app.authoring.opencode import RunError
-from app.authoring.records import active_run, event, get_draft, usage
+from app.authoring.records import active_run, event, get_draft, repair_validation, usage
 from app.db.models import AuthoringRun as Run
 from app.db.models import AuthoringTask as Task
 
@@ -224,7 +224,7 @@ class Lease:
         job.deadline = 0
         self.record(db, job, "done", dict(action=job.action))
 
-    def fail(self, code, feedback=None):
+    def fail(self, code, feedback=None, *, repair=False):
         with self.transaction() as (db, job, draft):
             job.lease = None
             job.deadline = 0
@@ -246,3 +246,5 @@ class Lease:
                 job.checkpoint = {**job.checkpoint, "feedback": feedback}
             draft.updated_at = int(time.time())
             self.record(db, job, job.status, dict(code=code, step=job.step))
+            if repair:
+                repair_validation(db, draft, job)

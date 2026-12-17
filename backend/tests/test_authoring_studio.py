@@ -570,7 +570,7 @@ class StudioTests(unittest.TestCase):
             409,
         )
 
-    def test_failed_validation_follows_only_the_same_draft_across_failed_repairs(self):
+    def measured_failure(self):
         self.create()
         with self.factory.begin() as db:
             draft = records.get_draft(db, self.task, "q1")
@@ -603,9 +603,19 @@ class StudioTests(unittest.TestCase):
                 document=Draft.model_validate(doc).model_dump(mode="json"),
                 decision={"id": proposal["id"]},
                 proposal=proposal,
+                plan_receipt={"session_hash": "original-plan"},
             )
             draft.session = {"session": "old-context"}
             records.save_revision(db, draft, data, "draft", "draft", write_key=key())
+        self.assertEqual(
+            self.client.post(
+                self.q + "/validate",
+                json=dict(
+                    request_key=key(), revision=2, action="validate", auto_repair=True
+                ),
+            ).status_code,
+            422,
+        )
         self.client.post(
             self.q + "/validate",
             json=dict(
@@ -640,7 +650,13 @@ class StudioTests(unittest.TestCase):
         self.assertNotIn("检查返回值", blind.ask.call_args.args[2])
         self.assertNotIn("wrong", blind.ask.call_args.args[2])
         # Jobs saved before structured feedback only have this human-readable note.
-        lease.fail("DISAGREEMENT", "旧版非结构化描述")
+        lease.fail("DISAGREEMENT", "旧版非结构化描述", repair=True)
+        self.assertIsNone(jobs.claim(self.factory))
+        return data, case
+
+    def test_failed_validation_follows_only_the_same_draft_across_failed_repairs(self):
+        data, case = self.measured_failure()
+        proposal = data["proposal"]
         detail = self.client.get(self.q).raise_for_status().json()
         self.assertTrue(detail["validation_issues"][0]["revise"])
         self.assertEqual(
@@ -737,6 +753,203 @@ class StudioTests(unittest.TestCase):
         )
         self.assertEqual(questions[2:], data["document"]["questions"][2:])
         self.assertEqual(questions[0], data["document"]["questions"][0])
+        self.assertIsNone(jobs.claim(self.factory))
+
+    def start_repairs(self, *, question=2):
+        data, case = self.measured_failure()
+        detail = self.client.get(self.q).raise_for_status().json()
+        self.assertEqual(detail["repair_limit"], 3)
+        decision = data["proposal"]["id"]
+        path = self.q + "/decisions/" + decision + "/answer"
+        body = dict(
+            request_key=key(),
+            revision=2,
+            action="draft",
+            decision_id=decision,
+            confirm=True,
+            auto_repair=True,
+            question=question,
+            message="补充等价解释，保持输入不变",
+        )
+        first = self.client.post(path, json=body).raise_for_status().json()
+        self.assertEqual(
+            first["id"],
+            self.client.post(path, json=body).raise_for_status().json()["id"],
+        )
+        self.assertEqual(
+            self.client.post(path, json={**body, "auto_repair": False}).status_code, 409
+        )
+        self.assertEqual(first["repair_cycle"], 1)
+        lease = jobs.claim(self.factory)
+        material = agent.inputs(lease)
+        self.assertEqual(material.data["decision"]["text"], body["message"])
+        self.assertFalse(material.session)
+        draft = agent.Agent(lease, None, material)
+        review = dict(
+            verdict="通过",
+            conclusion="范围清晰",
+            issues=[],
+            refs=["src"],
+            fields=["C1", "C2", "C4"],
+        )
+        doc = Draft.model_validate(data["document"]).model_dump(mode="json")
+        doc["questions"][1]["checks"][0]["expected"] = [{"value": 2}]
+        with patch.object(
+            draft,
+            "ask",
+            side_effect=[
+                (review, {"session_hash": "pre"}),
+                ((doc, {}), {"session_hash": "draft"}),
+            ],
+        ):
+            worker.compose(draft)
+        check = jobs.claim(self.factory)
+        self.assertEqual((check.action, check.revision), ("validate", 4))
+        self.assertEqual(agent.inputs(check).checkpoint["cycle"], 1)
+        return first, check, doc["questions"][1]["checks"][0]
+
+    def complete_check(self, lease, case, verdict, issues):
+        image = "sha256:" + "b" * 64
+        cfg = Mock()
+        cfg.sandbox.images.get.return_value.id = image
+        reviewer = agent.Agent(lease, cfg, agent.inputs(lease))
+        result = dict(wrong=dict(outputs=case["expected"], citation={}, basis="加一"))
+        review = dict(
+            verdict=verdict,
+            conclusion="独立验证",
+            issues=issues,
+            refs=["src"],
+            fields=list(reviewer.inputs.data["document"]["fields"]),
+        )
+        report = dict(
+            status="completed",
+            checks=[
+                dict(
+                    key=case["key"],
+                    actual=case["expected"],
+                    matches=True,
+                    plan=digest(case),
+                )
+            ],
+        )
+        with (
+            patch.object(validation.images, "create_image", return_value=image),
+            patch.object(validation.verification, "observations", return_value=report),
+            patch.object(
+                reviewer,
+                "ask",
+                side_effect=[
+                    (result, {"session_hash": "blind"}),
+                    (review, {"session_hash": "final"}),
+                ],
+            ),
+        ):
+            validation.validate(reviewer)
+
+    def test_successful_recheck_stops_for_publication_confirmation(self):
+        _, lease, case = self.start_repairs()
+        self.complete_check(lease, case, "通过", [])
+        row = self.client.get(self.q).raise_for_status().json()
+        self.assertEqual(row["stage"], "review")
+        self.assertTrue(row["proof"]["question_version_id"])
+        self.assertEqual(row["revision"], 4)
+        self.assertIsNone(jobs.claim(self.factory))
+
+    def test_examiner_decision_stops_even_inside_a_repair_chain(self):
+        _, lease, case = self.start_repairs()
+        self.complete_check(lease, case, "需考官决定", ["第 2 问是否改为两次累加？"])
+        self.assertIsNone(jobs.claim(self.factory))
+        row = self.client.get(self.q).raise_for_status().json()
+        self.assertEqual(row["stage"], "blocked")
+        self.assertEqual(row["repair_limit"], 0)
+
+    def test_actionable_review_follows_scope_and_retains_review_notes(self):
+        _, lease, case = self.start_repairs()
+        note = "第 2 问评分点应补充等价解释。"
+        self.complete_check(lease, case, "需核实", [note])
+        next_job = jobs.claim(self.factory)
+        self.assertEqual(next_job.action, "draft")
+        checkpoint = agent.inputs(next_job).checkpoint
+        self.assertEqual(checkpoint["question"], 2)
+        self.assertEqual(checkpoint["feedback_for_revision"]["issues"], [note])
+
+    def test_blind_only_retries_without_edit_and_stops_at_budget(self):
+        _, lease, case = self.start_repairs()
+        for cycle in range(1, records.MAX_REPAIRS + 1):
+            self.assertEqual(agent.inputs(lease).checkpoint["cycle"], cycle)
+            self.assertEqual((lease.action, lease.revision), ("validate", 4))
+            lease.save(
+                observations=dict(
+                    status="completed",
+                    checks=[
+                        dict(
+                            key=case["key"],
+                            plan=digest(case),
+                            matches=True,
+                            actual=case["expected"],
+                        )
+                    ],
+                ),
+                predictions={case["key"]: [{"value": 8}]},
+            )
+            lease.fail("DISAGREEMENT", "推演有误", repair=True)
+            lease = jobs.claim(self.factory)
+        self.assertIsNone(lease)
+        detail = self.client.get(self.q).raise_for_status().json()
+        self.assertEqual(detail["repair_limit"], 0)
+        self.assertNotIn("proof", detail)
+
+    def test_pause_at_job_boundary_stops_descendant_and_not_next_request(self):
+        first, lease, _ = self.start_repairs()
+        url = self.q + "/runs/" + first["id"] + "/cancel"
+        stopped = self.client.post(url, json={}).raise_for_status().json()
+        self.assertEqual(stopped["id"], lease.id)
+        self.assertEqual(stopped["status"], "cancelled")
+        with self.assertRaises(jobs.Stale):
+            lease.fail("DISAGREEMENT", repair=True)
+        self.client.post(
+            self.q + "/validate",
+            json=dict(request_key=key(), revision=4, action="validate"),
+        ).raise_for_status()
+        self.client.post(url, json={}).raise_for_status()
+        later = jobs.claim(self.factory)
+        self.assertNotEqual(later.id, lease.id)
+        later.fail("CONTROLS", "新请求没有自动授权", repair=True)
+        self.assertIsNone(jobs.claim(self.factory))
+
+    def test_scoped_repair_may_not_expand(self):
+        _, lease, _ = self.start_repairs()
+        lease.fail("MATERIALS", "整题有误", repair=True)
+        self.assertIsNone(jobs.claim(self.factory))
+
+    def test_measured_disagreement_enqueues_fresh_targeted_draft(self):
+        _, lease, case = self.start_repairs()
+        lease.save(
+            observations=dict(
+                status="completed",
+                checks=[
+                    dict(
+                        key=case["key"],
+                        plan=digest(case),
+                        matches=False,
+                        actual=[{"value": 3}],
+                    )
+                ],
+            ),
+            predictions={case["key"]: [{"value": 2}]},
+        )
+        lease.fail("DISAGREEMENT", "实测变更", repair=True)
+        next_job = jobs.claim(self.factory)
+        material = agent.inputs(next_job)
+        self.assertEqual((next_job.action, next_job.revision), ("draft", 4))
+        self.assertEqual(material.checkpoint["question"], 2)
+        self.assertEqual(material.checkpoint["cycle"], 2)
+        self.assertEqual(
+            material.checkpoint["feedback_for_revision"]["observed"][case["key"]],
+            [{"value": 3}],
+        )
+        next_job.fail("MODEL_UNAVAILABLE", repair=True)
+        self.assertIsNone(jobs.claim(self.factory))
 
     def test_expiry_cancellation_quota_and_sealed_identity(self):
         job = self.enqueue()

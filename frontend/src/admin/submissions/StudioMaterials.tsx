@@ -8,6 +8,7 @@ import { samples, short, studioRequest, type Content, type Detail, type Line, ty
 const tabs = { public: '考生预览', marking: '私有评分', verify: '验证与审核', sources: '源码依据', history: '修订' };
 type Tab = keyof typeof tabs;
 const reasons: Record<string, string> = {
+  auto: '按反馈自动修订',
   create: '创建题目', plan: '命题方案', message: '调整要求', decision: '确认方案', scope: '更新范围',
   draft: '起草结果', edit: '考官修改', restore: '恢复旧版', local: '转到本地', online: '转回在线',
 };

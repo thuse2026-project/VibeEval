@@ -16,7 +16,9 @@ function LiveProgress({ job, events, cancel, pending }: { job: Run; events: Prog
   return <section className="studio-live">
     <div className="studio-row"><strong role="status"><i />{last ? eventLabel(last) : stepLabel(job.step)}</strong>
       <button disabled={pending} onClick={cancel}><WorkspaceIcon name="stop" />暂停</button></div>
-    <small>已在服务器排队或执行。关闭页面后可从命题任务继续查看。</small>
+    <small>{job.repair_cycle ?
+      `第 ${job.repair_cycle} / ${job.repair_limit} 轮 · ${job.action === 'draft' ? '修订后将自动复验' : '正在复验'}。可随时暂停并更改要求。` :
+      '已在服务器排队或执行。关闭页面后可从命题任务继续查看。'}</small>
     {rows.length > 1 && <details><summary>最近步骤</summary>
       {rows.map(row => <p key={row.sequence}>{minute(row.created_at)} {eventLabel(row)}</p>)}
     </details>}
@@ -52,7 +54,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
   const data = item.content;
   const proposed = data.proposal;
   const [message, setMessage] = useState('');
-  const [part, setPart] = useState('all');
+  const [partChoice, setPart] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const busy = pending || !!active;
   const current = active?.item_key === item.item_key ? active : null;
@@ -65,9 +67,12 @@ export default function StudioConversation({ item, readOnly, active, events, pen
   const checks = failed ? item.validation_issues ?? [] : [];
   const targets = [...new Set(checks.filter(check => check.revise).map(check => check.question))];
   const retryBlind = checks.length > 0 && !targets.length;
+  const repair = !!item.repair_limit && !retryBlind && !!data.document && !!proposed;
+  const part = partChoice || (repair && targets.length === 1 ? String(targets[0]) : 'all');
+  const atLimit = !!item.job?.repair_cycle && item.job.repair_cycle === item.job.repair_limit;
   const interrupted = failed && data.document && data.decision && item.job?.action === 'draft' &&
     ['MODEL_UNAVAILABLE', 'TIMEOUT', 'INTERRUPTED'].includes(item.job.error_code ?? '');
-  const resumePart = interrupted && part !== 'all' && !message.trim() && !checks.length;
+  const resumePart = !repair && interrupted && part !== 'all' && !message.trim() && !checks.length;
   const notes = item.proof?.review.issues ?? data.advice?.issues ?? [];
   const history = data.conversation.slice();
   if (item.stage === 'waiting' && history.at(-1)?.role === 'agent') history.pop();
@@ -78,14 +83,9 @@ export default function StudioConversation({ item, readOnly, active, events, pen
       : message.trim();
     if (draft && proposed) {
       if (await run({ action: 'draft', confirm: true, decision_id: proposed.id, message: body,
+        ...(repair && { auto_repair: true }),
         ...(part !== 'all' && { question: Number(part) }) })) setMessage('');
     } else if (await run({ action: 'plan', message: body })) setMessage('');
-  }
-
-  function repair(question: number) {
-    if (!proposed) return;
-    void run({ action: 'draft', confirm: true, decision_id: proposed.id, question,
-      message: `请只修订第 ${question} 问。保留原核验调用，按固定源码和平台实测核对并修正检查预期、参考答案、评分点和试考作答。保留已与实测一致的结果。` });
   }
 
   function transfer() {
@@ -138,12 +138,6 @@ export default function StudioConversation({ item, readOnly, active, events, pen
           {item.job.error_code && <small>原因编号 {item.job.error_code}</small>}
         </>}
         {checks.map((check, i) => <p key={i} data-revise={check.revise}>{check.message}</p>)}
-        {canCompose && proposed && data.document && targets.length === 1 &&
-          <div className="studio-actions">
-            <button className="studio-primary" disabled={busy || !!message.trim()}
-              onClick={() => repair(targets[0])}><WorkspaceIcon name="agent" />按实测修订第 {targets[0]} 问</button>
-            <small>{message.trim() ? '如需附加要求，请使用下方的“按要求修订”。' : '保留其他小问，修订后需重新验证。'}</small>
-          </div>}
       </div>}
       {!current && notes.length > 0 && <div className="studio-problem">
         <strong>独立审核建议修订</strong><ul>{notes.map((s, i) => <li key={i}>{s}</li>)}</ul>
@@ -157,7 +151,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
           <p>{proposalNeedsScope ? '当前编程题仅能保存方案。可补选可编辑的 Python 文件重新确认范围，或导出草稿转交本地 Agent。' : '已有命题目标。选择源码，检查可见文件后开始分析。'}</p>
           <button className="studio-primary" disabled={busy} onClick={revise}>选择源码与范围</button>
         </div>}
-      {canCompose && data.document && data.preliminary?.verdict === '通过' && <section className="studio-recommend">
+      {canCompose && !repair && data.document && data.preliminary?.verdict === '通过' && <section className="studio-recommend">
         {item.stage === 'review' && item.proof?.question_version_id ? <>
           <h3><WorkspaceIcon name="check" />验证与独立审核通过</h3>
           {item.release_enabled === false ? <p>此题型的试考发布暂未开放，可以保留本版和验证结果。</p> : <>
@@ -181,12 +175,14 @@ export default function StudioConversation({ item, readOnly, active, events, pen
     </div>
     {canCompose && <div className="studio-composer">
       <label>
-        <span className="studio-row">{data.document ? '要求 Agent 修订' : proposed ? '补充、改口或确认' : '补充要求（可选）'}
+        <span className="studio-row">{repair ? '修改命题要求（可选）' : data.document ? '要求 Agent 修订' : proposed ? '补充、改口或确认' : '补充要求（可选）'}
           <small aria-hidden="true">{message.length} / 6000</small></span>
         <textarea rows={5} maxLength={6000} value={message} disabled={busy}
-          onChange={e => setMessage(e.target.value)} placeholder={interrupted && !checks.length ?
+          onChange={e => setMessage(e.target.value)} placeholder={repair ?
+            '留空沿用原要求。也可以写下新的考点、难度或限制，Agent 会结合验证反馈修订。' : interrupted && !checks.length ?
             '可在下方选择小问，继续上次修订。也可以在这里补充新的要求。' : actionHint(item)} />
       </label>
+      {repair && <small>{atLimit ? '已达本次修订上限。' : '已停下，等待你确认。'}点击后最多修订和复验 {item.repair_limit} 轮，可随时暂停。通过后由你确认入库。</small>}
       <div className="studio-actions">
         {data.document && <label>修订范围
           <select value={part} disabled={busy} onChange={e => setPart(e.target.value)}>
@@ -196,9 +192,10 @@ export default function StudioConversation({ item, readOnly, active, events, pen
         </label>}
         {proposed ? <>
           <button disabled={busy || !message.trim()} onClick={() => void compose(false)}>调整方案</button>
-          <button className={data.document && !resumePart ? 'studio-accent' : 'studio-primary'}
-            disabled={busy || (!!data.document && !message.trim() && !resumePart)} onClick={() => void compose(true)}>
-            <WorkspaceIcon name="send" />{resumePart ? `继续修订第 ${part} 问` : data.document ? '按要求修订' :
+          <button className={data.document && !resumePart && !repair ? 'studio-accent' : 'studio-primary'}
+            disabled={busy || (!!data.document && !message.trim() && !resumePart && !repair)} onClick={() => void compose(true)}>
+            <WorkspaceIcon name="send" />{repair ? (message.trim() ? '按新要求修订并复验' : '按原要求修订并复验') :
+              resumePart ? `继续修订第 ${part} 问` : data.document ? '按要求修订' :
               message.trim() ? '确认并补充起草要求' : '采用建议并起草'}</button>
         </> : <button disabled={busy} className="studio-primary" onClick={() => void compose(false)}>
           <WorkspaceIcon name="agent" />{failed ? '重新分析' : '让 Agent 分析'}</button>}

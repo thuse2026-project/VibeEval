@@ -35,6 +35,14 @@ SourceId = Annotated[str, Field(pattern=r"^src_[a-f0-9]{32}$")]
 Message = Annotated[str, Field(min_length=1, max_length=6000, pattern=r"\S")]
 Path = Annotated[str, Field(min_length=1, max_length=240)]
 ACTIVE = ("queued", "running")
+MAX_REPAIRS = 3
+CORRECTABLE = {
+    "CONTROLS",
+    "MATERIALS",
+    "PACKAGE",
+    "EVIDENCE_REQUIRED",
+    "REFERENCE_CHANGED",
+}
 
 
 def enabled():
@@ -106,6 +114,7 @@ class Action(Strict):
     decision_id: str | None = Field(None, pattern="^[0-9a-f]{64}$")
     proof_hash: str | None = Field(None, pattern="^[0-9a-f]{64}$")
     confirm: bool = False
+    auto_repair: bool = False
     question: int | None = Field(None, ge=1, le=5)
 
 
@@ -493,6 +502,25 @@ def proof_for(db, draft, role):
     )
 
 
+def can_repair(db, draft, data, last):
+    if not data.get("document") or not last or last.revision != draft.revision:
+        return False
+    if last.action == "validate" and draft.status == "blocked":
+        proof = proof_for(db, draft, "validation")
+        return bool(proof and proof.evidence["public"]["review"]["verdict"] == "需核实")
+    if last.status not in ("failed", "paused", "cancelled"):
+        return False
+    if last.action == "validate" and last.error_code in CORRECTABLE:
+        return bool(last.checkpoint.get("feedback"))
+    if (
+        last.action == "draft"
+        and last.checkpoint.get("auto_repair")
+        and last.error_code not in ("BUDGET", "MODEL_CONFIGURATION")
+    ):
+        return True
+    return any(v["revise"] for v in validation_issues(db, draft, data))
+
+
 def enqueue(db, owner, task, key, body):
     owned_task(db, task, owner, lock=True)
     prior = db.scalar(
@@ -500,7 +528,12 @@ def enqueue(db, owner, task, key, body):
             AuthoringRun.task_id == task, AuthoringRun.request_key == body.request_key
         )
     )
-    fingerprint = digest(body.model_dump(mode="json"))
+    # Preserve request fingerprints from clients predating explicit repair consent.
+    fingerprint = digest(
+        body.model_dump(
+            mode="json", exclude=set() if body.auto_repair else {"auto_repair"}
+        )
+    )
     if prior:
         check(
             prior.item_key == key and prior.request_hash == fingerprint,
@@ -516,6 +549,7 @@ def enqueue(db, owner, task, key, body):
     check(sources.visible_text(body.message), "请移除对话中的凭据", 422)
     job_id = "job_" + uuid4().hex
     action = body.action
+    check(not body.auto_repair or action == "draft", "验证前不能预先授权自动修订", 422)
     feedback = None
     if action in ("plan", "draft"):
         previous = db.scalar(
@@ -527,6 +561,11 @@ def enqueue(db, owner, task, key, body):
             )
             .limit(1)
         )
+        if body.auto_repair:
+            check(
+                can_repair(db, draft, data, previous),
+                "请先核对本版的验证反馈，或另行提交修订要求",
+            )
         if (
             previous
             and previous.status == "failed"
@@ -580,7 +619,12 @@ def enqueue(db, owner, task, key, body):
             id=body.decision_id,
             owner=owner,
             at=int(time.time()),
-            text=body.message or "采用当前建议",
+            text=body.message
+            or (
+                "沿用已确认的要求，根据验证反馈修订并复验。"
+                if body.auto_repair
+                else "采用当前建议"
+            ),
         )
         check(
             len(data["conversation"]) < 80, "本题对话已达上限，请整理需求后重新确认范围"
@@ -605,6 +649,28 @@ def enqueue(db, owner, task, key, body):
         check(not db.get(AuthoringItem, (task, key)), "题号已入库，请重新载入")
     elif action == "plan":
         check(not data["document"] or body.message, "请说明需要修改的范围")
+    return _schedule(
+        db,
+        draft,
+        owner,
+        action,
+        job_id,
+        body.request_key,
+        fingerprint,
+        dict(
+            question=body.question,
+            auto_repair=body.auto_repair,
+            cycle=int(body.auto_repair),
+            limit_question=body.question if body.auto_repair else None,
+            feedback_for_revision=feedback,
+            proof_hash=body.proof_hash,
+            confirmed_at=int(time.time()) if body.confirm else None,
+        ),
+    )
+
+
+def _schedule(db, draft, owner, action, job_id, request_key, fingerprint, checkpoint):
+    task, key = draft.task_id, draft.item_key
     now = int(time.time())
     delay = db.scalar(
         select(func.max(AuthoringRun.available_at)).where(
@@ -619,7 +685,7 @@ def enqueue(db, owner, task, key, body):
         revision=draft.revision,
         digest=draft.digest,
         action=action,
-        request_key=body.request_key,
+        request_key=request_key,
         request_hash=fingerprint,
         status="queued",
         step="queued",
@@ -629,12 +695,7 @@ def enqueue(db, owner, task, key, body):
         available_at=max(now, delay or 0),
         attempts=0,
         calls=[],
-        checkpoint=dict(
-            question=body.question,
-            feedback_for_revision=feedback,
-            proof_hash=body.proof_hash,
-            confirmed_at=now if body.confirm else None,
-        ),
+        checkpoint=checkpoint,
         created_at=now,
         updated_at=now,
     )
@@ -647,10 +708,78 @@ def enqueue(db, owner, task, key, body):
     return job
 
 
+def follow_up(db, draft, job, action, *, question=None, feedback=None):
+    """Called under the same task lock as the terminal event. Never impersonate an examiner."""
+    assert job.status not in ACTIVE and action in ("draft", "validate")
+    if not job.checkpoint.get("auto_repair"):
+        return
+    cycle = job.checkpoint.get("cycle", 0) + int(job.action == "validate")
+    if not 1 <= cycle <= MAX_REPAIRS:
+        return
+    scope = job.checkpoint.get("limit_question")
+    if action == "draft" and scope and question != scope:
+        return
+    checkpoint = dict(
+        auto_repair=True,
+        limit_question=scope,
+        root=job.checkpoint.get("root", job.id),
+        cycle=cycle,
+        parent=job.id,
+        question=question,
+        feedback_for_revision=feedback,
+    )
+    child = _schedule(
+        db,
+        draft,
+        job.creator,
+        action,
+        "job_" + uuid4().hex,
+        "_auto_" + job.id,
+        digest([action, draft.digest, checkpoint]),
+        checkpoint,
+    )
+    event(
+        db,
+        draft.task_id,
+        draft.item_key,
+        "progress",
+        dict(step="auto_" + action, cycle=cycle, question=question),
+        child.id,
+    )
+
+
+def repair_validation(db, draft, job):
+    if not job.checkpoint.get("auto_repair"):
+        return
+    if job.action != "validate" or job.checkpoint.get("cycle", 0) >= MAX_REPAIRS:
+        return
+    if job.error_code == "DISAGREEMENT":
+        issues = validation_issues(db, draft, get_snapshot(db, draft))
+        if not issues:
+            return
+        target = next((v["question"] for v in issues if v["revise"]), None)
+        follow_up(db, draft, job, "draft" if target else "validate", question=target)
+    elif job.error_code in CORRECTABLE:
+        reason = job.checkpoint.get("feedback")
+        if reason and sources.safe_material(reason):
+            follow_up(
+                db, draft, job, "draft", feedback=dict(stage=job.step, issues=[reason])
+            )
+
+
 def cancel(db, owner, task, key, jid):
     owned_task(db, task, owner, lock=True)
     job = db.get(AuthoringRun, jid)
     check(job and job.task_id == task and job.item_key == key, "没有这个作业", 404)
+    if job.status not in ACTIVE and job.checkpoint.get("auto_repair"):
+        # A click may race the atomic handoff. Never cancel a later examiner request.
+        child = active_run(db, task)
+        if (
+            child
+            and child.item_key == key
+            and child.checkpoint.get("root") == job.checkpoint.get("root", jid)
+        ):
+            job = child
     if job.status in ACTIVE:
         job.status = "cancelled"
         job.lease = None
@@ -658,7 +787,7 @@ def cancel(db, owner, task, key, jid):
         job.updated_at = int(time.time())
         draft = get_draft(db, task, key)
         draft.session = {}
-        event(db, task, key, "cancelled", job=jid)
+        event(db, task, key, "cancelled", job=job.id)
     return job
 
 
@@ -680,6 +809,8 @@ def job_info(row):
         item_key=row.item_key,
         revision=row.revision,
         action=row.action,
+        repair_cycle=row.checkpoint.get("cycle", 0),
+        repair_limit=MAX_REPAIRS,
         status=row.status,
         step=row.step,
         error_code=row.error_code,
@@ -795,6 +926,7 @@ def current(db, draft):
         "content": snapshot,
         "sequence": last_event(db, draft.task_id),
         "release_enabled": releases_enabled(draft.kind),
+        "repair_limit": MAX_REPAIRS if can_repair(db, draft, snapshot, latest) else 0,
         "job": job_info(latest) if latest else None,
         "feedback": (
             latest.checkpoint.get("feedback")

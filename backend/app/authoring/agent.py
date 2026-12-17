@@ -56,7 +56,7 @@ def inputs(lease):
                 raise RunError("SOURCE_DIGEST")
             reference = sources.selected(other, scope["writable"])
         checkpoint = deepcopy(job.checkpoint)
-        session = deepcopy(draft.session)
+        session = {} if checkpoint.get("cycle") else deepcopy(draft.session)
         if lease.action == "draft" and data.get("document"):
             target = checkpoint.get("question")
             issues = [

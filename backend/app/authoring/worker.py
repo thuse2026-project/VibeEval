@@ -209,12 +209,26 @@ def compose(agent):
                 )
             )
             status = "draft"
+    automatic = bool(subject.checkpoint.get("auto_repair"))
+    if automatic and status == "draft":
+        data["conversation"][-1]["text"] = (
+            "已根据验证反馈完成第 {} 轮修订，提交复验。".format(
+                subject.checkpoint["cycle"]
+            )
+        )
     with lease.transaction() as (db, job, draft):
         draft.session = agent.sessions.get("author", {})
         records.save_revision(
-            db, draft, data, status, lease.action, write_key="result_" + lease.id
+            db,
+            draft,
+            data,
+            status,
+            "auto" if subject.checkpoint.get("parent") else lease.action,
+            write_key="result_" + lease.id,
         )
         lease.complete(db, job)
+        if automatic and status == "draft":
+            records.follow_up(db, draft, job, "validate")
 
 
 def process(lease, cfg):
@@ -273,7 +287,7 @@ def work(factory, cfg, *, diagnostic=None):
                     feedback = (
                         "材料、测试或评分项与当前环境不匹配，请核对源码范围与分值。"
                     )
-                lease.fail(code, feedback)
+                lease.fail(code, feedback, repair=isinstance(error, jobs.Rejected))
     except jobs.Stale:
         pass
     return True

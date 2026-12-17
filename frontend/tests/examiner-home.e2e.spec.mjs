@@ -167,31 +167,40 @@ test('a failed validation can target one wrong question without rewriting a corr
         scope: { repository: 'demo', version: '12345678', files: [], writable: [] },
         document: { questions: [1, 2, 3].map(n => ({ title: '小问 ' + n })) },
         preliminary: issues.length ? { verdict: '通过' } : undefined },
+      repair_limit: issues.some(i => i.revise) ? 3 : 0,
       validation_issues: issues, feedback: issues.length ? '旧的报错' : undefined,
       job: issues.length ? { revision: 7, status: 'failed', action: 'validate', step: 'observe', error_code: 'DISAGREEMENT' } :
         { revision: 7, status: 'failed', action: 'draft', step: 'draft', error_code: 'MODEL_UNAVAILABLE' } } });
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto('/admin/r2/authoring/' + id + '/studio?item=q1');
-  const fix = page.getByRole('button', { name: '按实测修订第 2 问' });
+  const fix = page.getByRole('button', { name: '按原要求修订并复验' });
   await expect(fix).toBeVisible();
   await expect(page.getByRole('alert')).toContainText('第 3 问的草稿预期与实测一致');
   await expect(page.getByRole('alert')).not.toContainText('旧的报错');
-  const editor = page.getByRole('textbox', { name: '要求 Agent 修订' });
-  await editor.fill('先保留这行要求');
-  await expect(fix).toBeDisabled();
-  await editor.clear();
-  await fix.click();
+  const editor = page.locator('.studio-composer textarea');
+  await expect(page.getByRole('combobox', { name: '修订范围' })).toHaveValue('2');
+  await editor.fill('第二问改为负数输入');
+  await expect(fix).toHaveCount(0);
+  expect(requests).toHaveLength(0);
+  await page.getByRole('button', { name: '按新要求修订并复验' }).click();
   await expect.poll(() => requests.length).toBe(1);
   expect(requests[0]).toMatchObject({ revision: 7, question: 2, action: 'draft', decision_id: 'approved',
-    confirm: true, path: '/api/v1/admin/r2/authoring/' + id + '/drafts/q1/decisions/approved/answer' });
+    confirm: true, auto_repair: true, message: '第二问改为负数输入',
+    path: '/api/v1/admin/r2/authoring/' + id + '/drafts/q1/decisions/approved/answer' });
+  await expect(editor).toHaveValue('第二问改为负数输入');
+  await page.reload();
+  await fix.click();
+  await expect.poll(() => requests.length).toBe(2);
+  expect(requests[1]).toMatchObject({ question: 2, auto_repair: true, action: 'draft', message: '' });
   issues.splice(0, 2);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
-  await expect(page.getByRole('button', { name: /按实测修订/ })).toHaveCount(0);
   await page.getByRole('button', { name: '重新独立核验' }).click();
-  await expect.poll(() => requests.length).toBe(2);
-  expect(requests[1]).toMatchObject({ revision: 7, action: 'validate' });
+  await expect(fix).toHaveCount(0);
+  await expect.poll(() => requests.length).toBe(3);
+  expect(requests[2]).toMatchObject({ revision: 7, action: 'validate' });
+  expect(requests[2].auto_repair).toBeUndefined();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   issues.splice(0);
   await page.reload();
@@ -203,8 +212,8 @@ test('a failed validation can target one wrong question without rewriting a corr
   await expect(resume).toHaveCount(0);
   await editor.clear();
   await resume.click();
-  await expect.poll(() => requests.length).toBe(3);
-  expect(requests[2]).toMatchObject({ revision: 7, action: 'draft', question: 2, confirm: true });
+  await expect.poll(() => requests.length).toBe(4);
+  expect(requests[3]).toMatchObject({ revision: 7, action: 'draft', question: 2, confirm: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
 

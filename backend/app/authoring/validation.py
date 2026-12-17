@@ -1,9 +1,10 @@
 """Evidence gate. Only an exact, independently reviewed revision can be tried."""
 
+import re
 import time
 
 from app.admin.authoring_package import PackageError, question_version_id, read_package
-from app.authoring import compiler, images, prompts, verification
+from app.authoring import compiler, images, prompts, records, verification
 from app.authoring.draft import Draft
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import RunError
@@ -103,7 +104,9 @@ def verify_behavior(agent, compiled, files):
     assessment, receipt = agent.ask(
         "blind",
         "blind",
-        prompts.predict_prompt(checks),
+        prompts.predict_prompt(
+            checks, retry=bool(agent.inputs.checkpoint.get("cycle"))
+        ),
         lambda row: prompts.blind_results(checks, files, row),
         lambda row: {v["citation"]["path"] for v in row.values()},
     )
@@ -228,3 +231,9 @@ def validate(agent):
         draft.status = "review" if raw else "blocked"
         draft.updated_at = int(time.time())
         lease.complete(db, job)
+        if review["verdict"] == "需核实" and job.checkpoint.get("auto_repair"):
+            numbers = set(re.findall(r"第\s*([1-5])\s*问", " ".join(review["issues"])))
+            target = int(next(iter(numbers))) if len(numbers) == 1 else None
+            if target and target > len(doc.questions):
+                target = None
+            records.follow_up(db, draft, job, "draft", question=target, feedback=review)

@@ -13,6 +13,7 @@ export type Form = { kind: string; goal: string; selection?: Selection; from_ite
 export type Original = { item_key: string; title: string; kind: string; repository: string; source_version: string };
 export type Usage = { requests: number; input: number; output: number; cached: number; uncertain: number };
 export type Run = {
+  repair_cycle?: number; repair_limit?: number;
   id: string; item_key: string; revision: number; action: 'draft' | 'plan' | 'validate' | 'release';
   status: string; step: string; error_code: string | null; usage: Usage; updated_at: number;
 };
@@ -55,6 +56,7 @@ export type Proof = {
     { mode: 'observations'; results: { checks: { key: string; actual: unknown[]; matches: boolean }[] } };
 };
 export type Detail = Item & {
+  repair_limit?: number;
   content: Content; sequence: number; release_enabled?: boolean; feedback?: string; job: Run | null; proof?: Proof;
   validation_issues?: { question: number; revise: boolean; message: string }[];
   preview?: Record<string, { title: string; body: string; id: string }[]>;
@@ -65,7 +67,7 @@ export type Progress = {
   data: { step?: string; tool?: string; target?: string; sample?: string; code?: string; action?: string };
 };
 export type Change = Partial<Form> & { document?: Document; variants?: Variants; transfer?: string; restore?: number };
-export type Action = { action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string };
+export type Action = { action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; auto_repair?: boolean };
 export type Submit = (body: Action) => Promise<boolean>;
 export type Save = (changes: Change) => Promise<boolean>;
 
@@ -75,6 +77,7 @@ export const labels: Record<string, string> = {
   paused: '已暂停', drafting: '起草中', verifying: '验证中',
 };
 export const steps: Record<string, string> = {
+  auto_draft: '按验证反馈修订', auto_validate: '重新验证修订稿',
   queued: '排队中', start: '准备隔离环境', resume: '恢复已记录的进度', plan: '阅读源码，整理方案',
   preliminary: '独立审核命题方案', draft: '起草题面和评分细则', snapshot: '核对源码，构建工作区',
   design_tests: '设计公开、私有和回归测试', solutions: '准备对照实现',
