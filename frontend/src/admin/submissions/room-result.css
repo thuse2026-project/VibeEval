@@ -38,7 +38,7 @@
   color: var(--ink); background: var(--panel); padding: 12px 16px; font: var(--text-14)/1.7 var(--type-mono);
 }
 .dossier-question > pre, .question-markdown { font: inherit; background: transparent; padding: 0; }
-.dossier-reading .question-markdown { padding: 14px 18px; background: var(--panel); overflow-x: auto; }
+.dossier-reading .question-markdown { padding: 4px 18px; border-left: 2px solid var(--control-line); overflow-x: auto; }
 .examiner-frame .dossier-reading .question-markdown :is(h1,h2,h3) { font-size: var(--text-16); margin-block: 8px; }
 .dossier-reading .question-markdown :is(ul,ol) { list-style: revert; padding-left: 1.6em; }
 .dossier-reading .question-markdown table { table-layout: auto; }

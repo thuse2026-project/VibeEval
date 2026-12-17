@@ -75,6 +75,75 @@ test('an unavailable dashboard never substitutes invented zeroes', async ({ page
   await expect(page.getByLabel('考生姓名')).toHaveValue('林同学');
 });
 
+test('dashboard rows stay aligned after the longer list changes sides', async ({ page }) => {
+  const { data } = await setup(page);
+  await page.setViewportSize({ width: 1440, height: 930 });
+  await page.goto('/admin/r2');
+  const bounds = name => page.locator('.home-' + name).evaluate(node => {
+    const { top, bottom } = node.getBoundingClientRect();
+    return { top, bottom };
+  });
+  const checkRows = async () => {
+    expect(await bounds('queue')).toEqual(await bounds('tools'));
+    expect(await bounds('recent')).toEqual(await bounds('tasks'));
+  };
+  await expect(page.locator('.home-recent li')).toHaveCount(3);
+  await checkRows();
+  data.recent = data.recent.slice(0, 1);
+  data.todos = [];
+  Object.assign(data.counts, { needs_review: 0, awaiting_grade: 0, awaiting_publish: 0 });
+  data.tasks = [1, 2, 3].map(i => ({ ...data.tasks[0], item_key: 'q' + i }));
+  await page.getByRole('button', { name: '刷新首页' }).click();
+  await expect(page.locator('.home-tasks li')).toHaveCount(3);
+  await checkRows();
+  await page.setViewportSize({ width: 841, height: 930 });
+  await checkRows();
+  await page.setViewportSize({ width: 840, height: 930 });
+  expect(await bounds('tools')).toEqual(await bounds('tasks'));
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect((await bounds('tools')).bottom).toBeLessThan((await bounds('tasks')).top);
+});
+
+test('first online question opens directly in setup and saving reveals the task list', async ({ page }) => {
+  await setup(page);
+  const id = 'author_' + 'd'.repeat(32);
+  const usage = { requests: 0, input: 0, cached: 0, output: 0, uncertain: 0 };
+  const items = [];
+  await page.route('**/api/v1/admin/r2/authoring', route => route.fulfill({ json: { id } }));
+  await page.route('**/api/v1/admin/r2/authoring/' + id + '/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/studio')) return route.fulfill({ json: { id, items, usage, active: null, sequence: 0 } });
+    if (path.endsWith('/sources')) return route.fulfill({ json: { sources: [] } });
+    if (path.endsWith('/drafts') && route.request().method() === 'POST') {
+      const { goal, kind } = route.request().postDataJSON();
+      items.push({ task_id: id, item_key: 'q1', kind, title: goal, status: 'source_required',
+        stage: 'source_required', revision: 1, content: { kind, goal, conversation: [] }, history: [] });
+    }
+    if (items.length && /\/drafts(\/q1)?$/.test(path)) return route.fulfill({ json: items[0] });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/admin/r2');
+  await page.getByRole('button', { name: /在线命题/ }).click();
+  const goal = page.getByLabel('考查目标与边界');
+  await expect(goal).toBeVisible();
+  await expect(page.locator('.studio-side')).toHaveCount(0);
+  await page.getByRole('radio', { name: /代码审阅/ }).check();
+  await goal.fill('检查会议时间段是否有重叠');
+  await page.getByRole('button', { name: '上传源码 ZIP' }).click();
+  await expect(page.getByLabel('仓库名称')).toBeVisible();
+  await page.getByRole('button', { name: 'GitHub', exact: true }).click();
+  await expect(page.getByLabel('GitHub 仓库')).toBeVisible();
+  await expect(page.getByRole('button', { name: '让 Agent 分析' })).toBeDisabled();
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.getByRole('button', { name: '先保存' }).click();
+  await expect(page.locator('.studio-list [aria-current]')).toContainText('代码审阅');
+  await expect(page.locator('.studio-talk')).toContainText('检查会议时间段是否有重叠');
+  await page.getByRole('button', { name: '添加题目' }).click();
+  await expect(goal).toHaveValue('');
+  await expect(page.locator('.studio-list')).toContainText('检查会议时间段是否有重叠');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+});
+
 test('examiner navigation and long labels fit all themes and narrow screens', async ({ page }) => {
   await setup(page);
   await page.goto('/admin/r2');

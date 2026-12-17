@@ -188,6 +188,7 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
   const setup = sourcing || !!from || requested === 'new' || (!task?.items.length && !requested);
   const disabled = task?.read_only || pending || !!active || !item || ['published', 'local'].includes(item.stage);
   const usage = task?.usage;
+  const showList = !!task?.items.length || !!usage?.requests;
   return <div className="studio">
     <header className="studio-heading studio-row">
       <div><a href={'/admin/r2/authoring' + back} className="studio-crumb">← 命题任务</a>
@@ -203,7 +204,7 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
     </div>}
     {!task && !error && <p role="status">正在读取命题任务…</p>}
     {task && <div className="studio-layout">
-      <aside className="studio-side studio-panel">
+      {showList && <aside className="studio-side studio-panel">
         <header className="studio-row"><h2>本次任务 <small>{task.items.length}</small></h2>
           <button className="studio-text" aria-label="添加题目" disabled={pending || !!active || setup || task.read_only} onClick={() => select('new')}><WorkspaceIcon name="add" />添加</button>
         </header>
@@ -224,7 +225,7 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
           {!!usage.uncertain && <p>{usage.uncertain} 次用量待核对</p>}
           <small>仅统计在线命题的模型请求。试考评分另计。</small>
         </details>}
-      </aside>
+      </aside>}
       <div className="studio-main">
         {task.read_only && <div className="studio-note">在线命题已暂停。你可以查看或导出已保存的材料，也可以转到本地继续命题。</div>}
         {rejoining && <div className="studio-note" role="status">进度连接暂时中断，正在核对服务器记录…</div>}
