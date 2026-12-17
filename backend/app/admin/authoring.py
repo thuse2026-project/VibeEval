@@ -3,7 +3,6 @@
 import hashlib
 import time
 from io import BytesIO
-from pathlib import Path
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -22,6 +21,7 @@ from app.admin.authoring_package import (
 )
 from app.admin.paper_binding import PaperBindingError, resolve_bound_versions
 from app.admin.router import current_session
+from app.authoring.skill import KIT_FILES, SKILL
 from app.core.security import require_browser_header
 from app.db.models import AuthoringItem, AuthoringTask
 from app.exams.postgres import PostgresEntryStore
@@ -32,16 +32,6 @@ router = APIRouter(
 )
 PRIVATE = {"Cache-Control": "no-store"}
 ARCHIVE_WARNING = "题目归档与版本不匹配，请联系维护人员核对后重新校验。"
-SKILL = (
-    Path(__file__).resolve().parents[3] / ".agents/skills/vibeeval-question-authoring"
-)
-KIT_FILES = (
-    "SKILL.md",
-    "assets/QUESTION.md",
-    "references/required-information.md",
-    "references/authoring-task.md",
-    "scripts/pack_question.py",
-)
 
 
 class CreateTask(BaseModel):

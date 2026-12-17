@@ -1,0 +1,377 @@
+"""Isolated OpenCode 2.5.1 driver. Only run on the trusted worker host.
+
+The input tree is copied into a private read-only volume, never a checkout.
+Session state has its own labeled volume. No outbound network, host paths,
+secrets or docker socket are mounted into the guest.
+"""
+
+import base64
+import hashlib
+import io
+import json
+import re
+import socket
+import struct
+import tarfile
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import uuid4
+
+import docker
+import httpx
+
+from app.authoring.skill import skill_digest, skill_files
+from app.exam_flow.types import digest
+
+NAME = "vibeeval-question-authoring"
+MODEL = "deepseek-flash"
+GUEST = Path(__file__).with_name("guest.py")
+LIMIT = 2 * 1024 * 1024
+
+
+class RunError(Exception):
+    """Stable failure codes only, never attach raw upstream diagnostics."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def policy():
+    return {
+        "permissions": [
+            dict(action="*", resource="*", effect="deny"),
+            *[
+                dict(action=tool, resource="*", effect="allow")
+                for tool in ("read", "grep", "glob")
+            ],
+            dict(action="read", resource="*opencode.json", effect="deny"),
+            dict(action="external_directory", resource="*", effect="deny"),
+            dict(action="skill", resource="*", effect="deny"),
+            dict(action="skill", resource=NAME, effect="allow"),
+        ],
+        "providers": {
+            "deepseek": {
+                "settings": {"baseURL": "http://127.0.0.1:4097/v1"},
+                "models": {MODEL: {"name": "DeepSeek Flash"}},
+            }
+        },
+    }
+
+
+def job_tree(files, source):
+    mapping = {
+        ".agents/skills/" + NAME + "/" + name: data
+        for name, data in skill_files().items()
+    }
+    mapping["opencode.json"] = json.dumps(policy()).encode()
+    mapping["source.json"] = json.dumps(source, ensure_ascii=False).encode()
+    if (
+        not files
+        or len(files) > 200
+        or sum(len(data) for data in files.values()) > 8 * 1024**2
+    ):
+        raise RunError("SOURCE_SIZE")
+    if source.get("files") != {
+        p: hashlib.sha256(data).hexdigest() for p, data in files.items()
+    }:
+        raise RunError("SOURCE_DIGEST")
+    for path, data in files.items():
+        if (
+            not re.fullmatch(r"[\w./ +@-]{1,240}", path)
+            or len(data) > 1048576
+            or any(
+                not part
+                or part.startswith(".")
+                or part.lower()
+                in (
+                    "agents.md",
+                    "claude.md",
+                    "opencode.json",
+                    "opencode.jsonc",
+                    "node_modules",
+                    "mcp.json",
+                    "skills",
+                    "plugins",
+                )
+                for part in path.split("/")
+            )
+        ):
+            raise RunError("SOURCE_PATH")
+        mapping["repository/" + path] = data
+    return mapping
+
+
+def archive(files):
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        if files is None:
+            home = tarfile.TarInfo("home")
+            home.type = tarfile.DIRTYPE
+            home.mode = 0o700
+            home.uid = home.gid = 1000
+            tar.addfile(home)
+        else:
+            for name, data in sorted(files.items()):
+                info = tarfile.TarInfo(name)
+                info.mode = 0o444
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+def seed(engine, image, volume, data):
+    # Never start the seed container. Docker's archive API fills the named volume.
+    c = engine.containers.create(
+        image,
+        ["python", "-I", "-c", "pass"],
+        network_mode="none",
+        runtime="runsc",
+        labels=volume.attrs["Labels"],
+        volumes={volume.name: {"bind": "/seed", "mode": "rw"}},
+    )
+    try:
+        if not c.put_archive("/seed", archive(data)):
+            raise RunError("VOLUME_INIT")
+    finally:
+        c.remove()
+
+
+@contextmanager
+def isolated(engine, image, scope, files, source):
+    if (
+        not re.fullmatch("sha256:[0-9a-f]{64}", image)
+        or engine.images.get(image).id != image
+    ):
+        raise RunError("IMAGE_MISMATCH")
+    tree = job_tree(files, source)
+    key = digest([scope, image, skill_digest(), source])
+    labels = {"vibeeval.authoring": key}
+    state_name = "vbe-oc-" + key
+    try:
+        state = engine.volumes.get(state_name)
+    except docker.errors.NotFound:
+        state = engine.volumes.create(name=state_name, labels=labels)
+        if state.attrs.get("Labels") != labels:
+            raise RunError("VOLUME_CONFLICT")
+        try:
+            seed(engine, image, state, None)
+        except Exception:
+            state.remove()
+            raise
+    if state.attrs.get("Labels") != labels:
+        raise RunError("VOLUME_CONFLICT")
+    inputs = engine.volumes.create(name="vbe-input-" + uuid4().hex, labels=labels)
+    if inputs.attrs.get("Labels") != labels:
+        raise RunError("VOLUME_CONFLICT")
+    try:
+        seed(engine, image, inputs, tree)
+        proc = engine.containers.create(
+            image,
+            [
+                "/usr/bin/python3.12",
+                "-I",
+                "-B",
+                "-u",
+                "-c",
+                GUEST.read_text(encoding="utf-8"),
+            ],
+            entrypoint=[],
+            working_dir="/job",
+            stdin_open=True,
+            labels=labels,
+            name=state_name,
+            runtime="runsc",
+            network_mode="none",
+            read_only=True,
+            user="1000:1000",
+            cap_drop=["ALL"],
+            security_opt=["no-new-privileges"],
+            mem_limit="1g",
+            memswap_limit="1g",
+            nano_cpus=2000000000,
+            pids_limit=256,
+            tmpfs={"/tmp": "rw,nosuid,size=128m,mode=1777"},
+            log_config={"Type": "none"},
+            volumes={
+                inputs.name: {"bind": "/job", "mode": "ro"},
+                state.name: {"bind": "/state", "mode": "rw"},
+            },
+        )
+        try:
+            with proc.attach_socket(
+                params={"stream": 1, "stdin": 1, "stdout": 1, "stderr": 1}
+            ) as transport:
+                proc.start()
+                yield getattr(transport, "_sock", transport)
+        finally:
+            proc.remove(force=True, v=False)
+    finally:
+        inputs.remove()
+
+
+class Channel:
+    """Docker multiplex frames can split any JSON line, including a UTF-8 codepoint."""
+
+    def __init__(self, connection, check):
+        self.connection = connection
+        self.check = check
+        self.buffer = bytearray()
+
+    def take(self, size):
+        data = bytearray()
+        while len(data) < size:
+            self.check()
+            self.connection.settimeout(1)
+            try:
+                chunk = self.connection.recv(size - len(data))
+            except socket.timeout:
+                continue
+            if not chunk:
+                raise RunError("DISCONNECTED")
+            data.extend(chunk)
+        return data
+
+    def next(self):
+        while b"\n" not in self.buffer:
+            stream, length = struct.unpack(">BxxxI", self.take(8))
+            if stream != 1 or length + len(self.buffer) > LIMIT + 65536:
+                raise RunError("INVALID_FRAME")
+            self.buffer.extend(self.take(length))
+        line, _, self.buffer = self.buffer.partition(b"\n")
+        return json.loads(line)
+
+    def send(self, **obj):
+        self.connection.settimeout(15)
+        self.connection.sendall(json.dumps(obj, ensure_ascii=False).encode() + b"\n")
+
+
+@dataclass(frozen=True)
+class Answer:
+    session: str
+    text: str
+    tools: tuple[tuple[str, str], ...]
+
+
+def relay(settings, channel, payload, usage, reserve):
+    if payload.get("model") != MODEL or settings.model != MODEL or not settings.api_key:
+        raise RunError("MODEL_CONFIGURATION")
+    if not payload.get("stream") or not isinstance(payload.get("messages"), list):
+        raise RunError("MODEL_PROTOCOL")
+    payload["max_tokens"] = min(int(payload.get("max_tokens", 8192)), 8192)
+    payload["stream_options"] = {"include_usage": True}
+    raw = json.dumps(payload, ensure_ascii=False).encode()
+    reserve(len(raw), payload["max_tokens"])
+    headers = {
+        "Authorization": "Bearer " + settings.api_key,
+        "Content-Type": "application/json",
+    }
+    with httpx.Client(trust_env=False, timeout=120) as client:
+        with client.stream(
+            "POST",
+            settings.base_url + "/chat/completions",
+            headers=headers,
+            content=raw,
+        ) as response:
+            if response.status_code != 200:
+                raise RunError(
+                    "MODEL_LIMIT"
+                    if response.status_code == 429
+                    else "MODEL_UNAVAILABLE"
+                )
+            channel.send(status=200, mime="text/event-stream")
+            total = 0
+            meter = None
+            for line in response.iter_lines():
+                channel.check()
+                total += len(line)
+                if total > 4 * LIMIT:
+                    raise RunError("MODEL_SIZE")
+                if line.startswith("data:") and line[5:].strip() != "[DONE]":
+                    part = json.loads(line[5:])
+                    if part.get("usage"):
+                        meter = part["usage"]
+                channel.send(chunk=base64.b64encode((line + "\n").encode()).decode())
+            if not meter:
+                raise RunError("MODEL_USAGE")
+            usage(
+                {
+                    field: int(meter.get(field, 0))
+                    for field in (
+                        "prompt_tokens",
+                        "completion_tokens",
+                        "prompt_cache_hit_tokens",
+                        "prompt_cache_miss_tokens",
+                    )
+                }
+            )
+            channel.send(done=True)
+
+
+def run_turn(
+    engine,
+    image,
+    settings,
+    *,
+    scope,
+    files,
+    source,
+    prompt,
+    key,
+    session=None,
+    recover=False,
+    notify,
+    check,
+    reserve,
+    usage,
+    timeout=600,
+):
+    if not re.fullmatch("[A-Za-z0-9_-]{1,128}", key) or (recover and not session):
+        raise RunError("TURN_ID")
+    end = time.monotonic() + timeout
+
+    def guard():
+        if time.monotonic() > end:
+            raise RunError("TIMEOUT")
+        check()
+
+    guard()
+    with isolated(engine, image, scope, files, source) as connection:
+        channel = Channel(connection, guard)
+        channel.send(prompt=prompt, key=key, session=session, recover=recover)
+        ready = False
+        current = None
+        while True:
+            guard()
+            event = channel.next()
+            kind = event["event"]
+            if kind == "ready":
+                if (
+                    ready
+                    or event["version"] != "2.5.1"
+                    or event["skill"]
+                    != hashlib.sha256(skill_files()["SKILL.md"]).hexdigest()
+                ):
+                    raise RunError("SKILL_MISMATCH")
+                ready = True
+            elif kind == "session" and ready:
+                current = event["session"]
+                if session and current != session:
+                    raise RunError("SESSION_MISMATCH")
+                notify(event)
+            elif kind == "model" and current:
+                if recover:
+                    raise RunError("INTERRUPTED")
+                relay(settings, channel, event["payload"], usage, reserve)
+            elif kind == "tool" and current:
+                notify(event)
+            elif kind == "result" and current:
+                return Answer(
+                    current, event["text"], tuple(tuple(r) for r in event["tools"])
+                )
+            elif kind == "error":
+                raise RunError(event["code"])
+            else:
+                raise RunError("RELAY_PROTOCOL")
