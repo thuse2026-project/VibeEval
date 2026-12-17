@@ -95,7 +95,11 @@ export default function RoomResult({ roomId, onNavigate, onExpired }: Props & { 
           <details><summary>房间信息</summary><div>{room.created_at && '创建于 ' + time(room.created_at) + ' · '}<code>{room.id}</code></div></details>
         </div>
       </div></header>
-      {!complete && <p className="empty-state" role="status">本场考试尚未交卷，完成后可查看答卷。</p>}
+      {room.exam_status === 'blank' && <section className="examiner-card"><h2>空白卷</h2>
+        <p>考生在截止前未开始考试。以下题目均未作答。</p>
+        <ol>{room.stages.map(item => <li key={item.id}>{item.title} · 未作答</li>)}</ol>
+      </section>}
+      {!complete && room.exam_status !== 'blank' && <p className="empty-state" role="status">本场考试尚未交卷，完成后可查看答卷。</p>}
       {complete && room.stages.length > 4 ? <nav className="dossier-picker" aria-label="题目">
         <label>当前题目
           <select value={selected?.receipt?.id ?? ''} onChange={event => selectStage(event.target.value)}>

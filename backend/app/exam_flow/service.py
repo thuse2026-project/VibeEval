@@ -150,9 +150,19 @@ class ExamFlowService:
         self._schedule(state, "close")
         self._event(state, "phase.closing")
 
-    def prepare(self, session_id, expected, key):
+    def _check_start_deadline(self, state, deadline):
+        if (
+            deadline is not None
+            and self._now() >= deadline
+            and state.status not in ("running", "completed")
+            and not (state.operation and state.operation.kind == "open")
+        ):
+            raise FlowError("ROOM_START_DEADLINE_PASSED", 410)
+
+    def prepare(self, session_id, expected, key, *, start_deadline=None):
         self.reconcile(session_id)
         with self.store.edit(session_id) as state:
+            self._check_start_deadline(state, start_deadline)
             value = self._command(state, key, "prepare", state.id, expected)
             if value:
                 if state.status != "admitted":
@@ -163,11 +173,12 @@ class ExamFlowService:
                 self._event(state, "stage.preparing")
         return self.current(session_id)
 
-    def start(self, session_id, stage_id, expected, key):
+    def start(self, session_id, stage_id, expected, key, *, start_deadline=None):
         self.reconcile(session_id)
         with self.store.edit(session_id) as state:
             value = self._command(state, key, "start", stage_id, expected)
             if value:
+                self._check_start_deadline(state, start_deadline)
                 if (
                     state.stage.id != stage_id
                     or state.stage.status != "ready"
@@ -618,7 +629,10 @@ class ExamFlowService:
                 failures.append(session_id)
         return {"scanned": len(sessions), "failures": failures}
 
-    def current(self, session_id):
+    def current(self, session_id, *, start_deadline=None):
+        if start_deadline is not None:
+            with self.store.edit(session_id) as state:
+                self._check_start_deadline(state, start_deadline)
         self.reconcile(session_id)
         state = self.store.load(session_id)
         active = (

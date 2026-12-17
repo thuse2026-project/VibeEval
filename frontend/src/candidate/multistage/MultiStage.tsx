@@ -9,7 +9,7 @@ import { WorkspaceScreen } from '../workspace/WorkspaceScreen'
 import { DatasetteVerification, hasDatasetteVerification } from './DatasetteVerification'
 import '../workspace/workspace.css'
 import type { AgentFileChange } from '../workspace/AgentPanelV2'
-import { command, current, examRequest, isProgrammingKind, isReadingKind, questionKind, type Attempt, type Receipt, stageTitle, v2 } from './api'
+import { command, current, examRequest, isProgrammingKind, isReadingKind, questionKind, RequestError, type Attempt, type Receipt, stageTitle, v2 } from './api'
 import { locationKey, remember } from './answerLocation'
 import { QuestionStage } from './QuestionStage'
 import './multistage.css'
@@ -269,6 +269,7 @@ function CodeStage({ state, modelReady, refresh, remaining }: {
 export default function MultiStage() {
   const [state, setState] = useState<Attempt | null>(null)
   const [modelReady, setModelReady] = useState(false)
+  const [cutoff, setCutoff] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [clock, setClock] = useState(() => performance.now())
@@ -298,19 +299,24 @@ export default function MultiStage() {
         .then(model => model.configured !== false, () => true)
       if (!abort.signal.aborted) setModelReady(ready)
     }
-    void start().catch(failure => { if (!abort.signal.aborted) setError((failure as Error).message) })
+    void start().catch(failure => { if (!abort.signal.aborted) {
+      if (failure instanceof RequestError && failure.code === 'ROOM_START_DEADLINE_PASSED') setCutoff(true)
+      else setError((failure as Error).message)
+    } })
     const clockTimer = window.setInterval(() => setClock(performance.now()), 300)
     return () => { abort.abort(); window.clearInterval(clockTimer) }
   }, [])
 
-  const polling = !!state && state.status !== 'completed'
+  const polling = !!state && state.status !== 'completed' && !cutoff
   useEffect(() => {
     if (!polling) return
     let stopped = false
     let timer = 0
     async function poll() {
       try { const value = await current(); if (!stopped) accept(value) }
-      catch { /* The next poll can recover a brief network interruption. */ }
+      catch (failure) {
+        if (!stopped && failure instanceof RequestError && failure.code === 'ROOM_START_DEADLINE_PASSED') setCutoff(true)
+      }
       finally { if (!stopped) timer = window.setTimeout(() => void poll(), 2500) }
     }
     timer = window.setTimeout(() => void poll(), 2500)
@@ -321,10 +327,16 @@ export default function MultiStage() {
     if (!state || busy) return
     setBusy(true); setError('')
     try { accept(await command<Attempt>(path, state)) }
-    catch (failure) { setError((failure as Error).message); await refresh().catch(() => undefined) }
+    catch (failure) {
+      if (failure instanceof RequestError && failure.code === 'ROOM_START_DEADLINE_PASSED') setCutoff(true)
+      else { setError((failure as Error).message); await refresh().catch(() => undefined) }
+    }
     finally { setBusy(false) }
   }
 
+  if (cutoff) return <CandidateFrame><section className="exam-departure">
+    <h1>考试已结束</h1><p>本场考试未在截止前开始，已记为空白卷。</p>
+  </section></CandidateFrame>
   const active = state?.current_phase.status === 'active'
   const deadline = active ? state?.current_phase.deadline_at : state?.transition_deadline_at
   const remaining = deadline == null ? 0 : Math.max(0, Math.ceil(deadline - (state?.server_now ?? 0) - (clock - sync.current) / 1000))

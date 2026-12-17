@@ -133,7 +133,8 @@ type Props = {
 export default function QuestionList({ account, draftId, scope, onScope, readyOnly = false, action, selected = [], onSelect, onExpired }: Props) {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<{ query: string; items: Question[]; error?: string } | null>(null);
-  const query = 'questions?' + new URLSearchParams(readyOnly ? { scope, import_status: 'ready' } : { scope });
+  const filterReady = readyOnly && scope === 'mine';
+  const query = 'questions?' + new URLSearchParams(filterReady ? { scope, import_status: 'ready' } : { scope });
   // A link from an import points at one exact version. Keep the previous search intact.
   const locate = scope === 'mine' ? new URLSearchParams(location.search).get('locate') : null;
   const [expanded, setExpanded] = useState(locate || '');
@@ -145,14 +146,14 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
   useEffect(() => {
     let active = true;
     void request<{ items: Question[] }>(query)
-      .then(({ items }) => { if (active) setResult({ query, items: readyOnly ? items.filter(q => q.import_status === 'ready') : items }); })
+      .then(({ items }) => { if (active) setResult({ query, items: filterReady ? items.filter(q => q.import_status === 'ready') : items }); })
       .catch(error => {
         if (!active) return;
         if (error instanceof ApiError && error.status === 401) onExpired();
         else setResult({ query, items: [], error: error instanceof ApiError ? error.message : '题库读取失败，请重试。' });
       });
     return () => { active = false; };
-  }, [query, readyOnly, revision, onExpired]);
+  }, [query, filterReady, revision, onExpired]);
 
   const [filters, setFilters] = useState(() => {
     const saved = readFilter(account, scope, readyOnly, draftId);
@@ -219,7 +220,7 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
         {!readyOnly && <div className="bank-header" aria-hidden="true">
           <span>题目</span><span>题型</span><span>仓库</span><span>准备状态</span>{actions && <span>操作</span>}
         </div>}
-        <ul className="bank-items" aria-label={readyOnly ? '可选题目' : '题目列表'}>{matches.map(q => {
+        <ul className="bank-items" aria-label={filterReady ? '可选题目' : '题目列表'}>{matches.map(q => {
           const id = q.question_version_id;
           const open = expanded === id;
           const hint = hintFor(q);

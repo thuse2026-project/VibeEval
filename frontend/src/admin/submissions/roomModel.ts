@@ -4,7 +4,7 @@ export const request = <T,>(path: string, body?: unknown) =>
   api<T>(path, body, '/api/v1/admin/r2', undefined, 'no-store');
 
 export const states: Record<string, string> = {
-  invited: '待入场', expired: '已过期', admitted: '已入场', in_progress: '考试中', completed: '已完成',
+  invited: '待入场', blank: '已结束 · 空白卷', admitted: '已入场', in_progress: '考试中', completed: '已完成',
 };
 
 export const time = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-CN');

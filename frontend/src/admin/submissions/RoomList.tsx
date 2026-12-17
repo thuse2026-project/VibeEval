@@ -135,8 +135,7 @@ export default function RoomList({ account, onNavigate, onExpired, onStart, crea
       <h1>考试房间</h1>
       <div className="room-page-actions" role="group" aria-label="考试管理">
         <a href={bankUrl('public', null)}><WorkspaceIcon name="book" />题库</a>
-        {meta?.can_create_paper && <button onClick={() => onStart(true, meta)}><WorkspaceIcon name="clipboard" />自选组卷</button>}
-        <button className="flow-primary" disabled={!canCreate} onClick={() => meta && onStart(!meta.current_template?.can_create, meta)}>
+        <button className="flow-primary" disabled={!canCreate} onClick={() => meta && onStart(!!meta.can_create_paper, meta)}>
           <WorkspaceIcon name="add" />创建房间
         </button>
       </div>
@@ -186,8 +185,8 @@ export default function RoomList({ account, onNavigate, onExpired, onStart, crea
             <td data-label="入场截止"><time dateTime={new Date(item.admission_expires_at * 1000).toISOString()}>{minute(item.admission_expires_at)}</time></td>
             <td data-label="评阅进度"><GradeProgress grading={item.grading} /></td>
             <td className="room-row-actions">
-              {!item.token_available && item.exam_status !== 'completed' && <span className="room-na">—</span>}
-              {item.exam_status === 'completed' && <button onClick={() => review(item)}>{item.grading?.published ? '查看成绩' : item.grading ? '阅卷' : '查看结果'}</button>}
+              {!item.token_available && item.exam_status !== 'completed' && item.exam_status !== 'blank' && <span className="room-na">—</span>}
+              {(item.exam_status === 'completed' || item.exam_status === 'blank') && <button onClick={() => review(item)}>{item.grading?.published ? '查看成绩' : item.grading ? '阅卷' : '查看结果'}</button>}
               {item.token_available && <button disabled={!!pending} aria-expanded={expanded || created?.room.id === item.id}
                 onClick={() => void moreOrToken(item)}>{pending === item.id ? '读取中…' : '入场凭证'}</button>}
             </td>

@@ -72,6 +72,28 @@ class FlowTests(unittest.TestCase):
         self.now += 500
         self.assertIsNone(self.view()["current_phase"]["deadline_at"])
 
+    def test_room_cutoff_blocks_late_start_and_keeps_started_attempts(self):
+        ready = self.ready()
+        self.assertCode(
+            "ROOM_START_DEADLINE_PASSED",
+            lambda: self.service.current("owned", start_deadline=self.now),
+        )
+        self.assertCode(
+            "ROOM_START_DEADLINE_PASSED",
+            lambda: self.service.start(
+                "owned",
+                ready["current_stage"]["id"],
+                ready["state_version"],
+                "too-late",
+                start_deadline=self.now,
+            ),
+        )
+        self.start()
+        self.assertEqual(
+            self.service.current("owned", start_deadline=self.now)["status"],
+            "running",
+        )
+
     def test_full_four_stage_flow_with_external_questions_and_artifacts(self):
         self.ready()
         first = self.start()

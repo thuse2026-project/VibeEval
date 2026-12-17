@@ -1,6 +1,7 @@
 """Expose the public catalogue and each examiner’s private imports."""
 
 import json
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -10,6 +11,7 @@ from sqlalchemy import select
 
 from app.admin import authoring
 from app.admin.authoring_package import VERSION_PREFIX, question_version_id
+from app.admin.paper_binding import resolve_bound_versions
 from app.admin.papers import check_archived_resources
 from app.admin.router import current_session
 from app.core.security import require_browser_header
@@ -104,13 +106,45 @@ class FixedPaperCatalogue:
                     "import_status": "validating",
                 }
             )
-        self.versions = {item["question_version_id"] for item in self.items}
+        self.public_versions = json.loads(
+            os.getenv("VIBEEVAL_PUBLIC_PAPER_VERSIONS", "{}")
+        )
 
-    def list_versions(self, _db, _examiner, scope):
-        return self.items if scope == "public" else []
+    def _bound(self, db, keys):
+        ids = {self.public_versions[key] for key in keys if key in self.public_versions}
+        return resolve_bound_versions(db, ids) if ids else {}
 
-    def resolve_versions(self, _db, _examiner, versions):
-        return {version: None for version in versions if version in self.versions}
+    def list_versions(self, db, _examiner, scope):
+        if scope != "public":
+            return []
+        bound = self._bound(db, (item["question_id"] for item in self.items))
+        result = []
+        for item in self.items:
+            stage = bound.get(self.public_versions.get(item["question_id"]))
+            if stage is not None and stage.key == item["question_id"]:
+                item = {
+                    **item,
+                    "question_version_id": stage.question_version_id,
+                    "repository_id": stage.repository_id,
+                    "source_commit": stage.source_commit,
+                    "title": stage.title,
+                    "import_status": "ready",
+                }
+            result.append(item)
+        return result
+
+    def resolve_versions(self, db, _examiner, versions):
+        bound = self._bound(db, (item["question_id"] for item in self.items))
+        result = {
+            item["question_version_id"]: None
+            for item in self.items
+            if item["question_version_id"] in versions
+        }
+        for key, version in self.public_versions.items():
+            stage = bound.get(version)
+            if version in versions and stage is not None and stage.key == key:
+                result[version] = stage
+        return result
 
 
 class ImportedQuestionBank:
@@ -118,9 +152,7 @@ class ImportedQuestionBank:
         self.base = base
 
     def resolve_versions(self, db, examiner, versions):
-        ordinary = [
-            version for version in versions if not version.startswith(VERSION_PREFIX)
-        ]
+        ordinary = [version for version in versions]
         result = (
             dict(self.base.resolve_versions(db, examiner, ordinary))
             if ordinary and self.base
@@ -138,7 +170,8 @@ class ImportedQuestionBank:
             stages = authoring.ready_stages(db, rows)
             for item in rows:
                 version = question_version_id(item.content_sha256)
-                result[version] = stages.get(version)
+                if version not in result:
+                    result[version] = stages.get(version)
         return result
 
     def list_versions(self, db, examiner, scope, status):
@@ -164,6 +197,15 @@ class ImportedQuestionBank:
 
     def visible_detail(self, db, examiner, key, version):
         # Do not treat knowledge of a private version hash as permission.
+        if version.startswith(VERSION_PREFIX) and self.base:
+            for item in self.base.list_versions(db, examiner, "public"):
+                if (
+                    item["question_id"] == key
+                    and item["question_version_id"] == version
+                ):
+                    return item, self.base.resolve_versions(db, examiner, [version])[
+                        version
+                    ]
         if version.startswith(VERSION_PREFIX):
             matches = _catalogue_rows(
                 db,
