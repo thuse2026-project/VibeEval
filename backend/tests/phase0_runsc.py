@@ -18,11 +18,9 @@ from app.workspace.files import ReadOnlyFile
 from examples.r2_exam import checked_source, source_files
 
 
-def exercise(runtime, engine, image, folder):
-    files = source_files(folder)
-    expected = {path: checked_source(folder, path, sha) for path, sha in files.items()}
+def workspace(runtime, image, files, *, writable=()):
     key = "phase0-" + uuid4().hex
-    view = WorkspaceView(
+    return WorkspaceView(
         session_id=key,
         status="provisioning",
         task_version_id="phase0",
@@ -38,9 +36,87 @@ def exercise(runtime, engine, image, folder):
         lifecycle_error_code=None,
         lifecycle_error_at=None,
         allowed_files=tuple(files),
-        read_only=True,
-        file_sha256=files,
+        read_only=not writable,
+        writable_files=writable,
+        file_sha256={k: v for k, v in files.items() if k not in writable},
     )
+
+
+def cleanup(runtime, engine, view):
+    closing = replace(view, status="submitting")
+    try:
+        runtime.close_workspace(closing)
+    except SandboxOperationFailed:
+        print("retrying workspace close")
+        time.sleep(5)
+        runtime.close_workspace(closing)
+    volume = engine.volumes.get(view.sandbox_resource_key + "-data")
+    if volume.attrs.get("Labels") != {
+        "vibeeval.session": view.session_id,
+        "vibeeval.image": view.sandbox_image_ref,
+    }:
+        raise ValueError("unexpected volume ownership")
+    volume.remove()
+
+
+def freeze_while_writing(runtime, engine, image):
+    """Check the old PID namespace is gone and the retained volume is stable."""
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[2] / "problems/python-debug-01"
+    names = (
+        "README.md",
+        "requirements.txt",
+        "src/main.py",
+        "tests/test_public.py",
+        "src/booking.py",
+        "tests/test_candidate.py",
+    )
+    files = {
+        path: hashlib.sha256((repo / path).read_bytes()).hexdigest() for path in names
+    }
+    view = workspace(runtime, image, files, writable=names[-2:])
+    view = replace(view, sandbox_id=runtime.ensure_bound(view), status="in_progress")
+    try:
+        assert runtime.check_ready(view)
+        obj = engine.containers.get(view.sandbox_id)
+        obj.exec_run(
+            [
+                "python",
+                "-I",
+                "-c",
+                "import time\nwith open('/workspace/tests/test_candidate.py','a') as f:\n while True:\n  f.write('# tick\\n');f.flush();time.sleep(.01)",
+            ],
+            user="1000:1000",
+            detach=True,
+        )
+        time.sleep(0.3)
+        assert runtime.read_file(view, "tests/test_candidate.py").startswith("# tick")
+        closing = replace(view, status="submitting")
+        runtime.close_workspace(closing)
+        assert not engine.containers.list(all=True, filters={"id": view.sandbox_id})
+        runtime.close_workspace(closing)
+
+        def capture():
+            return {
+                f.path: f.content
+                for f in runtime.export_volume(replace(closing, sandbox_id=None))
+            }
+
+        a = capture()
+        assert set(a) == set(files) and a["tests/test_candidate.py"].startswith(
+            "# tick"
+        )
+        assert a == capture()
+        print("background writer stopped, retry and two exports stable")
+    finally:
+        cleanup(runtime, engine, view)
+
+
+def exercise(runtime, engine, image, folder):
+    files = source_files(folder)
+    expected = {path: checked_source(folder, path, sha) for path, sha in files.items()}
+    view = workspace(runtime, image, files)
     identity = runtime.ensure_bound(view)
     view = replace(view, sandbox_id=identity, status="in_progress")
     try:
@@ -64,20 +140,7 @@ def exercise(runtime, engine, image, folder):
             raise AssertionError("wrong snapshot accepted")
         print(folder, image, len(actual), "files, write denied, hash mismatch rejected")
     finally:
-        closing = replace(view, status="submitting")
-        try:
-            runtime.close_workspace(closing)
-        except SandboxOperationFailed:
-            print("retrying workspace close")
-            time.sleep(5)
-            runtime.close_workspace(closing)
-        volume = engine.volumes.get(key + "-data")
-        if volume.attrs.get("Labels") != {
-            "vibeeval.session": key,
-            "vibeeval.image": image,
-        }:
-            raise ValueError("unexpected volume ownership")
-        volume.remove()
+        cleanup(runtime, engine, view)
 
 
 def main():
@@ -85,7 +148,9 @@ def main():
     parser.add_argument("--socket", required=True)
     parser.add_argument("--image", required=True)
     parser.add_argument(
-        "--folder", choices=("01-explore", "03-review"), default="01-explore"
+        "--folder",
+        choices=("01-explore", "03-review", "python-debug-01"),
+        default="01-explore",
     )
     args = parser.parse_args()
     if not __debug__ or os.getenv("VIBEEVAL_PHASE0_LIVE") != "1":
@@ -102,7 +167,10 @@ def main():
             print("missing image rejected")
         else:
             raise AssertionError("unavailable image accepted")
-        exercise(runtime, engine, args.image, args.folder)
+        if args.folder == "python-debug-01":
+            freeze_while_writing(runtime, engine, args.image)
+        else:
+            exercise(runtime, engine, args.image, args.folder)
     finally:
         engine.close()
 

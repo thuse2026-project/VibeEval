@@ -112,6 +112,17 @@ class StageSandboxTests(unittest.TestCase):
             obj.deleted = True
 
         obj.start, obj.pause, obj.remove = start, pause, remove
+
+        def kill(signal):
+            self.assertEqual(signal, "SIGKILL")
+            self.events.append("kill")
+            obj.status = "exited"
+
+        def unpause():
+            self.events.append("unpause")
+            obj.status = "running"
+
+        obj.kill, obj.unpause = kill, unpause
         obj.reload = lambda: None
         obj.exec_run = Mock(return_value=SimpleNamespace(exit_code=0))
         obj.get_archive = Mock(
@@ -141,7 +152,7 @@ class StageSandboxTests(unittest.TestCase):
         self.assertEqual(self.adapter.ensure_bound(self.view), obj.id)
         self.assertEqual(len(self.objects), 1)
 
-    def test_close_pauses_disarms_helpers_and_removes_old_pid_namespace(self):
+    def test_close_stops_disarms_helpers_and_removes_old_pid_namespace(self):
         obj = self.prepared()
         with (
             patch(
@@ -154,10 +165,28 @@ class StageSandboxTests(unittest.TestCase):
             ),
         ):
             self.adapter.close_workspace(self.view)
-            self.assertEqual(self.events, ["pause", "helpers", "writer", "remove"])
+            self.assertEqual(self.events, ["kill", "helpers", "writer", "remove"])
             self.assertTrue(obj.deleted)
             self.adapter.close_workspace(self.view)
         self.assertEqual(self.events.count("remove"), 1)
+
+    def test_running_workspace_cannot_be_treated_as_closed(self):
+        obj = self.prepared()
+        obj.kill = Mock()
+        with self.assertRaisesRegex(ValueError, "not exited"):
+            self.adapter.close_workspace(self.view)
+        self.assertFalse(obj.deleted)
+        self.assertEqual(self.events, [])
+
+    def test_already_paused_workspace_never_resumes_on_close(self):
+        obj = self.prepared()
+        obj.pause()
+        with (
+            patch("app.stage_resources.sandbox.stop_bound_executions"),
+            patch("app.stage_resources.sandbox.remove_writer"),
+        ):
+            self.adapter.close_workspace(self.view)
+        self.assertEqual(self.events, ["pause", "remove"])
 
     def test_foreign_runtime_or_mount_rejected_before_stop(self):
         obj = self.prepared()
@@ -179,6 +208,8 @@ class StageSandboxTests(unittest.TestCase):
         files = self.adapter.export_volume(self.view)
         self.assertEqual({f.path for f in files}, set(self.view.allowed_files))
         self.assertTrue(all(obj.deleted for obj in self.objects.values()))
+        self.assertEqual(self.events, ["remove"])
+        self.assertTrue(all(obj.status == "created" for obj in self.objects.values()))
 
     def test_bad_archive_keeps_exporter_frozen_and_foreign_volume_rejected(self):
         self.volume(
@@ -199,7 +230,7 @@ class StageSandboxTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.adapter.export_volume(self.view)
         exporter = next(iter(self.objects.values()))
-        self.assertEqual(exporter.status, "paused")
+        self.assertEqual(exporter.status, "created")
         self.assertFalse(exporter.deleted)
         self.volumes[self.view.sandbox_resource_key + "-data"].attrs["Labels"] = {
             "owner": "other"

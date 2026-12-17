@@ -282,7 +282,7 @@ class StageSandboxAdapter(BoundSandboxAdapter):
         return super().save_file(view, path, expected_digest, content)
 
     def close_workspace(self, view):
-        """Pause first, disarm ALL helpers, then remove the old PID namespace."""
+        """Stop the old PID namespace, disarm all helpers, retain the volume."""
         try:
             obj = self._container(view)
         except NotFound:
@@ -296,8 +296,13 @@ class StageSandboxAdapter(BoundSandboxAdapter):
                 return
             raise ValueError("unexpected replacement workspace") from None
         if obj.status == "running":
-            obj.pause()
+            # Phase close is irreversible. Stop the whole namespace before
+            # touching any helpers. Docker can orphan a containerd shim when
+            # forced to remove a *paused* runsc task. Never thaw a candidate.
+            obj.kill(signal="SIGKILL")
             obj.reload()
+            if obj.status not in ("exited", "dead"):
+                raise ValueError("workspace processes have not exited")
         if obj.status not in ("paused", "exited", "dead", "created"):
             raise ValueError("workspace was not frozen")
         stop_bound_executions(self, view, remove=True)
@@ -361,13 +366,12 @@ class StageSandboxAdapter(BoundSandboxAdapter):
             or mounts[0].get("RW")
         ):
             raise ValueError("exporter ownership mismatch")
-        if obj.status == "created":
-            obj.start()
-            obj.reload()
+        # get_archive works on a created container. Never start a process in
+        # a new exporter. A retry can also find the old sleep-based exporter.
         if obj.status == "running":
             obj.pause()
             obj.reload()
-        if obj.status != "paused":
+        if obj.status not in ("created", "paused", "exited"):
             raise ValueError("exporter is not frozen")
         stream, _ = obj.get_archive("/workspace")
         data = bytearray()
@@ -401,6 +405,10 @@ class StageSandboxAdapter(BoundSandboxAdapter):
                     files.append(SnapshotFile(path, source.read().decode("utf-8")))
         if seen != set(view.allowed_files):
             raise ValueError("published answer file missing")
+        # Export is complete. Only this trusted, read-only sleep container
+        # may be resumed for removal, never a candidate workspace.
+        if obj.status == "paused":
+            obj.unpause()
         obj.remove(force=True, v=False)
         return tuple(files)
 
