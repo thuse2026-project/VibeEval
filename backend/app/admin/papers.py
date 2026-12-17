@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.admin.paper_binding import PaperBindingError, check_image_available
 from app.exam_flow.types import ExamDefinition, Identifier, PaperStageDefinition, digest
-from app.grading.datasette import matches_archived_rule
+from app.grading.objective import matches_archived_rule
 from app.grading.paper_rules import archived_binding
 
 
@@ -42,7 +42,9 @@ def check_archived_resources(db, resources, stages):
         if binding is None:
             raise HTTPException(409, f"第 {ordinal} 题的评分材料与题目版本不匹配")
         expected = binding.marking.get("objective_sha256")
-        if expected and not matches_archived_rule(binding.objective, expected):
+        if expected and not matches_archived_rule(
+            binding.objective, expected, stage=binding.stage, spec=binding.spec
+        ):
             raise HTTPException(409, f"第 {ordinal} 题的客观评分材料与题目版本不匹配")
         questions = binding.questions
         for phase in stage.phases:

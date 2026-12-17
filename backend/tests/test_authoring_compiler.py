@@ -1,0 +1,351 @@
+"""Local contracts for authoring. These tests do not provide trial receipts."""
+
+import copy
+import hashlib
+import io
+import json
+import tarfile
+import unittest
+from unittest.mock import Mock, patch
+from zipfile import ZipFile
+
+from app.admin.authoring_package import read_package
+from app.authoring import compiler, images, verification
+from app.authoring.draft import Draft, required
+from app.exam_flow.types import digest
+from app.grading import objective
+from app.grading import python_scenarios as scoring
+from app.grading.paper_rules import PaperRule
+
+IMAGE = "sha256:" + "3" * 64
+COMMIT = "1" * 40
+TASK = "author_" + "a" * 32
+FILES = {"maths.py": "def inc(x):\n    return x + 1\n", "README.md": "Example\n"}
+CASES = [
+    dict(
+        key="basic",
+        name="整数",
+        max=25,
+        steps=[{"target": "maths.inc", "args": [1]}],
+        expected=[{"value": 2}],
+        public=True,
+        core=True,
+    ),
+    dict(
+        key="negative",
+        name="负数",
+        max=35,
+        steps=[{"target": "maths.inc", "args": [-558]}],
+        expected=[{"value": -557}],
+        public=False,
+    ),
+    dict(
+        key="original",
+        name="保留原行为",
+        max=10,
+        steps=[{"target": "maths.inc", "args": [0]}],
+        expected=[{"value": 1}],
+        public=False,
+        regression=True,
+    ),
+]
+
+
+def example(kind="repository_understanding"):
+    coding = kind in ("feature_extension", "bug_fix")
+    review = kind == "code_review"
+    count, points = (2, 10) if coding else (1, 100) if review else (5, 20)
+    return dict(
+        title="整数契约",
+        kind=kind,
+        first="请从 maths.py 开始阅读。",
+        fields={
+            k: {"value": k + " 的独立说明", "source": "源码", "refs": ["src"]}
+            for k in required(kind)
+        },
+        sources={
+            "src": {"path": "maths.py", "start": 1, "end": 2, "quote": "return x + 1"}
+        },
+        questions=[
+            dict(
+                title="推演 " + str(i),
+                body=f"输入 {i} 时会发生什么？",
+                reference=f"预期结果是 {i+1}。",
+                marks=[
+                    dict(
+                        key="result",
+                        points=points,
+                        anchor="能够根据更新语句说明偏移量",
+                        refs=["src"],
+                    )
+                ],
+            )
+            for i in range(count)
+        ],
+        tests=(
+            dict(criteria=copy.deepcopy(CASES), cap_basis="自拟试题按观测分值计分")
+            if coding
+            else None
+        ),
+    )
+
+
+def compile_data(data, files=FILES):
+    draft = Draft.model_validate(data)
+    if draft.coding:
+        files = {**files, scoring.PUBLIC_PATH: scoring.public_script(draft.tests)}
+    spec = images.specification(IMAGE, files, ["maths.py"] if draft.coding else [])
+    return compiler.compile_draft(
+        draft,
+        "org/project",
+        COMMIT,
+        spec,
+        files,
+        control_hashes=(
+            {"partial": "a" * 64, "reference": "b" * 64} if draft.coding else {}
+        ),
+    )
+
+
+class CompilerTests(unittest.TestCase):
+    def test_profiles_matching_and_reproducible(self):
+        for kind, first, second, total in [
+            ("repository_understanding", "explore", "answer", 2100),
+            ("code_review", "inspect", "review", 1800),
+            ("feature_extension", "coding", "interview", 3600),
+            ("bug_fix", "coding", "interview", 3000),
+        ]:
+            with self.subTest(kind=kind):
+                c = compile_data(example(kind))
+                self.assertEqual(list(c.phases), [first, second])
+                self.assertEqual(sum(p.duration_seconds for p in c.stage.phases), total)
+                for p in c.stage.phases:
+                    self.assertEqual(p.question_ref, digest(c.phases[p.key]))
+                self.assertNotIn("预期结果", str(c.phases))
+                self.assertNotIn("发生什么", str(c.phases[first]))
+                self.assertEqual(c.rule.questions_sha256, digest(c.phases[second]))
+                self.assertEqual(
+                    c.rule.criteria[0].reference, c.draft.questions[0].reference
+                )
+                content = {
+                    "task_version": c.spec.task_version,
+                    "phases": [
+                        dict(
+                            definition=p.model_dump(),
+                            questions=c.phases[p.key],
+                            answers={},
+                        )
+                        for p in c.stage.phases
+                    ],
+                }
+                self.assertEqual(
+                    bool(c.rule.material(content, c.draft.coding)[3]), c.draft.coding
+                )
+                raw = compiler.pack(c, TASK, "q1", "仅打包检查")
+                self.assertEqual(raw, compiler.pack(c, TASK, "q1", "仅打包检查"))
+                meta, checksum = read_package(raw)
+                self.assertEqual(meta.kind, kind)
+                self.assertEqual(
+                    checksum,
+                    read_package(compiler.pack(c, TASK, "q2", "仅打包检查"))[1],
+                )
+                with ZipFile(io.BytesIO(raw)) as z:
+                    self.assertEqual(
+                        set(z.namelist()),
+                        {
+                            "QUESTION.md",
+                            "manifest.json",
+                            "materials/vibeeval-release.json",
+                        },
+                    )
+                    release = json.loads(z.read("materials/vibeeval-release.json"))
+                    self.assertEqual(release["marking_sha256"], c.rule.fingerprint)
+                    self.assertNotIn("baseline", release)
+                    self.assertEqual(
+                        release["source"]["files"]["maths.py"],
+                        hashlib.sha256(FILES["maths.py"].encode()).hexdigest(),
+                    )
+
+    def test_legacy_rule_hash_unchanged_and_anchor_revision_bound(self):
+        c = compile_data(example())
+        legacy = c.rule.model_dump(mode="json")
+        for m in legacy["criteria"]:
+            m.pop("reference")
+        self.assertEqual(PaperRule.model_validate(legacy).fingerprint, digest(legacy))
+        changed = example()
+        changed["questions"][0]["reference"] = "补充可接受解法"
+        newer = compile_data(changed)
+        self.assertEqual(c.phases, newer.phases)
+        self.assertNotEqual(c.rule.fingerprint, newer.rule.fingerprint)
+        self.assertNotEqual(
+            read_package(compiler.pack(c, TASK, "q1", "检查"))[1],
+            read_package(compiler.pack(newer, TASK, "q1", "检查"))[1],
+        )
+
+    def test_missing_evidence_leaks_points_and_overrides_rejected(self):
+        for change in [
+            lambda d: d["fields"].pop("C3"),
+            lambda d: d["sources"]["src"].update(end=1),
+            lambda d: d["sources"]["src"].update(path="../maths.py"),
+            lambda d: d["sources"]["src"].update(quote="invented"),
+            lambda d: d["questions"][0]["marks"][0].update(refs=["wrong"]),
+            lambda d: d["questions"][0]["marks"][0].update(points=19),
+            lambda d: d.update(first=d["questions"][0]["body"]),
+            lambda d: d.update(first=d["questions"][0]["reference"]),
+            lambda d: d.update(first="私有评分"),
+            lambda d: d.update(verified=True),
+            lambda d: d.update(image=IMAGE),
+            lambda d: d["questions"].pop(),
+        ]:
+            data = example()
+            change(data)
+            with self.assertRaises(ValueError):
+                compile_data(data)
+        with self.assertRaises(ValueError):
+            compiler.pack(compile_data(example()), TASK, "q1", " ")
+
+    def test_image_tar_readonly_writable_and_no_links(self):
+        raw = images.workspace_archive(FILES, ["maths.py"])
+        with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+            self.assertEqual(archive.getmember("workspace/maths.py").uid, 1000)
+            self.assertEqual(archive.getmember("workspace/README.md").mode, 0o444)
+            self.assertTrue(all(m.isdir() or m.isfile() for m in archive.getmembers()))
+        for name in (
+            "../a",
+            "a/../b",
+            "a//b",
+            "a\\b",
+            "a.vibeeval-save",
+            "maths.py/b",
+            "MATHS.py",
+            "/root",
+        ):
+            with self.assertRaises(ValueError):
+                images.workspace_archive({**FILES, name: "x"}, [])
+
+
+class ObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.compiled = compile_data(example("feature_extension"))
+        self.rule = self.compiled.objective
+
+    def test_graded_by_host_only_private_values_not_in_guest(self):
+        messages = []
+
+        def observe(op, app, **payload):
+            messages.append((op, app, payload))
+            x = payload["steps"][0]["args"][0]
+            return {"observations": [{"value": x + 1}]}
+
+        report = scoring.compare(Mock(call=observe), self.rule)
+        self.assertEqual(report["score"], 70)
+        for _, _, message in messages:
+            self.assertEqual(list(message), ["steps"])
+            self.assertNotIn("-557", str(message))
+        public = self.rule["baseline"][scoring.PUBLIC_PATH]
+        self.assertNotIn("-55", public)
+        self.assertNotIn("negative", public)
+        for malicious in (
+            {"score": 70},
+            {"observations": []},
+            {"observations": [{"value": 2, "score": 70}]},
+            [2],
+        ):
+            with self.assertRaises(ValueError):
+                scoring.compare(Mock(call=Mock(return_value=malicious)), self.rule)
+        with patch("app.grading.datasette.docker", create=True):
+            with self.assertRaises(ValueError):
+                scoring.evaluate([], self.rule, IMAGE, "unused")
+
+    def test_inputs_and_archive_must_match(self):
+        c = self.compiled
+        spec = c.spec.model_dump(mode="json")
+        stage = {
+            **c.stage.model_dump(mode="json"),
+            "public_test_profile": scoring.PROFILE,
+        }
+
+        def matches(rule, spec=spec, stage=stage):
+            return objective.matches_archived_rule(
+                rule, c.rule.objective_sha256, stage=stage, spec=spec
+            )
+
+        self.assertTrue(matches(c.objective))
+        self.assertFalse(matches(c.objective, {**spec, "file_sha256": {}}))
+        self.assertFalse(
+            matches(c.objective, stage={**stage, "public_test_profile": None})
+        )
+        for key, val in (
+            ("profile", "unknown"),
+            ("images", []),
+            ("baseline", {}),
+            ("criteria", []),
+            ("driver_sha256", "c" * 64),
+        ):
+            self.assertFalse(matches({**self.rule, key: val}))
+        for change in (
+            {"target": "os.system"},
+            {"target": "$missing.get"},
+            {"target": "maths.__dict__"},
+            {"kwargs": {"x": {"$ref": "future"}}},
+        ):
+            data = example("bug_fix")
+            data["tests"]["criteria"][0]["steps"][0].update(change)
+            with self.assertRaises(ValueError):
+                compile_data(data)
+
+    def test_controls_require_actual_distinctions_and_consistent_totals(self):
+        def result(keys):
+            channel = Mock(
+                call=Mock(
+                    side_effect=[
+                        (
+                            {"observations": c["expected"]}
+                            if c["key"] in keys
+                            else {"setup_error": "ImportError"}
+                        )
+                        for c in CASES
+                    ]
+                )
+            )
+            return scoring.compare(channel, self.rule)
+
+        valid = [
+            result({"original"}),
+            result({"original", "basic"}),
+            result({"basic", "negative", "original"}),
+        ]
+        plan = self.compiled.draft.tests
+        scoring.controls(plan, valid)
+        for invalid in (
+            [valid[0]] * 3,
+            valid[::-1],
+            [{**valid[0], "score": 70}, *valid[1:]],
+            [{"status": "infrastructure_failed"}, *valid[1:]],
+            [result(set()), *valid[1:]],
+        ):
+            with self.assertRaises(ValueError):
+                scoring.controls(plan, invalid)
+
+    def test_disagreeing_or_missing_blind_answer_never_accepted(self):
+        check = scoring.Scenario(
+            key="simple",
+            name="加一",
+            steps=[dict(target="maths.inc", args=[1])],
+            expected=[{"value": 2}],
+        )
+        row = {
+            "key": "simple",
+            "actual": [{"value": 2}],
+            "matches": True,
+            "plan": digest(check.model_dump()),
+        }
+        report = {"status": "completed", "checks": [row]}
+        correct = {"simple": [{"value": 2}]}
+        verification.compare_independent([check], report, correct)
+        for wrong in ({}, {"simple": [{"value": True}]}, {"simple": [{"value": 3}]}):
+            with self.assertRaises(ValueError):
+                verification.compare_independent([check], report, wrong)
+        row["actual"] = [{"value": 0}]
+        with self.assertRaises(ValueError):
+            verification.compare_independent([check], report, correct)

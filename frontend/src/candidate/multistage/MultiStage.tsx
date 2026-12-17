@@ -199,7 +199,8 @@ function CodeStage({ state, modelReady, refresh, remaining }: {
       setLoadingPath(null)
     }
   }
-  const serverTest = state.current_phase.public_test_profile === 'datasette_unittest_v1'
+  const profile = state.current_phase.public_test_profile
+  const serverTest = profile === 'datasette_unittest_v1' || profile === 'python_calls_v1'
   const legacyTask = state.current_stage.key ?? ''
   const terminalAvailable = files.length > 0 && remaining > 0 && state.capabilities.includes('use_terminal')
   return <div className="candidate-workspace workspace-active r2-workspace">
