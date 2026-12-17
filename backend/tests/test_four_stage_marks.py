@@ -165,6 +165,75 @@ class FourStageMarkTests(unittest.TestCase):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 self.evaluate(**override)
 
+    def test_text_keys_cannot_opt_in_to_coding_evidence(self):
+        key = "q1.check"
+        raw = dict(
+            marks=[
+                dict(
+                    key=key,
+                    score=5,
+                    quote="实答",
+                    reason="命中",
+                    evidence=[{"event_id": "invented"}],
+                )
+            ],
+            review_note="",
+        )
+        with self.assertRaisesRegex(ValueError, "UNEXPECTED_EVIDENCE"):
+            validate_text(
+                json.dumps(raw),
+                [dict(key=key, maximum=10, answer_id="q1")],
+                {"q1": "实答"},
+            )
+
+    def test_text_prompt_retries_preserve_initial_contract(self):
+        from app.grading import four_worker as worker
+
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                row = SimpleNamespace(
+                    basis={}, components={"answers": {"status": "pending"}}
+                )
+                db = MagicMock()
+                db.get.return_value = row
+                resources = SimpleNamespace(
+                    factory=SimpleNamespace(begin=lambda: nullcontext(db))
+                )
+                meta = {
+                    "submission_id": "trial",
+                    "definition": "r2-four-stage" if legacy else "r2-custom-paper",
+                }
+                loaded = (
+                    meta,
+                    {},
+                    resources,
+                    {},
+                    [],
+                    self.answers,
+                    [dict(**self.criteria[0], group="answers")],
+                    None,
+                )
+                answer = self.evaluate()
+                response = {"choices": [{"message": {"content": json.dumps(answer)}}]}
+                client = SimpleNamespace(complete=AsyncMock(side_effect=[{}, response]))
+                retry = propose(loaded, client)
+                assert retry["status"] == "retryable"
+                original = client.complete.call_args.args[0]
+                assert original["messages"][0]["content"] == (
+                    worker.SYSTEM if legacy else worker.TEXT_SYSTEM
+                )
+                config = json.loads(original["messages"][1]["content"])["output_schema"]
+                mark = config["$defs"]["TextMark" if legacy else "AnswerMark"]
+                assert mark["properties"]["evidence"]["maxItems"] == (
+                    32 if legacy else 0
+                )
+                # Simulate a v2 custom job already in-flight at the upgrade.
+                meta["definition"] = "r2-custom-paper"
+                result = propose(loaded, client)
+                assert result["status"] == "suggested"
+                assert result["worker_binding"] == retry["worker_binding"]
+                assert client.complete.call_args.args[0] == original
+
     def test_interview_with_unverified_citations_never_offers_a_score(self):
         questions = ["q1", "q2"]
         rule = Rubric(
