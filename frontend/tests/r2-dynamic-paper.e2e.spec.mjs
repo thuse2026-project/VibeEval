@@ -124,7 +124,7 @@ test('a self-composed code-review report phase keeps the existing findings repor
   state.current_phase = { ...state.current_phase, key: 'review', title: '填写缺陷报告' }
   state.next_action = 'submit_stage'
   await mockEntry(page, state, {
-    '/api/v2/phases/review-answer/questions': { items: [{ id: 'findings', title: '独立代码审阅', body: '请按 findings 格式提交审阅结论。' }] },
+    '/api/v2/phases/review-answer/questions': { items: [{ id: 'findings', title: '独立代码审阅', body: '请独立审阅 __hash__ 与 `__eq__`。\n\n请按 findings 格式提交审阅结论。\n\n最多五条，__格式__ 与 **理由** 均需核对。' }] },
     '/api/v2/phases/review-answer/answers': {},
     '/api/v2/phases/review-answer/files': { files: [{ path: 'repository/tinydb/table.py' }] },
     '/api/v2/phases/review-answer/file': { content: 'class Table: pass' },
@@ -132,6 +132,12 @@ test('a self-composed code-review report phase keeps the existing findings repor
 
   await page.goto('/r2-workspace')
   await expect(page.getByLabel('审阅结论')).toBeVisible()
+  const full = page.locator('.reading-answer .task-document')
+  await expect(full).toContainText('请独立审阅 __hash__ 与 __eq__')
+  await expect(full).toContainText('请按 findings 格式')
+  await expect(full).toContainText('最多五条')
+  await expect(full.locator('strong')).toHaveText(['格式', '理由'])
+  await expect(full.locator('code')).toHaveText(['__hash__', '__eq__'])
   await expect(page.getByRole('button', { name: '添加问题报告' })).toBeVisible()
   await page.getByRole('button', { name: '添加问题报告' }).click()
   await expect(page.getByLabel('位置')).toBeVisible()

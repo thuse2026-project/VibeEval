@@ -387,7 +387,7 @@ export function TinyDbStage({
     <fieldset disabled={!loaded || busy || remaining <= 0}>{q && (
             <section key={q.id} className="reading-answer">
               <h1>{q.title}</h1>
-              {q.id === 'findings' ? <>
+              {q.id === 'findings' && state.current_stage.key === 'tinydb-review' ? <>
                 <div className="task-document report-brief" dangerouslySetInnerHTML={renderMarkdown(q.body.trim().split(/\n\s*\n/)[1] || q.body, true)} />
                 <details className="report-rules"><summary>查看完整审阅任务和适用规则</summary>{document && <article className="task-document" dangerouslySetInnerHTML={document} />}</details>
               </> : document && <div className="task-document" dangerouslySetInnerHTML={document} />}
