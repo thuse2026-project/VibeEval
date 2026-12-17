@@ -138,8 +138,12 @@ def exam_status(row, now):
     if session is None:
         return "expired" if invite.expires_at <= now else "invited"
     status = attempt.state_json["status"] if attempt else None
-    if status == "completed" and all(
-        s.get("receipt") for s in attempt.state_json["stages"]
+    stages = attempt.state_json.get("stages", []) if attempt else []
+    if (
+        status == "completed"
+        and stages
+        and len(stages) == len(row[0].definition["stages"])
+        and all((s.get("receipt") or {}).get("id") for s in stages)
     ):
         return "completed"
     return "in_progress" if status in ("running", "completed") else "admitted"
@@ -251,7 +255,10 @@ def attach_grading(db, pairs, rules):
         stages = state["stages"]
         if not stages:
             continue
-        target = next((s for s in stages if s.get("score") is None), stages[0])
+        ungraded = [s for s in stages if s.get("score") is None]
+        target = next(
+            (s for s in ungraded if s.get("needs_review")), (ungraded or stages)[0]
+        )
         review_id = target.get("submission_id")
         if review_id and attempt.state_json["definition"]["key"] == "r2-custom-paper":
             source = next(
@@ -275,6 +282,79 @@ def attach_grading(db, pairs, rules):
         }
 
 
+GRADING_FILTERS = ("needs_review", "awaiting_grade", "awaiting_publish", "published")
+
+
+def grade_status(item):
+    grading = item.get("grading")
+    if not grading:
+        return None
+    if grading["published"]:
+        return "published"
+    if grading["needs_review"]:
+        return "needs_review"
+    if grading["graded"] == grading["total"]:
+        return "awaiting_publish"
+    return "awaiting_grade"
+
+
+def summaries(db, request, query, now, status="", *, page_size=100):
+    """One definition for dashboard, drill-down, grade filters and pagination."""
+    grading = status in GRADING_FILTERS
+    if status in ("invited", "expired"):
+        query = query.where(
+            ExamSession.session_id.is_(None),
+            (
+                Invitation.expires_at <= now
+                if status == "expired"
+                else Invitation.expires_at > now
+            ),
+        )
+    elif status == "completed" or grading:
+        query = query.where(ExamFlowAttempt.state_json["status"].astext == "completed")
+    elif status in ("admitted", "in_progress"):
+        query = query.where(ExamSession.session_id.is_not(None))
+    query = query.order_by(ExaminerRoom.created_at.desc(), ExaminerRoom.room_id.desc())
+    page_size = 100 if grading else page_size
+    result = db.execute(query.execution_options(yield_per=page_size))
+    try:
+        for batch in result.partitions(page_size):
+            pairs = []
+            for row in batch:
+                item = summary(row, now)
+                if not status or item["exam_status"] == (
+                    "completed" if grading else status
+                ):
+                    pairs.append((item, row[3]))
+            attach_grading(db, pairs, getattr(request.app.state, "paper_rules", {}))
+            for item, _ in pairs:
+                if not grading or grade_status(item) == status:
+                    yield item
+    finally:
+        result.close()
+
+
+def room_meta(request):
+    config = definition(request)
+    return {
+        "can_create_paper": request.app.state.question_bank is not None
+        and len(os.environ.get("VIBEEVAL_ROOM_TOKEN_KEY", "").encode()) >= 32,
+        "current_template": (
+            {
+                "title": config.title,
+                "version": template_version(config),
+                "stage_count": len(config.stages),
+                "can_create": len(
+                    os.environ.get("VIBEEVAL_ROOM_TOKEN_KEY", "").encode()
+                )
+                >= 32,
+            }
+            if config
+            else None
+        ),
+    }
+
+
 @router.get("")
 def list_rooms(
     request: Request,
@@ -287,28 +367,10 @@ def list_rooms(
     from sqlalchemy import tuple_
 
     now = int(time.time())
-    config = definition(request)
     with factory(request)() as db:
         query = room_query(examiner)
         if q:
             query = query.where(Invitation.candidate_name.icontains(q, autoescape=True))
-        # Keep the receipt check in exam_status. Reduce the number of unrelated
-        # attempts fetched when the examiner filters a large list by status.
-        if status in ("invited", "expired"):
-            query = query.where(
-                ExamSession.session_id.is_(None),
-                (
-                    Invitation.expires_at <= now
-                    if status == "expired"
-                    else Invitation.expires_at > now
-                ),
-            )
-        elif status == "completed":
-            query = query.where(
-                ExamFlowAttempt.state_json["status"].astext == "completed"
-            )
-        elif status in ("admitted", "in_progress"):
-            query = query.where(ExamSession.session_id.is_not(None))
         if cursor:
             previous = db.get(ExaminerRoom, cursor)
             if previous is None or previous.creator != examiner.username:
@@ -317,40 +379,15 @@ def list_rooms(
                 tuple_(ExaminerRoom.created_at, ExaminerRoom.room_id)
                 < (previous.created_at, previous.room_id)
             )
-        query = query.order_by(
-            ExaminerRoom.created_at.desc(), ExaminerRoom.room_id.desc()
-        )
         rows = []
-        completed = []
-        for row in db.execute(query.execution_options(yield_per=100)):
-            item = summary(row, now)
-            if not status or item["exam_status"] == status:
-                rows.append(item)
-                if len(rows) > limit:
-                    break
-                if item["exam_status"] == "completed":
-                    completed.append((item, row[3]))
-        attach_grading(db, completed, getattr(request.app.state, "paper_rules", {}))
+        for item in summaries(db, request, query, now, status, page_size=limit + 1):
+            rows.append(item)
+            if len(rows) > limit:
+                break
     return {
         "items": rows[:limit],
         "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
-        "meta": {
-            "can_create_paper": request.app.state.question_bank is not None
-            and len(os.environ.get("VIBEEVAL_ROOM_TOKEN_KEY", "").encode()) >= 32,
-            "current_template": (
-                {
-                    "title": config.title,
-                    "version": template_version(config),
-                    "stage_count": len(config.stages),
-                    "can_create": len(
-                        os.environ.get("VIBEEVAL_ROOM_TOKEN_KEY", "").encode()
-                    )
-                    >= 32,
-                }
-                if config
-                else None
-            ),
-        },
+        "meta": room_meta(request),
     }
 
 

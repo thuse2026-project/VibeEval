@@ -50,6 +50,10 @@ test('the room homepage leads to the full question bank and retains the paper dr
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/admin/login')) { authenticated = true; return route.fulfill({ json: identity }) }
     if (path.endsWith('/admin/me')) return route.fulfill(authenticated ? { json: identity } : { status: 401, json: { detail: '请登录' } })
+    if (path.endsWith('/home')) return route.fulfill({ json: {
+      as_of: identity.server_time, counts: { completed: 1, invited: 0, in_progress: 0, needs_review: 0, awaiting_grade: 1, awaiting_publish: 0 },
+      recent: [], todos: [], tasks: [], bank: { mine: 1, ready: 1 }, meta: { can_create_paper: true, current_template: null },
+    } })
     if (path.endsWith('/rooms')) return route.fulfill({ json: {
       items: [{ id: 'room_complete', candidate_name: '已完成考生', exam_title: '验收卷', exam_status: 'completed', admission_expires_at: 1794990000 }],
       next_cursor: null, meta: { can_create_paper: true, current_template: null },
@@ -75,12 +79,14 @@ test('the room homepage leads to the full question bank and retains the paper dr
   await page.getByLabel('账号', { exact: true }).fill('teacher')
   await page.getByLabel('密码', { exact: true }).fill('fixture-password')
   await page.getByRole('button', { name: '登录', exact: true }).click()
-  await expect(page.getByRole('heading', { name: '考试房间' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /好，考官/ })).toBeVisible()
   await expect(page).toHaveURL(/\/admin\/r2$/)
+  await page.getByRole('link', { name: '全部考试房间' }).click()
+  await expect(page.getByRole('heading', { name: '考试房间' })).toBeVisible()
   await page.getByRole('row', { name: /已完成考生/ }).getByRole('button', { name: '查看结果' }).click()
   await expect(page.getByRole('heading', { name: '已完成考生' })).toBeVisible()
   await page.getByRole('link', { name: /返回考试房间/ }).click()
-  await page.getByRole('link', { name: '题库', exact: true }).click()
+  await page.getByRole('navigation', { name: '考官导航' }).getByRole('link', { name: '题库' }).click()
   await expect(page.getByRole('button', { name: '公共题库' })).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByText('公共样题', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: /用这道题组卷|加入当前试卷/ })).toHaveCount(0)
@@ -89,7 +95,7 @@ test('the room homepage leads to the full question bank and retains the paper dr
   await expect(page.getByRole('link', { name: '出题', exact: true })).toBeVisible()
   await expect(page.getByText('私人样题', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: /用这道题组卷|加入当前试卷/ })).toHaveCount(0)
-  await page.getByRole('link', { name: /考试房间/ }).click()
+  await page.getByRole('navigation', { name: '考官导航' }).getByRole('link', { name: '考试房间' }).click()
   await page.getByRole('button', { name: '创建房间' }).click()
   await page.getByLabel('考生姓名').fill('草稿考生')
   await page.getByLabel('仓库范围').selectOption('false')

@@ -23,6 +23,15 @@ const draftKey = (account: string, id: string) => `vibeeval:paper:${encodeURICom
 
 const recentKey = (account: string) => 'vibeeval:last-paper:' + encodeURIComponent(account);
 
+export function startDraft(account: string, custom: boolean, templateVersion?: string) {
+  const id = crypto.randomUUID();
+  saveDraft(account, id, {
+    name: '', expiry: '', requestKey: crypto.randomUUID(), fixed: !custom, templateVersion,
+    selection: { items: [], sameRepository: null },
+  });
+  return composeUrl(id, 'public');
+}
+
 export function recentDraft(account: string) {
   try {
     const id = sessionStorage.getItem(recentKey(account));

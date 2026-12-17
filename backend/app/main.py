@@ -14,6 +14,7 @@ from .admin.authoring_bank import ImportedQuestionBank
 from .admin.authoring_bank import router as authoring_bank_router
 from .admin.evaluation import router as evaluation_router
 from .admin.four_stage import router as four_stage_router
+from .admin.home import router as examiner_home_router
 from .admin.overview import router as overview_router
 from .admin.rooms import router as examiner_rooms_router
 from .admin.router import AuthState, current_session, router
@@ -128,6 +129,7 @@ def create_app(
     app.include_router(evaluation_router)
     app.include_router(stage_evaluation_router)
     app.include_router(examiner_rooms_router)
+    app.include_router(examiner_home_router)
     app.include_router(authoring_router)
     app.include_router(authoring_bank_router)
     app.include_router(four_stage_router)

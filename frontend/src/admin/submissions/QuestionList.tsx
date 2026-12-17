@@ -75,8 +75,9 @@ function QuestionDetail({ item, onExpired, block, records }: {
     if (!key) return;
     let active = true;
     const path = 'questions/' + encodeURIComponent(key) + '/versions/' + encodeURIComponent(version);
-    void request<Detail>(path).then(value => {
-      if (!active) return;
+    // A closed or immediately superseded preview must not consume a version read.
+    void Promise.resolve().then(() => active ? request<Detail>(path) : null).then(value => {
+      if (!active || value === null) return;
       if (value.question_version_id !== version || value.question_id !== key || value.import_status !== status) {
         throw new ApiError(409, '题目或准备状态已更新，请刷新题库后重新选择。');
       }

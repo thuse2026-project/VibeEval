@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import RoomList from './RoomList';
 import RoomComposer from './RoomComposer';
 import RoomResult from './RoomResult';
-import { composeUrl, loadDraft, removeDraft, roomsPath, saveDraft, type PaperDraft } from './paperDraft';
+import { loadDraft, removeDraft, roomsPath, startDraft } from './paperDraft';
 import { saveRoomView, type RoomMeta, type RoomProps, type Creation } from './roomModel';
 import './examiner-rooms.css';
 
@@ -17,18 +17,12 @@ export default function ExaminerRooms({ roomId, ...props }: RoomProps & { roomId
   useEffect(() => { window.scrollTo(0, 0); }, [id, roomId]);
 
   function start(custom: boolean, current: RoomMeta) {
-    const nextId = crypto.randomUUID();
-    const next: PaperDraft = {
-      name: '', expiry: '', requestKey: crypto.randomUUID(), fixed: !custom,
-      templateVersion: current.current_template?.version,
-      selection: { items: [], sameRepository: null },
-    };
     try {
-      saveDraft(account, nextId, next);
+      const url = startDraft(account, custom, current.current_template?.version);
       setError('');
       setMeta(current);
       setCreated(null);
-      onNavigate(composeUrl(nextId, 'public'), !!id);
+      onNavigate(url, !!id);
     } catch (e) { setError((e as Error).message); }
   }
 
