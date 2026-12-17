@@ -22,7 +22,7 @@ from test_question_authoring import ROOT, skill_packer
 
 from app.admin.authoring_package import question_version_id, read_package
 from app.admin.paper_binding import save_binding
-from app.exam_flow.tinydb_materials import text_question
+from app.exam_flow.tinydb_materials import review_question, text_question
 from app.exam_flow.types import PublicQuestion, digest
 from app.grading.paper_rules import AnswerCriterion, PaperRule
 from examples import r2_exam
@@ -32,23 +32,28 @@ MANUAL = REPO / "docs/opencode-authoring/phase0/manual.md"
 COMMIT = "edff96aeb2616402e9489d46e90a592c05565621"
 
 
-def package(task, source):
+def package(task, source, *, release=None, kind="repository_understanding"):
     with tempfile.TemporaryDirectory() as directory:
         document = Path(directory) / "QUESTION.md"
         document.write_bytes(source.read_text(encoding="utf-8").encode())
         output = document.with_suffix(".zip")
+        materials = None
+        if release is not None:
+            materials = Path(directory) / "materials"
+            materials.mkdir()
+            (materials / "vibeeval-release.json").write_bytes(release)
         skill_packer().pack(
             SimpleNamespace(
                 task=task,
                 item="q1",
-                kind="repository_understanding",
+                kind=kind,
                 title=document.read_text(encoding="utf-8")
                 .splitlines()[0]
                 .removeprefix("# "),
                 repository="msiemens/tinydb",
                 version=COMMIT,
                 question=document,
-                materials=None,
+                materials=materials,
                 output=output,
             )
         )
@@ -56,9 +61,28 @@ def package(task, source):
 
 
 def prepare(document):
-    # Our two test documents have a deliberately restricted layout.
+    # The reviewed lab documents have a deliberately restricted layout.
     def section(name):
         return document.split("## " + name + "\n", 1)[1].split("\n## ", 1)[0].strip()
+
+    if "题型：代码审阅" in document.split("\n## ", 1)[0]:
+        reading = PublicQuestion(
+            id="inspect", title="阅读源码", body=section("阶段一公开材料")
+        )
+        report = review_question(section("阶段二公开材料")).model_dump(mode="json")
+        rows = re.findall(
+            r"^- (R\d+\.\w+) \| (\d+) \| (.+)$", section("私有评分与验证"), re.M
+        )
+        criteria = tuple(
+            AnswerCriterion(
+                key=key, maximum=int(points), label=body, answer_id=report["id"]
+            )
+            for key, points, body in rows
+        )
+        return {
+            "inspect": [reading.model_dump(mode="json")],
+            "review": [report],
+        }, PaperRule(questions_sha256=digest([report]), criteria=criteria)
 
     reading = PublicQuestion(
         id="explore", title="仓库探索", body=section("阶段一公开材料")

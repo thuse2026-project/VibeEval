@@ -43,6 +43,48 @@ def check():
     assert table._next_id is None and table.insert({}) == 1
     print("IDs, removal, explicit insert, duplicate rejection, truncate passed")
 
+    class CountingStorage(MemoryStorage):
+        writes = 0
+
+        def write(self, data):
+            self.writes += 1
+            super().write(data)
+
+    # Each scenario uses a new database. A retry, however, must be on the
+    # same instance: _next_id can advance even if the storage write did not.
+    for batch, ids, next_id in (
+        ([{}, {}, {}], [1, 2, 3], 4),
+        ([{}, Document({}, doc_id=8), {}], [1, 8, 9], 10),
+    ):
+        fresh = TinyDB(storage=CountingStorage)
+        target = fresh.table("test")
+        assert target.insert_multiple(batch) == ids
+        assert target._next_id == next_id and fresh.storage.writes == 1
+        assert fresh.storage.read() == {"test": {str(i): {} for i in ids}}
+    for batch, message, next_id, retry in (
+        ([{}, None], "Document is not a Mapping", 2, 2),
+        (
+            [Document({}, doc_id=8), Document({}, doc_id=8)],
+            "Document with ID 8 already exists",
+            None,
+            1,
+        ),
+    ):
+        fresh = TinyDB(storage=CountingStorage)
+        target = fresh.table("test")
+        try:
+            target.insert_multiple(batch)
+        except ValueError as error:
+            assert str(error) == message
+        else:
+            raise AssertionError("invalid batch accepted")
+        assert fresh.storage.writes == 0 and fresh.storage.read() is None
+        assert target._next_id == next_id
+        assert target.insert_multiple([{}]) == [retry]
+        assert fresh.storage.writes == 1
+        assert fresh.storage.read() == {"test": {str(retry): {}}}
+        print(message, "no write, next", next_id, "same-table retry", retry)
+
     def condition(doc):
         calls.append(1)
         return True
