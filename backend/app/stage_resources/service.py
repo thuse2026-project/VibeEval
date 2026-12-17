@@ -701,7 +701,12 @@ class StageResources:
             ):
                 if command is not None:
                     raise FlowError("TEST_COMMAND_FIXED", 422)
-                command = 'python -m unittest discover -s tests -p "test_*.py" -v'
+                filename = (
+                    "test_public.py"
+                    if state.stage.definition.public_test_profile == "python_calls_v1"
+                    else "test_*.py"
+                )
+                command = f'python -m unittest discover -s tests -p "{filename}" -v'
         if (
             not isinstance(command, str)
             or not command.strip()

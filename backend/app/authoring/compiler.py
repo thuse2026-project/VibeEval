@@ -112,7 +112,7 @@ def worker_contract(coding):
                 four_worker.TextSuggestion if coding else four_worker.AnswerSuggestion
             ).model_json_schema()
         ),
-        "process": PROCESS if coding else [],
+        "process": [list(step) for step in PROCESS] if coding else [],
     }
 
 

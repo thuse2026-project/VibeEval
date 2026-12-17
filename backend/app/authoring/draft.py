@@ -69,12 +69,32 @@ class Mark(Strict):
     evidence_required: bool = False
 
 
+class Finding(Strict):
+    location: Detail
+    trigger: Detail
+    actual: Detail
+    expected: Detail
+    cause: Detail
+
+    @model_validator(mode="after")
+    def concise(self):
+        if sum(len(part) for part in self.model_dump().values()) > 1200:
+            raise ValueError("每条试考发现最多 1200 字符")
+        return self
+
+
 class Question(Strict):
     title: Title
     body: Body
     reference: Body
-    marks: list[Mark] = Field(min_length=1, max_length=10)
+    sample: str | None = Field(
+        None, min_length=1, max_length=1500, exclude_if=lambda v: v is None
+    )
+    marks: list[Mark] = Field(min_length=1, max_length=20)
     checks: list[Scenario] = Field(default_factory=list, max_length=8)
+    findings: list[Finding] = Field(
+        default_factory=list, max_length=5, exclude_if=lambda v: not v
+    )
 
 
 def required(kind):
@@ -130,7 +150,9 @@ class Draft(Strict):
             or (checks and self.coding)
         ):
             raise ValueError("文字题核验项需唯一，编程题使用客观测试")
-        for q in self.questions:
+        for index, q in enumerate(self.questions, 1):
+            if q.findings and self.kind != "code_review":
+                raise ValueError("只有代码审阅使用结构化报告")
             if (
                 q.body in self.first
                 or q.reference in public
@@ -141,7 +163,16 @@ class Draft(Strict):
                 len({m.key for m in q.marks}) != len(q.marks)
                 or sum(m.points for m in q.marks) != points
             ):
-                raise ValueError("请核对分项编号及总分")
+                total = sum(m.points for m in q.marks)
+                missing = (
+                    "。须补齐该小问的 findings 试考报告数组"
+                    if self.kind == "code_review" and not q.findings
+                    else ""
+                )
+                raise ValueError(
+                    f"第 {index} 问各评分键必须唯一，合计 {total} 分，应为 {points} 分"
+                    + missing
+                )
             for m in q.marks:
                 if (
                     not set(m.refs) <= self.sources.keys()
@@ -152,3 +183,32 @@ class Draft(Strict):
                 ):
                     raise ValueError("评分依据需要引用本题的简短证据")
         return self
+
+
+def apply_coding_rules(doc):
+    """Compute the platform-owned fields for a new revision, never on archive reads."""
+    if not doc.coding:
+        return doc
+    plan = doc.tests
+    visible = [c for c in plan.criteria if c.public]
+    total = sum(c.max for c in visible)
+    cap = (
+        f"有核心项未通过时总分上限 {plan.failure_cap} 分。"
+        if plan.failure_cap is not None
+        else "未启用额外封顶。"
+    )
+    doc.fields["C5"] = FieldValue(
+        source="默认",
+        value=(
+            f"客观测试共 {len(plan.criteria)} 项 70 分，公开 {len(visible)} 项计 {total} 分，"
+            f"非公开 {len(plan.criteria)-len(visible)} 项计 {70-total} 分。逐项判据、预期及权重见私有测试表。{cap}"
+            "冻结问答每问 10 分，具体给分条件和源码依据见对应私有评分项。本人证据由评分时核对操作记录或冻结文件。"
+            "过程 10 分，方向选择 3 分、独立判断 4 分、验证反馈 3 分。仅在编程阶段提供公开用例，私有测试、评分依据与参考实现不下发。"
+        ),
+    )
+    for q, key in zip(doc.questions, ("check", "coverage"), strict=True):
+        mark = next((m for m in q.marks if m.key == key), None)
+        if not mark:
+            raise ValueError("请补齐冻结问答中需要本人证据的评分项 " + key)
+        mark.evidence_required = True
+    return doc

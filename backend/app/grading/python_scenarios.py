@@ -17,18 +17,36 @@ from app.stage_resources.types import safe_path
 PROFILE = "python_calls_v1"
 PUBLIC_PATH = "tests/test_public.py"
 NAME = r"[A-Za-z][A-Za-z0-9_]{0,63}"
-TARGET = rf"^(?:{NAME}(?:\.{NAME})+|\${NAME}\.{NAME}|len|list)$"
+TARGET = rf"^(?:{NAME}(?:\.{NAME})+|\${NAME}\.{NAME}|len|list|tuple|dict|getitem|type_name|hashable)$"
 
-OBSERVE = r"""
+_PRELUDE = r"""
 import importlib
 import json
 def observe(steps):
     values={}
     result=[]
     def lookup(name):
-        if name in ("len","list"):
+"""
+# Keep the original protocol byte-for-byte for archived phase-0 papers.
+_BASIC = r"""        if name in ("len","list"):
             return len if name=="len" else list
-        parent,attr=name.rsplit(".",1)
+"""
+_EXTENDED = r"""        if name in ("len","list","tuple"):
+            return {"len":len,"list":list,"tuple":tuple}[name]
+        if name=="getitem":
+            return lambda value,key:value[key]
+        if name=="type_name":
+            return lambda value:type(value).__name__
+        if name=="hashable":
+            def check(value):
+                try:
+                    hash(value)
+                except TypeError:
+                    return False
+                return True
+            return check
+"""
+_BODY = r"""        parent,attr=name.rsplit(".",1)
         obj=values[parent[1:]] if name.startswith("$") else importlib.import_module(parent)
         return getattr(obj,attr)
     def resolve(x):
@@ -55,7 +73,12 @@ def observe(steps):
     return {"observations":result}
 """
 
-DRIVER = OBSERVE + r"""
+_MAPPING = r"""        if name=="dict":
+            return dict
+"""
+OBSERVE = _PRELUDE + _MAPPING + _EXTENDED + _BODY
+_PREVIOUS = (_PRELUDE + _EXTENDED + _BODY, _PRELUDE + _BASIC + _BODY)
+_PROTOCOL = r"""
 import contextlib,sys
 sys.path.insert(0,"/workspace")
 for line in sys.stdin:
@@ -69,6 +92,13 @@ for line in sys.stdin:
             raise ValueError("unexpected method")
     print(json.dumps({"id":call["id"],"value":value},allow_nan=False),flush=True)
 """
+
+
+DRIVER = OBSERVE + _PROTOCOL
+_DRIVERS = {
+    hashlib.sha256((s + _PROTOCOL).encode()).hexdigest(): s + _PROTOCOL
+    for s in (OBSERVE, *_PREVIOUS)
+}
 
 
 class Strict(BaseModel):
@@ -100,14 +130,16 @@ def validate_refs(item, names, modules):
 def check_target(target, names, modules):
     if not isinstance(target, str) or not re.fullmatch(TARGET, target):
         raise ValueError("invalid callable")
-    if target in ("len", "list"):
+    if target in ("len", "list", "tuple", "dict", "getitem", "type_name", "hashable"):
         return
     module = target.rsplit(".", 1)[0]
     if module.startswith("$"):
         if module[1:] not in names:
             raise ValueError("unknown receiver")
     elif module not in modules:
-        raise ValueError("module not in workspace")
+        raise ValueError(
+            f"module not in workspace: {module}。只能使用仓库文件对应的模块，不能直接引用标准库或 builtins。"
+        )
 
 
 def encode(value):
@@ -145,8 +177,11 @@ class Scenario(Strict):
         }
         names = set()
         for step in self.steps:
-            check_target(step.target, names, modules)
-            validate_refs([step.args, step.kwargs], names, modules)
+            try:
+                check_target(step.target, names, modules)
+                validate_refs([step.args, step.kwargs], names, modules)
+            except ValueError as exc:
+                raise ValueError(f"{self.key} 调用 {step.target}: {exc}") from None
             if step.store:
                 if step.store in names:
                     raise ValueError("duplicate reference")
@@ -168,20 +203,22 @@ class Plan(Strict):
     @model_validator(mode="after")
     def weights(self):
         rows = self.criteria
+        total = sum(c.max for c in rows)
+        if total != 70:
+            weights = "+".join(str(c.max) for c in rows)
+            raise ValueError(f"测试分值合计 {weights}={total}，需要 70，请调整 max。")
+        if len({c.key for c in rows}) != len(rows):
+            raise ValueError("测试 key 不能重复")
+        if len({encode([s.model_dump() for s in c.steps]) for c in rows}) != len(rows):
+            raise ValueError("不同检查必须使用不同 steps，其中有两组完全相同")
         if (
-            sum(c.max for c in rows) != 70
-            or len({c.key for c in rows}) != len(rows)
-            or not any(c.public for c in rows)
-            or all(c.public for c in rows)
-            or not any(c.regression for c in rows)
+            not any(c.regression for c in rows)
             or not any(c.core and c.public for c in rows)
             or any(c.core and c.regression for c in rows)
             or not any(not c.public and not c.regression for c in rows)
-            or len({encode([s.model_dump() for s in c.steps]) for c in rows})
-            != len(rows)
         ):
             raise ValueError(
-                "need distinct public, private and regression cases worth 70"
+                "至少一项 public 同时为 core、一项非 public 且非 regression、一项 regression。regression 不能设 core。"
             )
         if self.failure_cap is not None and (
             not self.cap_basis.strip() or not any(c.core for c in rows)
@@ -190,7 +227,7 @@ class Plan(Strict):
         return self
 
 
-def public_script(plan):
+def _discovery_module(plan, observer=OBSERVE):
     examples = {
         c.key: ([step.model_dump() for step in c.steps], c.expected)
         for c in plan.criteria
@@ -198,7 +235,7 @@ def public_script(plan):
     }
     return (
         '"""Published examples. Hidden results are calculated separately."""\n'
-        + OBSERVE
+        + observer
         + "\nimport unittest\n"
         + f"EXAMPLES=json.loads({encode(examples)!r})\n"
         + "class Published(unittest.TestCase):\n"
@@ -209,7 +246,32 @@ def public_script(plan):
     )
 
 
-def build(plan, baseline, writable, image, task_version):
+def public_script(plan, observer=OBSERVE):
+    # Direct execution from a candidate terminal must run tests too. Discovery
+    # imports this module with a different name and already has the repo on sys.path.
+    return _discovery_module(plan, observer) + (
+        "\nif __name__ == '__main__':\n"
+        "    import os, sys\n"
+        "    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\n"
+        "    unittest.main()\n"
+    )
+
+
+def driver_for(plan, script, archived):
+    if script == public_script(plan):
+        return DRIVER
+    if archived:
+        for observer in _PREVIOUS:
+            if script in (
+                public_script(plan, observer),
+                _discovery_module(plan, observer),
+            ):
+                return observer + _PROTOCOL
+    raise ValueError("invalid published workspace")
+
+
+def build(plan, baseline, writable, image, task_version, *, archived=False):
+    driver = driver_for(plan, baseline.get(PUBLIC_PATH), archived)
     if (
         not re.fullmatch("sha256:[a-f0-9]{64}", image)
         or not 1 <= len(baseline) <= 200
@@ -218,7 +280,6 @@ def build(plan, baseline, writable, image, task_version):
         or len(set(writable)) != len(writable)
         or not set(writable) <= set(baseline)
         or PUBLIC_PATH in writable
-        or baseline.get(PUBLIC_PATH) != public_script(plan)
     ):
         raise ValueError("invalid published workspace")
     for case in plan.criteria:
@@ -226,7 +287,7 @@ def build(plan, baseline, writable, image, task_version):
     data = {
         "profile": PROFILE,
         "rule_version": PROFILE,
-        "driver_sha256": hashlib.sha256(DRIVER.encode()).hexdigest(),
+        "driver_sha256": hashlib.sha256(driver.encode()).hexdigest(),
         "task_version": task_version,
         "images": [image],
         "baseline": baseline,
@@ -248,6 +309,7 @@ def matches(rule, expected):
             rule["writable"],
             rule["images"][0],
             rule["task_version"],
+            archived=True,
         )
         return actual == rule and rule[
             "fingerprint"
@@ -258,7 +320,7 @@ def matches(rule, expected):
         return False
 
 
-def compare(channel, rule):
+def compare(channel, rule, audit=None):
     groups = []
     for case in rule["criteria"]:
         response = channel.call("observe", "case", steps=case["steps"])
@@ -282,6 +344,8 @@ def compare(channel, rule):
             )
         ):
             raise ValueError("invalid observation")
+        if audit is not None:
+            audit(case["key"], response)
         passed = encode(response) == encode({"observations": case["expected"]})
         groups.append(
             {
@@ -304,7 +368,7 @@ def compare(channel, rule):
     }
 
 
-def evaluate(files, rule, image, docker_url):
+def evaluate(files, rule, image, docker_url, *, audit=None):
     if (
         not matches(rule, rule.get("fingerprint"))
         or rule["images"] != [image]
@@ -316,8 +380,8 @@ def evaluate(files, rule, image, docker_url):
         rule,
         image,
         docker_url,
-        runner=lambda channel: compare(channel, rule),
-        worker=DRIVER,
+        runner=lambda channel: compare(channel, rule, audit),
+        worker=_DRIVERS[rule["driver_sha256"]],
     )
 
 
@@ -359,4 +423,19 @@ def controls(plan, results):
         or not baseline < partial < reference
         or not (keys - partial) - regressions
     ):
-        raise ValueError("controls do not distinguish the implementations")
+        details = []
+        for problem, names in (
+            ("参考实现未通过", keys - reference),
+            ("基线回归失败", regressions - baseline),
+            ("基线已通过核心", core & baseline),
+            ("部分实现破坏了已有行为", baseline - partial),
+        ):
+            if names:
+                details.append(problem + "、".join(sorted(names)))
+        if not partial - baseline:
+            details.append("部分实现没有新增通过项")
+        if not (keys - partial) - regressions:
+            details.append("部分实现已通过全部非回归项")
+        raise ValueError(
+            "controls do not distinguish the implementations。" + "。".join(details)
+        )

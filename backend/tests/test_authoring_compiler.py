@@ -4,8 +4,12 @@ import copy
 import hashlib
 import io
 import json
+import subprocess
+import sys
 import tarfile
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
@@ -105,6 +109,100 @@ def compile_data(data, files=FILES):
             {"partial": "a" * 64, "reference": "b" * 64} if draft.coding else {}
         ),
     )
+
+
+class PublicRunnerTests(unittest.TestCase):
+    def test_observe_mutation_on_same_container(self):
+        namespace = {}
+        exec(scoring.OBSERVE, namespace)
+        observe = namespace["observe"]
+        ref = {"$ref": "scores"}
+        steps = [
+            dict(target="dict", args=[{"a": 1}], store="scores"),
+            dict(target="$scores.update", args=[{"b": 2}]),
+            dict(target="getitem", args=[ref, "b"]),
+            dict(target="type_name", args=[ref]),
+            dict(target="hashable", args=[ref]),
+            dict(target="getitem", args=[ref, "missing"]),
+        ]
+        expected = [
+            {"value": None},
+            {"value": 2},
+            {"value": "dict"},
+            {"value": False},
+            {"raised": "KeyError"},
+        ]
+        case = scoring.Scenario(
+            key="updates", name="原地变化", steps=steps, expected=expected
+        )
+        case.check_modules(FILES)
+        self.assertEqual(observe(steps), {"observations": expected})
+
+    def test_discovery_and_direct_entrypoint_collect_real_examples(self):
+        plan = Draft.model_validate(example("feature_extension")).tests
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            module = root / scoring.PUBLIC_PATH
+            module.parent.mkdir()
+            module.write_text(scoring.public_script(plan), encoding="utf8")
+            for correct in (False, True):
+                (root / "maths.py").write_text(
+                    FILES["maths.py"] if correct else "def inc(x): return x",
+                    encoding="utf8",
+                )
+                for args in (
+                    [scoring.PUBLIC_PATH, "-v"],
+                    [
+                        "-m",
+                        "unittest",
+                        "discover",
+                        "-s",
+                        "tests",
+                        "-p",
+                        "test_public.py",
+                        "-v",
+                    ],
+                ):
+                    with self.subTest(args=args, correct=correct):
+                        result = subprocess.run(
+                            [sys.executable, "-E", "-B", *args],
+                            cwd=tmp,
+                            timeout=10,
+                            capture_output=True,
+                        )
+                        self.assertIn(b"Ran 1 test", result.stderr)
+                        self.assertEqual(result.returncode, 0 if correct else 1)
+
+    def test_frozen_driver_versions_dispatch_only_from_trusted_registry(self):
+        plan = Draft.model_validate(example("feature_extension")).tests
+        digests = [
+            "242acd0fc97e8d302e896f809985d20cdb67ce497d81d9ddfd839682323f9de0",
+            "1778c256c007a7b19e2322b40c438bdfd50ee9b10ac71683eaefd72a3bdf59a0",
+        ]
+        for previous, seal in zip(scoring._PREVIOUS, digests, strict=True):
+            for script in (
+                scoring.public_script(plan, previous),
+                scoring._discovery_module(plan, previous),
+            ):
+                baseline = {**FILES, scoring.PUBLIC_PATH: script}
+                args = (plan, baseline, ["maths.py"], IMAGE, "archive")
+                with self.assertRaises(ValueError):
+                    scoring.build(*args)
+                rule = scoring.build(*args, archived=True)
+                self.assertEqual(rule["driver_sha256"], seal)
+                self.assertTrue(scoring.matches(rule, rule["fingerprint"]))
+                with patch.object(scoring.datasette, "evaluate") as evaluate:
+                    scoring.evaluate(list(baseline), rule, IMAGE, "unused")
+                    self.assertEqual(
+                        hashlib.sha256(
+                            evaluate.call_args.kwargs["worker"].encode()
+                        ).hexdigest(),
+                        seal,
+                    )
+                rule["driver_sha256"] = "0" * 64
+                self.assertFalse(scoring.matches(rule, rule["fingerprint"]))
+                with self.assertRaises(ValueError):
+                    scoring.driver_for(plan, script + "# changed", True)
 
 
 class CompilerTests(unittest.TestCase):

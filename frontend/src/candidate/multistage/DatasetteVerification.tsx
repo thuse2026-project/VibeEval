@@ -84,13 +84,12 @@ export function hasDatasetteVerification(task: string) {
   return Object.hasOwn(scenarios, task)
 }
 
-const testCommand = 'cd /workspace && python -m unittest discover -s tests -p "test_*.py" -v'
-
-export function DatasetteVerification({ task, phaseId, serverTest, hasRegressionFile, disabled, flush, openTerminal, openFile, onRunningChange, panel }: {
+export function DatasetteVerification({ task, phaseId, serverTest, publicOnly, hasRegressionFile, disabled, flush, openTerminal, openFile, onRunningChange, panel }: {
   panel?: { open: boolean; show: () => void }
   phaseId: string
   task: string
   serverTest: boolean
+  publicOnly?: boolean
   hasRegressionFile: boolean
   disabled: boolean
   flush: () => Promise<void>
@@ -98,6 +97,7 @@ export function DatasetteVerification({ task, phaseId, serverTest, hasRegression
   openFile: (path: string) => void
   onRunningChange: (running: boolean) => void
 }) {
+  const testCommand = 'cd /workspace && python -m unittest discover -s tests -p "' + (publicOnly ? 'test_public.py' : 'test_*.py') + '" -v'
   const [status, setStatus] = useState('')
   const [copying, setCopying] = useState(false)
   const [running, setRunning] = useState(false)

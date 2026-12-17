@@ -243,8 +243,8 @@ function CodeStage({ state, modelReady, refresh, remaining }: {
         {!taskDocument && <pre>{question || '正在读取题目…'}</pre>}
       </div>}
       verification={serverTest || hasDatasetteVerification(legacyTask) ? (openTerminal, selectFile, panel) =>
-        <DatasetteVerification panel={panel} phaseId={phase} task={legacyTask} serverTest={serverTest}
-          hasRegressionFile={!serverTest || files.some(file => file.path === 'tests/test_candidate.py' && !file.readonly)}
+        <DatasetteVerification panel={panel} phaseId={phase} task={legacyTask} serverTest={serverTest} publicOnly={profile === 'python_calls_v1'}
+          hasRegressionFile={!serverTest || (profile !== 'python_calls_v1' && files.some(file => file.path === 'tests/test_candidate.py' && !file.readonly))}
           disabled={locked || !terminalAvailable}
           flush={() => queue.flush()} openTerminal={openTerminal} openFile={selectFile} onRunningChange={setTestRunning} /> : undefined}
       agentScope={remaining > 0 && state.capabilities.includes('use_agent') ? phase : null}
