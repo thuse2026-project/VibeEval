@@ -144,6 +144,70 @@ test('first online question opens directly in setup and saving reveals the task 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
 });
 
+test('a failed validation can target one wrong question without rewriting a correct blind disagreement', async ({ page }) => {
+  await setup(page);
+  const id = 'author_' + 'e'.repeat(32);
+  const item = { task_id: id, item_key: 'q1', title: '返回值', stage: 'draft', status: 'failed',
+    kind: 'repository_understanding', revision: 7 };
+  const issues = [{ question: 2, revise: true, message: '第 2 问的预期不符' },
+    { question: 2, revise: true, message: '第 2 问的另一个检查也不符' },
+    { question: 3, revise: false, message: '第 3 问的草稿预期与实测一致' }];
+  const requests = [];
+  await page.route('**/api/v1/admin/r2/authoring/' + id + '/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'POST') {
+      requests.push({ path, ...route.request().postDataJSON() });
+      return route.fulfill({ status: 409, json: { detail: '测试拦截' } });
+    }
+    if (path.endsWith('/studio')) return route.fulfill({ json: { id, items: [item],
+      usage: { requests: 0, input: 0, cached: 0, output: 0 }, active: null, sequence: 0 } });
+    if (path.endsWith('/sources')) return route.fulfill({ json: { sources: [] } });
+    if (path.endsWith('/drafts/q1')) return route.fulfill({ json: { ...item, history: [],
+      content: { goal: '分析', conversation: [], proposal: { id: 'approved', phases: [] }, decision: { text: '修订' },
+        scope: { repository: 'demo', version: '12345678', files: [], writable: [] },
+        document: { questions: [1, 2, 3].map(n => ({ title: '小问 ' + n })) },
+        preliminary: issues.length ? { verdict: '通过' } : undefined },
+      validation_issues: issues, feedback: issues.length ? '旧的报错' : undefined,
+      job: issues.length ? { revision: 7, status: 'failed', action: 'validate', step: 'observe', error_code: 'DISAGREEMENT' } :
+        { revision: 7, status: 'failed', action: 'draft', step: 'draft', error_code: 'MODEL_UNAVAILABLE' } } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/admin/r2/authoring/' + id + '/studio?item=q1');
+  const fix = page.getByRole('button', { name: '按实测修订第 2 问' });
+  await expect(fix).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('第 3 问的草稿预期与实测一致');
+  await expect(page.getByRole('alert')).not.toContainText('旧的报错');
+  const editor = page.getByRole('textbox', { name: '要求 Agent 修订' });
+  await editor.fill('先保留这行要求');
+  await expect(fix).toBeDisabled();
+  await editor.clear();
+  await fix.click();
+  await expect.poll(() => requests.length).toBe(1);
+  expect(requests[0]).toMatchObject({ revision: 7, question: 2, action: 'draft', decision_id: 'approved',
+    confirm: true, path: '/api/v1/admin/r2/authoring/' + id + '/drafts/q1/decisions/approved/answer' });
+  issues.splice(0, 2);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await expect(page.getByRole('button', { name: /按实测修订/ })).toHaveCount(0);
+  await page.getByRole('button', { name: '重新独立核验' }).click();
+  await expect.poll(() => requests.length).toBe(2);
+  expect(requests[1]).toMatchObject({ revision: 7, action: 'validate' });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  issues.splice(0);
+  await page.reload();
+  await expect(page.getByRole('button', { name: '按要求修订' })).toBeDisabled();
+  await page.getByRole('combobox', { name: '修订范围' }).selectOption('2');
+  const resume = page.getByRole('button', { name: '继续修订第 2 问' });
+  await expect(resume).toBeVisible();
+  await editor.fill('使用本轮新要求');
+  await expect(resume).toHaveCount(0);
+  await editor.clear();
+  await resume.click();
+  await expect.poll(() => requests.length).toBe(3);
+  expect(requests[2]).toMatchObject({ revision: 7, action: 'draft', question: 2, confirm: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+});
+
 test('examiner navigation and long labels fit all themes and narrow screens', async ({ page }) => {
   await setup(page);
   await page.goto('/admin/r2');

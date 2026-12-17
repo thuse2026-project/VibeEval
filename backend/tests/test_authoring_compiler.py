@@ -446,6 +446,69 @@ class ObservationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 scoring.controls(plan, invalid)
 
+    def test_conflicts_separate_blind_error_from_incorrect_draft_without_exposing_guesses(
+        self,
+    ):
+        data = example()
+        for i in range(2):
+            data["questions"][i]["checks"] = [
+                dict(
+                    key="calc" + str(i),
+                    name="输出",
+                    steps=[dict(target="maths.inc", args=[i])],
+                    expected=[dict(value=i + 1)],
+                )
+            ]
+        doc = Draft.model_validate(data)
+        cases = [q.checks[0] for q in doc.questions[:2]]
+        report = dict(
+            status="completed",
+            checks=[
+                dict(
+                    key=c.key,
+                    plan=digest(c.model_dump()),
+                    actual=[dict(value=v)],
+                    matches=i == 1,
+                )
+                for i, (c, v) in enumerate(zip(cases, [True, 2], strict=True))
+            ],
+        )
+        blind = {c.key: [dict(value="incorrect private guess")] for c in cases}
+        issues = verification.revision_issues(doc, report, blind)
+        self.assertEqual(
+            [(v["question"], v["revise"]) for v in issues], [(1, True), (2, False)]
+        )
+        self.assertIn("预期 1，实测 true", issues[0]["message"])
+        self.assertEqual(
+            verification.repair_values(issues, 1), {cases[0].key: [{"value": True}]}
+        )
+        self.assertFalse(verification.repair_values(issues, 2))
+        self.assertFalse(verification.repair_values(issues, None))
+        self.assertNotIn("incorrect private guess", str(issues))
+        with self.assertRaises(ValueError):
+            verification.compare_independent(cases, report, blind)
+        candidate = doc.model_dump(mode="json")
+        verification.require_correction(candidate, issues, 2)
+        candidate["questions"][0]["checks"][0]["key"] = "renamed"
+        with self.assertRaises(ValueError):
+            verification.require_correction(candidate, issues, None)
+        candidate["questions"][0]["checks"][0]["expected"] = [{"value": True}]
+        verification.require_correction(candidate, issues, None)
+        candidate["questions"][1]["checks"] = []
+        with self.assertRaises(ValueError):
+            verification.require_correction(candidate, issues, None)
+        secret = "ghp_" + "p" * 40
+        report["checks"][0]["actual"] = [dict(value=secret)]
+        self.assertNotIn(secret, str(verification.revision_issues(doc, report, blind)))
+        self.assertFalse(
+            verification.repair_values(
+                verification.revision_issues(doc, report, blind), 1
+            )
+        )
+        report["checks"][0]["plan"] = "tampered"
+        with self.assertRaises(ValueError):
+            verification.revision_issues(doc, report, blind)
+
     def test_disagreeing_or_missing_blind_answer_never_accepted(self):
         check = scoring.Scenario(
             key="simple",

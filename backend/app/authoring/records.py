@@ -727,6 +727,54 @@ def recent_runs(task):
     )
 
 
+def validation_issues(db, draft, snapshot):
+    """A failed drafting attempt adds a decision but leaves the tested material intact."""
+    if not snapshot.get("document") or draft.kind not in (
+        "repository_understanding",
+        "code_review",
+    ):
+        return []
+    base = db.scalar(
+        select(AuthoringRevision)
+        .where(
+            AuthoringRevision.task_id == draft.task_id,
+            AuthoringRevision.item_key == draft.item_key,
+            AuthoringRevision.revision <= draft.revision,
+            AuthoringRevision.reason != "decision",
+        )
+        .order_by(AuthoringRevision.revision.desc())
+        .limit(1)
+    )
+    if not base:
+        return []
+    run = db.scalar(
+        recent_runs(draft.task_id)
+        .where(
+            AuthoringRun.item_key == draft.item_key,
+            AuthoringRun.action == "validate",
+            AuthoringRun.revision == base.revision,
+            AuthoringRun.digest == base.digest,
+        )
+        .limit(1)
+    )
+    if not run or run.status != "failed" or run.error_code != "DISAGREEMENT":
+        return []
+    original = get_snapshot(db, draft, base.revision)
+    if any(digest(original[k]) != digest(snapshot[k]) for k in ("document", "scope")):
+        return []
+    from app.authoring.verification import revision_issues
+
+    try:
+        return revision_issues(
+            Draft.model_validate(snapshot["document"]),
+            run.checkpoint.get("observations"),
+            run.checkpoint.get("predictions"),
+        )
+    except ValueError:
+        # Incomplete legacy evidence is never a basis for suggesting a correction.
+        return []
+
+
 def current(db, draft):
     latest = db.scalar(
         recent_runs(draft.task_id)
@@ -794,6 +842,15 @@ def current(db, draft):
         from app.authoring.compiler import public
 
         result["preview"] = public(Draft.model_validate(snapshot["document"]))
+        if latest and latest.status == "failed" and latest.revision == draft.revision:
+            issues = validation_issues(db, draft, snapshot)
+            if issues:
+                result["validation_issues"] = [
+                    {key: issue[key] for key in ("question", "revise", "message")}
+                    for issue in issues
+                ]
+                if latest.error_code == "DISAGREEMENT":
+                    result["feedback"] = "\n".join(v["message"] for v in issues)[:1600]
     return result
 
 

@@ -118,16 +118,12 @@ def verify_behavior(agent, compiled, files):
     )
     lease.save(observations=report, predictions=predictions, blind=receipt)
     try:
-        verification.compare_independent(checks, report, predictions)
+        issues = verification.revision_issues(doc, report, predictions)
     except ValueError as exc:
-        detail = str(exc)
-        for row in report.get("checks", []):
-            key = row["key"]
-            if not row["matches"] or scenarios.encode(
-                row["actual"]
-            ) != scenarios.encode(predictions[key]):
-                detail += f"。{key} 实测 {prompts.json_text(row['actual'])[:350]}，独立推演 {prompts.json_text(predictions[key])[:350]}"
-        raise Rejected("DISAGREEMENT", detail[:1600]) from None
+        raise Rejected("DISAGREEMENT", str(exc)) from None
+    if issues:
+        detail = "\n".join(issue["message"] for issue in issues)
+        raise Rejected("DISAGREEMENT", detail[:1600])
     return {
         "mode": "observations",
         "results": report,

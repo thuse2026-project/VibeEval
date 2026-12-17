@@ -10,7 +10,7 @@ import docker
 import httpx
 from fastapi import HTTPException
 
-from app.authoring import jobs, prompts, records
+from app.authoring import jobs, prompts, records, verification
 from app.authoring.agent import Agent, inputs
 from app.authoring.opencode import MODEL, RunError
 from app.llm.config import LLMSettings
@@ -150,9 +150,10 @@ def compose(agent):
             question = subject.checkpoint.get("question")
             controls = None
             tests = None
-            notes = data.get("advice") or subject.checkpoint.get(
-                "feedback_for_revision"
-            )
+            issues = subject.checkpoint.get("revision_issues", [])
+            notes = subject.checkpoint.get("feedback_for_revision")
+            if not issues:
+                notes = data.get("advice") or notes
             if not question and data["kind"] in ("feature_extension", "bug_fix"):
                 tests, tests_receipt = agent.ask(
                     "design_tests",
@@ -174,18 +175,25 @@ def compose(agent):
                 data["control_receipts"] = dict(
                     tests=tests_receipt, edits=edits_receipt
                 )
-            result, receipt = agent.ask(
-                "draft",
-                "author",
-                prompts.draft_prompt(data, question, notes, tests=tests),
-                lambda row: prompts.material(
+
+            def prepare(row):
+                document, variants = prompts.material(
                     data,
                     subject.files,
                     subject.reference,
                     question,
                     row,
                     controls=controls,
-                ),
+                    observed=verification.repair_values(issues, question),
+                )
+                verification.require_correction(document, issues, question)
+                return document, variants
+
+            result, receipt = agent.ask(
+                "draft",
+                "author",
+                prompts.draft_prompt(data, question, notes, tests=tests),
+                prepare,
                 lambda row: cited(row[0]["sources"]),
             )
             data.update(

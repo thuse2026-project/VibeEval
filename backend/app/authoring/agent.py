@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 
 from pydantic import ValidationError
 
-from app.authoring import opencode, prompts, records, sources
+from app.authoring import opencode, prompts, records, sources, verification
 from app.authoring.images import files_hash
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import RunError
@@ -55,9 +55,26 @@ def inputs(lease):
             if sources.summary(other) != scope["reference"]:
                 raise RunError("SOURCE_DIGEST")
             reference = sources.selected(other, scope["writable"])
-        return Inputs(
-            data, files, reference, deepcopy(draft.session), deepcopy(job.checkpoint)
-        )
+        checkpoint = deepcopy(job.checkpoint)
+        session = deepcopy(draft.session)
+        if lease.action == "draft" and data.get("document"):
+            target = checkpoint.get("question")
+            issues = [
+                issue
+                for issue in records.validation_issues(db, draft, data)
+                if not target or issue["question"] == target
+            ]
+            if issues:
+                # The accepted brief, decision, document and recent messages are
+                # already in the prompt. Do not replay earlier, disproved answers.
+                session = {}
+                checkpoint["revision_issues"] = issues
+                checkpoint["feedback_for_revision"] = {
+                    "stage": "observe",
+                    "issues": [issue["message"] for issue in issues],
+                    "observed": verification.repair_values(issues, target),
+                }
+        return Inputs(data, files, reference, session, checkpoint)
 
 
 def tool_name(action, target, files):

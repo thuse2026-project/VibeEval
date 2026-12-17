@@ -136,6 +136,11 @@
 .studio-preview-file,.studio-reference { padding-top:12px; }
 .studio .studio-reference input { flex:1; }
 .studio-problem { background:color-mix(in srgb,var(--danger) 6%,var(--surface)); padding:12px 16px; border-left:3px solid var(--danger); }
+.studio-checks > p,.studio-problem > p { margin-top:6px; overflow-wrap:anywhere; }
+.studio-checks > .studio-actions { margin-top:14px; }
+.studio-checks > p[data-revise] { padding-block:5px; }
+.studio-checks > p[data-revise=true] { border-left:2px solid var(--danger); padding-left:12px; }
+.studio-checks > p[data-revise=false] { color:var(--muted); }
 .studio > .studio-problem,.studio-setup .studio-problem { margin-bottom:15px; }
 .studio-problem strong,.studio [data-stage=failed],.studio [data-stage=blocked] { color:var(--danger); }
 .studio [data-stage=waiting],.studio [data-stage=review] { color:var(--warning); }

@@ -56,6 +56,7 @@ export type Proof = {
 };
 export type Detail = Item & {
   content: Content; sequence: number; release_enabled?: boolean; feedback?: string; job: Run | null; proof?: Proof;
+  validation_issues?: { question: number; revise: boolean; message: string }[];
   preview?: Record<string, { title: string; body: string; id: string }[]>;
   history: { revision: number; reason: string; created_at: number; digest: string }[];
 };

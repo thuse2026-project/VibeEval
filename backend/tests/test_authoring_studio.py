@@ -1,11 +1,12 @@
 """Deterministic studio API/queue regression tests. No model or runtime claims."""
 
 import io
+import json
 import os
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 from zipfile import ZipFile, ZipInfo
 
@@ -15,11 +16,22 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import select
+from test_authoring_compiler import example
 
-from app.authoring import agent, jobs, prompts, records, sources, trial, worker
+from app.authoring import (
+    agent,
+    jobs,
+    prompts,
+    records,
+    sources,
+    trial,
+    validation,
+    worker,
+)
 from app.authoring.draft import Draft
 from app.authoring.opencode import RunError
 from app.db.models import AuthoringRun
+from app.exam_flow.types import digest
 from app.grading.python_scenarios import OBSERVE, Scenario
 
 ROOT = "/api/v1/admin/r2/authoring"
@@ -557,6 +569,174 @@ class StudioTests(unittest.TestCase):
             ).status_code,
             409,
         )
+
+    def test_failed_validation_follows_only_the_same_draft_across_failed_repairs(self):
+        self.create()
+        with self.factory.begin() as db:
+            draft = records.get_draft(db, self.task, "q1")
+            data = records.get_snapshot(db, draft)
+            proposal = prompts.plan(
+                data,
+                FILES,
+                dict(
+                    title="计算",
+                    kind=draft.kind,
+                    summary="核实数值",
+                    suggestion="逐项检查",
+                    question="确定吗",
+                    sources=dict(src=dict(path="src/math.py", start=1, end=2)),
+                ),
+            )
+            doc = example()
+            doc["sources"] = proposal["sources"]
+            for i, question in enumerate(doc["questions"]):
+                question["sample"] = f"增加到 {i+1}"
+            doc["questions"][1]["checks"] = [
+                dict(
+                    key="wrong",
+                    name="检查返回值",
+                    steps=[dict(target="src.math.increment", args=[1])],
+                    expected=[{"value": 9}],
+                )
+            ]
+            data.update(
+                document=Draft.model_validate(doc).model_dump(mode="json"),
+                decision={"id": proposal["id"]},
+                proposal=proposal,
+            )
+            draft.session = {"session": "old-context"}
+            records.save_revision(db, draft, data, "draft", "draft", write_key=key())
+        self.client.post(
+            self.q + "/validate",
+            json=dict(
+                request_key=key(),
+                revision=2,
+                action="validate",
+            ),
+        ).raise_for_status()
+        lease = jobs.claim(self.factory)
+        case = data["document"]["questions"][1]["checks"][0]
+        report = dict(
+            status="completed",
+            checks=[
+                dict(
+                    key="wrong", plan=digest(case), actual=[{"value": 2}], matches=False
+                )
+            ],
+        )
+        blind = Mock(lease=lease)
+        blind.ask.return_value = (
+            dict(wrong=dict(outputs=[{"value": 8}], citation={}, basis="独立预判")),
+            {},
+        )
+        compiled = Mock(draft=Draft.model_validate(data["document"]))
+        with (
+            patch.object(validation.verification, "observations", return_value=report),
+            self.assertRaises(jobs.Rejected) as rejected,
+        ):
+            validation.verify_behavior(blind, compiled, FILES)
+        self.assertEqual(rejected.exception.code, "DISAGREEMENT")
+        self.assertIn("预期 9，实测 2", rejected.exception.feedback)
+        self.assertNotIn("检查返回值", blind.ask.call_args.args[2])
+        self.assertNotIn("wrong", blind.ask.call_args.args[2])
+        # Jobs saved before structured feedback only have this human-readable note.
+        lease.fail("DISAGREEMENT", "旧版非结构化描述")
+        detail = self.client.get(self.q).raise_for_status().json()
+        self.assertTrue(detail["validation_issues"][0]["revise"])
+        self.assertEqual(
+            set(detail["validation_issues"][0]), {"question", "message", "revise"}
+        )
+        self.assertIn("第 2 问", detail["feedback"])
+        self.assertNotIn("validation_issues", self.peer.get(self.q).text)
+        self.assertNotIn("validation_issues", str(detail["preview"]))
+
+        def revise(revision):
+            self.client.post(
+                self.q + "/decisions/" + proposal["id"] + "/answer",
+                json=dict(
+                    request_key=key(),
+                    revision=revision,
+                    action="draft",
+                    question=2,
+                    confirm=True,
+                    message="按实测修正",
+                    decision_id=proposal["id"],
+                ),
+            ).raise_for_status()
+            return jobs.claim(self.factory)
+
+        first = revise(2)
+        self.assertFalse(agent.inputs(first).session)
+        first.fail("MODEL_UNAVAILABLE")
+        failed = self.client.get(self.q).raise_for_status().json()
+        self.assertEqual(failed["validation_issues"], detail["validation_issues"])
+        self.assertEqual(failed["job"]["error_code"], "MODEL_UNAVAILABLE")
+        retry = revise(3)
+        material = agent.inputs(retry)
+        self.assertEqual(material.checkpoint["revision_issues"][0]["question"], 2)
+        for invalid in [dict(use_observed=True), dict(use_observed=True, checks=[])]:
+            with self.assertRaises(ValueError):
+                prompts.material(
+                    data, FILES, {}, 2, invalid, observed={"wrong": [{"value": 2}]}
+                )
+        with self.assertRaises(ValueError):
+            prompts.material(data, FILES, {}, 2, dict(use_observed=True))
+        answers = [
+            dict(
+                verdict="通过",
+                conclusion="可以修订",
+                issues=[],
+                fields=["C1", "C2", "C4"],
+                refs=["src"],
+            ),
+            dict(reference="仅改变说明"),
+            dict(
+                use_observed=True,
+                reference="输入一得到二。",
+                sample="参数为一，函数加一并返回二。",
+                marks=data["document"]["questions"][1]["marks"],
+            ),
+        ]
+        tools = [
+            ("skill", agent.opencode.NAME),
+            ("read", "source.json"),
+            ("read", "repository/src/math.py"),
+        ]
+        tools += [
+            ("read", ".agents/skills/" + agent.opencode.NAME + "/" + p)
+            for p in agent.KIT_FILES[1:4]
+        ]
+
+        def turn(step, role, prompt):
+            if step == "draft":
+                self.assertIn("预期 9，实测 2", prompt)
+                self.assertIn("use_observed:true", prompt)
+                self.assertNotIn("旧版非结构化描述", prompt)
+            if step == "draft_repair":
+                self.assertIn("仍与实测不符", prompt)
+            return dict(
+                result=json.dumps(answers.pop(0)),
+                scope="test",
+                session=role,
+                tools=tools,
+            )
+
+        instance = agent.Agent(retry, None, material)
+        with patch.object(instance, "turn", side_effect=turn):
+            worker.compose(instance)
+        self.assertFalse(answers)
+        latest = self.client.get(self.q).raise_for_status().json()
+        self.assertEqual(latest["stage"], "draft")
+        self.assertNotIn("proof", latest)
+        self.assertNotIn("validation_issues", latest)
+        questions = latest["content"]["document"]["questions"]
+        self.assertEqual(questions[1]["checks"][0]["expected"], [{"value": 2}])
+        self.assertEqual(questions[1]["checks"][0]["steps"], case["steps"])
+        self.assertEqual(
+            data["document"]["questions"][1]["checks"][0]["expected"], [{"value": 9}]
+        )
+        self.assertEqual(questions[2:], data["document"]["questions"][2:])
+        self.assertEqual(questions[0], data["document"]["questions"][0])
 
     def test_expiry_cancellation_quota_and_sealed_identity(self):
         job = self.enqueue()
