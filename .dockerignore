@@ -7,6 +7,12 @@
 !backend/
 !backend/app/
 !backend/app/**
+!backend/examples/
+!backend/examples/authoring_worker.py
+!backend/examples/datasette_exam.py
+!backend/examples/exam_flow.py
+!backend/examples/r2_exam.py
+!backend/examples/r2_marking_worker.py
 !backend/migrations/
 !backend/migrations/**
 !backend/alembic.ini
