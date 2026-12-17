@@ -1,5 +1,6 @@
 """Evidence the authoring and review models cannot write themselves."""
 
+from app.authoring import sources
 from app.authoring.images import files_hash, validate_files
 from app.exam_flow.types import digest
 from app.grading import datasette
@@ -87,13 +88,33 @@ def controls(compiled, files, variants, docker_url):
     for changes in ({}, variants["partial"], variants["reference"]):
         current = {**files, **changes}
         validate_files(current, writable)
+        recorded = {}
+
+        def audit(case, response):
+            summary = scenarios.encode(response)
+            if len(summary) > 1400 or not sources.safe_material(response):
+                recorded[case] = {"sha256": digest(response), "omitted": True}
+            else:
+                recorded[case] = response
+
         results.append(
             scenarios.evaluate(
                 [dict(path=k, content=v) for k, v in current.items()],
                 compiled.objective,
                 compiled.spec.image_ref,
                 docker_url,
+                audit=audit,
             )
         )
-    scenarios.controls(compiled.draft.tests, results)
+        results[-1]["observations"] = recorded
+    try:
+        scenarios.controls(compiled.draft.tests, results)
+    except ValueError as exc:
+        # Show the examiner exactly where the candidate oracle disagreed.
+        misses = [g["key"] for g in results[2].get("groups", []) if not g["passed"]]
+        examples = [
+            key + " 实测 " + scenarios.encode(results[2]["observations"].get(key))[:350]
+            for key in misses[:3]
+        ]
+        raise ValueError("。".join([str(exc), *examples])) from None
     return results

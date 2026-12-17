@@ -1,0 +1,821 @@
+"""Transactions shared by the HTTP API and the authoring worker.
+
+All writers lock the owning task before a draft, run or event. Never hold
+these locks while calling a model, building a workspace or running an exam.
+"""
+
+import os
+import time
+from copy import deepcopy
+from typing import Annotated, Literal
+from uuid import uuid4
+
+from fastapi import HTTPException
+from pydantic import Field, StringConstraints, model_validator
+from sqlalchemy import func, select
+
+from app.admin.authoring import owned_task
+from app.authoring import preflight, sources
+from app.authoring.draft import KIND_NAMES, Draft, Strict, apply_coding_rules
+from app.authoring.skill import skill_digest
+from app.db.models import (
+    AuthoringDraft,
+    AuthoringEvent,
+    AuthoringItem,
+    AuthoringProof,
+    AuthoringRevision,
+    AuthoringRun,
+    AuthoringSource,
+)
+from app.exam_flow.types import QuestionKind, digest
+from app.grading.python_scenarios import PUBLIC_PATH
+
+RequestKey = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{7,79}$")]
+SourceId = Annotated[str, Field(pattern=r"^src_[a-f0-9]{32}$")]
+Message = Annotated[str, Field(min_length=1, max_length=6000, pattern=r"\S")]
+Path = Annotated[str, Field(min_length=1, max_length=240)]
+ACTIVE = ("queued", "running")
+
+
+def enabled():
+    return os.getenv("VIBEEVAL_ONLINE_AUTHORING") == "1"
+
+
+def releases_enabled(kind):
+    channel = "CODE" if kind in ("bug_fix", "feature_extension") else "TEXT"
+    return enabled() and os.getenv(f"VIBEEVAL_AUTHORING_{channel}_RELEASE") == "1"
+
+
+def check(ok, message, status=409):
+    if not ok:
+        raise HTTPException(status, message)
+
+
+class Selection(Strict):
+    source_id: SourceId
+    files: list[Path] = Field(min_length=1, max_length=200)
+    writable: list[Path] = Field(default_factory=list, max_length=30)
+    consent: Literal[True]
+    reference_id: SourceId | None = None
+
+
+class NewDraft(Strict):
+    request_key: RequestKey
+    goal: Message
+    kind: QuestionKind | Literal["auto"] = "auto"
+    selection: Selection | None = None
+    from_item: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+
+
+# Newlines and indentation are part of the approved bytes, even on the
+# last line. Strict strips user-facing text by default.
+Code = Annotated[str, StringConstraints(strip_whitespace=False)]
+
+
+class Change(Strict):
+    request_key: RequestKey
+    revision: int = Field(ge=1)
+    goal: Message | None = None
+    kind: QuestionKind | Literal["auto"] | None = None
+    selection: Selection | None = None
+    document: Draft | None = None
+    variants: dict[str, dict[Path, Code]] | None = None
+    restore: int | None = Field(None, ge=1)
+    transfer: Literal["local", "online"] | None = None
+
+    @model_validator(mode="after")
+    def single(self):
+        groups = (
+            self.goal is not None
+            or self.kind is not None
+            or self.selection is not None,
+            self.document is not None or self.variants is not None,
+            self.restore is not None,
+            self.transfer is not None,
+        )
+        if sum(groups) != 1:
+            raise ValueError("一次只能修改一组材料")
+        return self
+
+
+class Action(Strict):
+    request_key: RequestKey
+    revision: int = Field(ge=1)
+    message: str = Field(default="", max_length=6000)
+    action: Literal["plan", "draft", "validate", "release"]
+    decision_id: str | None = Field(None, pattern="^[0-9a-f]{64}$")
+    proof_hash: str | None = Field(None, pattern="^[0-9a-f]{64}$")
+    confirm: bool = False
+    question: int | None = Field(None, ge=1, le=5)
+
+
+def source_for(db, owner, sid):
+    row = db.scalar(
+        select(AuthoringSource).where(
+            AuthoringSource.id == sid, AuthoringSource.creator == owner
+        )
+    )
+    check(row is not None, "找不到当前账号的指定源码", 404)
+    return row
+
+
+def scope_for(db, owner, selection, kind):
+    source = source_for(db, owner, selection.source_id)
+    files = sources.selected(source, selection.files)
+    writable = sorted(selection.writable)
+    check(
+        len(writable) == len(set(writable)) and set(writable) <= files.keys(),
+        "可编辑文件必须来自已选快照",
+        422,
+    )
+    if kind in ("feature_extension", "bug_fix"):
+        check(
+            (writable or not any(preflight.editable(p) for p in files))
+            and all(preflight.editable(p) for p in writable),
+            "当前编程环境要求选择可编辑的 Python 源文件",
+            422,
+        )
+        check(
+            len(files) < 200 and PUBLIC_PATH not in files,
+            "请为平台公开测试预留一个文件位置，移除同名 tests/test_public.py",
+            422,
+        )
+    elif kind != "auto":
+        check(not writable, "文字题只开放源码读取", 422)
+    reference = None
+    if selection.reference_id:
+        fix = source_for(db, owner, selection.reference_id)
+        check(
+            kind == "bug_fix"
+            and fix.repository == source.repository
+            and fix.version != source.version,
+            "历史修复对照需要同一仓库的另一个固定版本",
+            422,
+        )
+        check(
+            set(writable) <= fix.manifest["files"].keys(),
+            "参考版本中缺少可编辑文件",
+            422,
+        )
+        reference = sources.summary(fix)
+    return dict(
+        **sources.summary(source),
+        files=sorted(files),
+        writable=writable,
+        reference=reference,
+        preflight=preflight.assess(kind, files, writable),
+        consent_at=int(time.time()),
+        selected_hash=digest({p: source.manifest["files"][p] for p in files}),
+    )
+
+
+def fresh(goal, kind, scope):
+    return dict(
+        goal=goal,
+        kind=kind,
+        scope=scope,
+        skill=skill_digest(),
+        conversation=[],
+        proposal=None,
+        decision=None,
+        document=None,
+        variants={},
+        advice=None,
+    )
+
+
+def get_draft(db, task, key):
+    draft = db.get(AuthoringDraft, (task, key))
+    check(draft is not None, "未找到这道题", 404)
+    return draft
+
+
+def get_snapshot(db, draft, revision=None):
+    row = db.get(
+        AuthoringRevision, (draft.task_id, draft.item_key, revision or draft.revision)
+    )
+    check(row is not None, "没有这份历史修订", 404)
+    check(
+        row.digest == digest(row.snapshot) and (revision or row.digest == draft.digest),
+        "修订内容与归档摘要不符",
+    )
+    return deepcopy(row.snapshot)
+
+
+def active_run(db, task):
+    return db.scalar(
+        select(AuthoringRun).where(
+            AuthoringRun.task_id == task, AuthoringRun.status.in_(ACTIVE)
+        )
+    )
+
+
+def last_event(db, task):
+    return (
+        db.scalar(
+            select(func.max(AuthoringEvent.sequence)).where(
+                AuthoringEvent.task_id == task
+            )
+        )
+        or 0
+    )
+
+
+def event(db, task, key, kind, data=None, job=None):
+    # All callers already hold a FOR UPDATE lock on AuthoringTask.
+    sequence = last_event(db, task) + 1
+    db.add(
+        AuthoringEvent(
+            task_id=task,
+            item_key=key,
+            sequence=sequence,
+            kind=kind,
+            data=data or {},
+            job_id=job,
+            created_at=int(time.time()),
+        )
+    )
+    db.flush()
+
+
+def same_request(db, task, body):
+    rev = db.scalar(
+        select(AuthoringRevision).where(
+            AuthoringRevision.task_id == task,
+            AuthoringRevision.request_key == body.request_key,
+        )
+    )
+    if rev:
+        check(
+            rev.request_hash == digest(body.model_dump(mode="json")),
+            "请求编号已用于另一项更改",
+        )
+    return rev
+
+
+def save_revision(db, draft, snapshot, status, reason, *, body=None, write_key=None):
+    check(sources.visible_text(str(snapshot["goal"])), "请先移除任务说明中的凭据", 422)
+    draft.revision += 1
+    draft.status = status
+    draft.digest = digest(snapshot)
+    draft.kind = snapshot["kind"]
+    draft.source_id = (snapshot["scope"] or {}).get("id")
+    draft.title = (
+        (snapshot.get("document") or snapshot.get("proposal") or {}).get("title")
+        or snapshot["goal"]
+    )[:120]
+    draft.updated_at = int(time.time())
+    db.flush()
+    db.add(
+        AuthoringRevision(
+            task_id=draft.task_id,
+            item_key=draft.item_key,
+            revision=draft.revision,
+            digest=draft.digest,
+            snapshot=snapshot,
+            request_key=body.request_key if body else write_key,
+            request_hash=digest(body.model_dump(mode="json")) if body else draft.digest,
+            reason=reason,
+            created_at=draft.updated_at,
+        )
+    )
+    event(
+        db,
+        draft.task_id,
+        draft.item_key,
+        "revision",
+        dict(revision=draft.revision, reason=reason, status=status),
+    )
+
+
+def create_draft(db, owner, task, body):
+    owned_task(db, task, owner, lock=True)
+    previous = same_request(db, task, body)
+    if previous:
+        return get_draft(db, task, previous.item_key)
+    selection = (
+        scope_for(db, owner, body.selection, body.kind) if body.selection else None
+    )
+    keys = set(
+        db.scalars(
+            select(AuthoringDraft.item_key).where(AuthoringDraft.task_id == task)
+        )
+    )
+    keys.update(
+        db.scalars(select(AuthoringItem.item_key).where(AuthoringItem.task_id == task))
+    )
+    check(len(keys) < 64, "本任务已达到 64 个题号，请另建任务")
+    key = next(f"q{i}" for i in range(1, 66) if f"q{i}" not in keys)
+    draft = AuthoringDraft(task_id=task, item_key=key, revision=0, session={})
+    snapshot = fresh(body.goal, body.kind, selection)
+    if body.from_item:
+        from io import BytesIO
+        from zipfile import ZipFile
+
+        item = db.get(AuthoringItem, (task, body.from_item))
+        check(
+            item
+            and item.status == "imported"
+            and item.package
+            and item.binding_status != "ready",
+            "只能为本任务尚未绑定的题包补齐材料",
+        )
+        check(
+            selection
+            and item.repository == selection["repository"]
+            and item.source_version == selection["version"]
+            and item.kind == body.kind,
+            "请使用原题的同一仓库、固定版本和题型",
+        )
+        with ZipFile(BytesIO(item.package)) as z:
+            text = z.read("QUESTION.md").decode("utf-8-sig")
+        check(
+            len(text) <= 50000 and sources.visible_text(text),
+            "请先检查本地题目文档的长度及敏感内容",
+            422,
+        )
+        snapshot["original"] = dict(
+            item_key=item.item_key, checksum=item.package_sha256, markdown=text
+        )
+    db.add(draft)
+    save_revision(
+        db,
+        draft,
+        snapshot,
+        "new" if selection else "source_required",
+        "create",
+        body=body,
+    )
+    return draft
+
+
+def ensure_editable(db, draft, revision):
+    check(draft.revision == revision, "题目已经更新，请刷新并对照较新的修订")
+    check(draft.status != "published", "已发布版本不可更改，请新建修订任务")
+    check(
+        not active_run(db, draft.task_id), "本任务已有运行中的作业，请先暂停或等待完成"
+    )
+
+
+def edit(db, owner, task, key, body):
+    owned_task(db, task, owner, lock=True)
+    draft = get_draft(db, task, key)
+    previous = same_request(db, task, body)
+    if previous:
+        check(previous.item_key == key, "请求编号已用于另一题")
+        return draft
+    ensure_editable(db, draft, body.revision)
+    data = get_snapshot(db, draft)
+    check(draft.status != "local" or body.transfer == "online", "该题已转到本地命题")
+    check(
+        db.get(AuthoringItem, (task, key)) is None,
+        "该题号已经通过本地路径接收，不能重用",
+    )
+    status = "draft"
+    reason = "edit"
+    if body.transfer:
+        status = (
+            "local"
+            if body.transfer == "local"
+            else ("draft" if data["document"] else "new")
+        )
+        reason = body.transfer
+    elif body.restore:
+        check(body.restore < draft.revision, "请选择已有的更早修订")
+        data = get_snapshot(db, draft, body.restore)
+        status = (
+            "draft" if data["document"] else ("waiting" if data["proposal"] else "new")
+        )
+        reason = "restore"
+    elif body.document or body.variants is not None:
+        check(data["decision"] and data["document"], "请先确认命题方案并取得草稿")
+        if body.document:
+            check(body.document.kind == draft.kind, "更改题型需要重新确认命题方案")
+            files = sources.selected(
+                source_for(db, owner, draft.source_id), data["scope"]["files"]
+            )
+            for ref in body.document.sources.values():
+                try:
+                    ref.verify(files)
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from None
+            try:
+                updated = apply_coding_rules(body.document).model_dump(mode="json")
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+            check(
+                all(
+                    updated["fields"][k] == data["document"]["fields"][k]
+                    for k in ("C1", "C2", "C4")
+                ),
+                "源码、命题目标与考试规则需要在调整范围中重新确认",
+                422,
+            )
+            check(sources.safe_material(updated), "材料包含疑似凭据，请检查并移除", 422)
+            data["document"] = updated
+        if body.variants is not None:
+            validate_variants(data, body.variants)
+            if data["scope"]["reference"]:
+                original = source_for(db, owner, data["scope"]["reference"]["id"])
+                check(
+                    body.variants["reference"]
+                    == sources.selected(original, data["scope"]["writable"]),
+                    "已固定修复版本，不可更改参考实现。如需更换，请调整命题范围。",
+                    422,
+                )
+            data["variants"] = body.variants
+        data["advice"] = None
+    else:
+        kind = body.kind or data["kind"]
+        if body.selection:
+            scope = scope_for(db, owner, body.selection, kind)
+        else:
+            check(kind == data["kind"], "更改题型请同时确认考生文件范围")
+            scope = data["scope"]
+        original = data.get("original")
+        if original:
+            check(
+                scope
+                and kind == data["kind"]
+                and scope["repository"] == data["scope"]["repository"]
+                and scope["version"] == data["scope"]["version"],
+                "补齐材料必须保留原题的题型、仓库和版本",
+            )
+        data = fresh(body.goal or data["goal"], kind, scope)
+        if original:
+            data["original"] = original
+        status = "new" if scope else "source_required"
+        reason = "scope"
+    draft.session = {}
+    save_revision(db, draft, data, status, reason, body=body)
+    return draft
+
+
+def validate_variants(data, variants):
+    if data["kind"] not in ("feature_extension", "bug_fix"):
+        check(not variants, "文字题不接受代码补丁", 422)
+        return
+    allowed = set(data["scope"]["writable"])
+    check(
+        set(variants) == {"partial", "reference"}
+        and all(
+            v
+            and set(v) <= allowed
+            and all(
+                len(s.encode()) <= 1048576 and sources.visible_text(s)
+                for s in v.values()
+            )
+            for v in variants.values()
+        ),
+        "请为可编辑文件提供部分实现与参考实现",
+        422,
+    )
+
+
+def proof_for(db, draft, role):
+    return db.scalar(
+        select(AuthoringProof)
+        .join(
+            AuthoringEvent,
+            (AuthoringEvent.job_id == AuthoringProof.job_id)
+            & (AuthoringEvent.kind == "queued")
+            & (AuthoringEvent.task_id == AuthoringProof.task_id),
+        )
+        .where(
+            AuthoringProof.task_id == draft.task_id,
+            AuthoringProof.item_key == draft.item_key,
+            AuthoringProof.revision == draft.revision,
+            AuthoringProof.digest == draft.digest,
+            AuthoringProof.role == role,
+        )
+        .order_by(AuthoringEvent.sequence.desc())
+        .limit(1)
+    )
+
+
+def enqueue(db, owner, task, key, body):
+    owned_task(db, task, owner, lock=True)
+    prior = db.scalar(
+        select(AuthoringRun).where(
+            AuthoringRun.task_id == task, AuthoringRun.request_key == body.request_key
+        )
+    )
+    fingerprint = digest(body.model_dump(mode="json"))
+    if prior:
+        check(
+            prior.item_key == key and prior.request_hash == fingerprint,
+            "请求编号已用于另一操作",
+        )
+        return prior
+    draft = get_draft(db, task, key)
+    ensure_editable(db, draft, body.revision)
+    check(draft.status != "local", "请先切回在线命题")
+    data = get_snapshot(db, draft)
+    check(data["scope"] and data["scope"].get("consent_at"), "请先指定并授权可用的源码")
+    check(data["skill"] == skill_digest(), "命题 Skill 已升级，请重新确认命题范围")
+    check(sources.visible_text(body.message), "请移除对话中的凭据", 422)
+    job_id = "job_" + uuid4().hex
+    action = body.action
+    feedback = None
+    if action in ("plan", "draft"):
+        previous = db.scalar(
+            recent_runs(task)
+            .where(
+                AuthoringRun.item_key == key,
+                AuthoringRun.digest == draft.digest,
+                AuthoringRun.revision == draft.revision,
+            )
+            .limit(1)
+        )
+        if (
+            previous
+            and previous.status == "failed"
+            and previous.checkpoint.get("feedback")
+        ):
+            feedback = {
+                "stage": previous.step,
+                "issues": [previous.checkpoint["feedback"]],
+            }
+        elif draft.status == "blocked" and (
+            proof := proof_for(db, draft, "validation")
+        ):
+            feedback = proof.evidence["public"]["review"]
+        if feedback and not sources.safe_material(feedback):
+            feedback = None
+    check(
+        not body.message or action in ("plan", "draft"),
+        "验证或发布不能同时修改要求",
+        422,
+    )
+    check(not body.question or action == "draft", "请在修订草稿时选择小问", 422)
+    if action == "plan" and body.message:
+        data["conversation"].append({"role": "examiner", "text": body.message})
+        check(
+            len(data["conversation"]) <= 80,
+            "本题对话已达上限，请整理需求后重新确认范围",
+        )
+        data.update(
+            decision=None, proposal=None, document=None, variants={}, advice=None
+        )
+        save_revision(db, draft, data, "new", "message", write_key="_" + job_id)
+    elif action == "draft":
+        check(
+            data["proposal"]
+            and data["proposal"]["id"] == body.decision_id
+            and body.confirm,
+            "请核对当前方案并确认，不能代签或复用旧决定",
+        )
+        check(data["kind"] in KIND_NAMES, "请先确认推荐题型")
+        if body.question:
+            check(
+                data["document"]
+                and body.question <= len(data["document"]["questions"]),
+                "小问已变化，请重新选择",
+            )
+        if data["kind"] in ("feature_extension", "bug_fix"):
+            check(
+                data["scope"]["writable"], "请先选择可编辑的 Python 文件并重新确认范围"
+            )
+        decision = dict(
+            id=body.decision_id,
+            owner=owner,
+            at=int(time.time()),
+            text=body.message or "采用当前建议",
+        )
+        check(
+            len(data["conversation"]) < 80, "本题对话已达上限，请整理需求后重新确认范围"
+        )
+        data["decision"] = decision
+        data.pop("preliminary", None)
+        data["conversation"].append({"role": "examiner", "text": decision["text"]})
+        save_revision(db, draft, data, "approved", "decision", write_key="_" + job_id)
+    elif action == "validate":
+        check(data["document"] and data["decision"], "请先完成并确认草稿")
+        draft.status = "draft"
+    elif action == "release":
+        proof = proof_for(db, draft, "validation")
+        check(
+            draft.status == "review"
+            and proof
+            and body.confirm
+            and body.proof_hash == proof.evidence_hash,
+            "请先核对并确认当前版本的验证结果",
+        )
+        check(releases_enabled(draft.kind), "此题型暂未开放试考发布，可先保留草稿", 403)
+        check(not db.get(AuthoringItem, (task, key)), "题号已入库，请重新载入")
+    elif action == "plan":
+        check(not data["document"] or body.message, "请说明需要修改的范围")
+    now = int(time.time())
+    delay = db.scalar(
+        select(func.max(AuthoringRun.available_at)).where(
+            AuthoringRun.creator == owner, AuthoringRun.error_code == "MODEL_LIMIT"
+        )
+    )
+    job = AuthoringRun(
+        id=job_id,
+        task_id=task,
+        item_key=key,
+        creator=owner,
+        revision=draft.revision,
+        digest=draft.digest,
+        action=action,
+        request_key=body.request_key,
+        request_hash=fingerprint,
+        status="queued",
+        step="queued",
+        error_code=None,
+        lease=None,
+        deadline=0,
+        available_at=max(now, delay or 0),
+        attempts=0,
+        calls=[],
+        checkpoint=dict(
+            question=body.question,
+            feedback_for_revision=feedback,
+            proof_hash=body.proof_hash,
+            confirmed_at=now if body.confirm else None,
+        ),
+        created_at=now,
+        updated_at=now,
+    )
+    draft.updated_at = now
+    db.add(job)
+    db.flush()
+    event(
+        db, task, key, "queued", {"action": action, "revision": draft.revision}, job_id
+    )
+    return job
+
+
+def cancel(db, owner, task, key, jid):
+    owned_task(db, task, owner, lock=True)
+    job = db.get(AuthoringRun, jid)
+    check(job and job.task_id == task and job.item_key == key, "没有这个作业", 404)
+    if job.status in ACTIVE:
+        job.status = "cancelled"
+        job.lease = None
+        job.deadline = 0
+        job.updated_at = int(time.time())
+        draft = get_draft(db, task, key)
+        draft.session = {}
+        event(db, task, key, "cancelled", job=jid)
+    return job
+
+
+def usage(calls):
+    return dict(
+        requests=len(calls),
+        uncertain=sum("actual" not in c for c in calls),
+        input=sum(c.get("actual", {}).get("prompt_tokens", 0) for c in calls),
+        output=sum(c.get("actual", {}).get("completion_tokens", 0) for c in calls),
+        cached=sum(
+            c.get("actual", {}).get("prompt_cache_hit_tokens", 0) for c in calls
+        ),
+    )
+
+
+def job_info(row):
+    return dict(
+        id=row.id,
+        item_key=row.item_key,
+        revision=row.revision,
+        action=row.action,
+        status=row.status,
+        step=row.step,
+        error_code=row.error_code,
+        usage=usage(row.calls),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def list_item(row, run=None):
+    status = row.status
+    if run and run.status in ACTIVE:
+        status = "verifying" if run.action in ("validate", "release") else "drafting"
+    elif (
+        run
+        and run.revision == row.revision
+        and run.status in ("failed", "cancelled", "paused")
+    ):
+        status = "failed" if run.status == "failed" else "paused"
+    return dict(
+        task_id=row.task_id,
+        item_key=row.item_key,
+        kind=row.kind,
+        title=row.title,
+        revision=row.revision,
+        digest=row.digest,
+        status=status,
+        stage=row.status,
+        updated_at=max(row.updated_at, run.updated_at if run else 0),
+        online=row.status != "local",
+    )
+
+
+def recent_runs(task):
+    return (
+        select(AuthoringRun)
+        .join(
+            AuthoringEvent,
+            (AuthoringEvent.job_id == AuthoringRun.id)
+            & (AuthoringEvent.kind == "queued")
+            & (AuthoringEvent.task_id == AuthoringRun.task_id),
+        )
+        .where(AuthoringRun.task_id == task)
+        .order_by(AuthoringEvent.sequence.desc())
+    )
+
+
+def current(db, draft):
+    latest = db.scalar(
+        recent_runs(draft.task_id)
+        .where(AuthoringRun.item_key == draft.item_key)
+        .limit(1)
+    )
+    snapshot = get_snapshot(db, draft)
+    versions = db.scalars(
+        select(AuthoringRevision)
+        .where(
+            AuthoringRevision.task_id == draft.task_id,
+            AuthoringRevision.item_key == draft.item_key,
+        )
+        .order_by(AuthoringRevision.revision.desc())
+    )
+    result = {
+        **list_item(draft, latest),
+        "content": snapshot,
+        "sequence": last_event(db, draft.task_id),
+        "release_enabled": releases_enabled(draft.kind),
+        "job": job_info(latest) if latest else None,
+        "feedback": (
+            latest.checkpoint.get("feedback")
+            if latest and latest.revision == draft.revision
+            else None
+        ),
+        "history": [
+            dict(
+                revision=v.revision,
+                digest=v.digest,
+                reason=v.reason,
+                created_at=v.created_at,
+            )
+            for v in versions
+        ],
+    }
+    if draft.status in ("published", "review", "blocked"):
+        proof = proof_for(
+            db, draft, "publication" if draft.status == "published" else "validation"
+        )
+        if proof:
+            result["proof"] = dict(
+                hash=proof.evidence_hash, **proof.evidence.get("public", {})
+            )
+            # Preserve the original seal. Only expose the independent source
+            # evidence, never relay/session metadata or a model transcript.
+            if result["proof"].get("behavior", {}).get("mode") == "observations":
+                inspected = (
+                    proof
+                    if proof.role == "validation"
+                    else proof_for(db, draft, "validation")
+                )
+                if (
+                    inspected
+                    and inspected.evidence_hash
+                    == proof.evidence.get("validation_hash", proof.evidence_hash)
+                    and digest(inspected.evidence) == inspected.evidence_hash
+                ):
+                    result["proof"]["citations"] = (
+                        inspected.evidence.get("behavior", {})
+                        .get("blind", {})
+                        .get("citations", {})
+                    )
+    if snapshot["document"]:
+        from app.authoring.compiler import public
+
+        result["preview"] = public(Draft.model_validate(snapshot["document"]))
+    return result
+
+
+def job_task(db, owner, task):
+    owned_task(db, task, owner)
+    drafts = db.scalars(
+        select(AuthoringDraft)
+        .where(AuthoringDraft.task_id == task)
+        .order_by(AuthoringDraft.item_key)
+    ).all()
+    jobs = db.scalars(recent_runs(task)).all()
+    recent = {}
+    for job in jobs:
+        if job.item_key not in recent or job.status in ACTIVE:
+            recent[job.item_key] = job
+    return dict(
+        id=task,
+        read_only=not enabled(),
+        items=[
+            list_item(d, recent.get(d.item_key))
+            for d in sorted(drafts, key=lambda row: int(row.item_key[1:]))
+        ],
+        active=next((job_info(j) for j in jobs if j.status in ACTIVE), None),
+        usage=usage([call for j in jobs for call in j.calls]),
+    )

@@ -264,6 +264,27 @@ class CompilerTests(unittest.TestCase):
                         hashlib.sha256(FILES["maths.py"].encode()).hexdigest(),
                     )
 
+    def test_template_sections_cannot_be_reopened_by_markdown_fragments(self):
+        data = example()
+        data["first"] = (
+            "## 阶段一公开材料\n请阅读\n~~~py\n## 阶段和提交\n~~~\n  ## 分组"
+        )
+        data["questions"][0]["body"] = (
+            "# 说明\n## 阶段二公开材料\n" + data["questions"][0]["body"]
+        )
+        data["questions"][0]["reference"] += "\n## 审核记录\n复核"
+        compiled = compile_data(data)
+        raw = compiler.pack(compiled, TASK, "q1", "## 审核记录\n独立复核")
+        read_package(raw)
+        with ZipFile(io.BytesIO(raw)) as z:
+            document = z.read("QUESTION.md").decode()
+        self.assertIn("~~~py\n## 阶段和提交\n~~~", document)
+        self.assertEqual(document.count("\n## 阶段一公开材料\n"), 1)
+        self.assertEqual(document.count("\n## 审核记录\n"), 1)
+        self.assertEqual(compiled.draft.first, data["first"])
+        with self.assertRaises(ValueError):
+            compiler.fragment("~~~\nread")
+
     def test_legacy_rule_hash_unchanged_and_anchor_revision_bound(self):
         c = compile_data(example())
         legacy = c.rule.model_dump(mode="json")

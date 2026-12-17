@@ -1,0 +1,230 @@
+"""A single scoped OpenCode turn per typed proposal. No model authority over DB state."""
+
+import json
+import re
+from copy import deepcopy
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+
+from pydantic import ValidationError
+
+from app.authoring import opencode, prompts, records, sources
+from app.authoring.images import files_hash
+from app.authoring.jobs import Rejected
+from app.authoring.opencode import RunError
+from app.authoring.skill import KIT_FILES, skill_digest
+from app.exam_flow.types import digest
+
+
+@dataclass
+class Inputs:
+    data: dict
+    files: dict
+    reference: dict
+    session: dict
+    checkpoint: dict
+
+    @property
+    def source(self):
+        scope = self.data["scope"]
+        return dict(
+            repository=scope["repository"],
+            commit=scope["version"],
+            files=files_hash(self.files),
+        )
+
+
+def inputs(lease):
+    with lease.transaction() as (db, job, draft):
+        data = records.get_snapshot(db, draft)
+        if data["skill"] != skill_digest():
+            raise RunError("SKILL_MISMATCH")
+        scope = data["scope"]
+        source = records.source_for(db, lease.owner, scope["id"])
+        files = sources.selected(source, scope["files"])
+        if (
+            source.version != scope["version"]
+            or source.repository != scope["repository"]
+            or source.manifest["sha256"] != scope["sha256"]
+            or digest(files_hash(files)) != scope["selected_hash"]
+        ):
+            raise RunError("SOURCE_DIGEST")
+        reference = {}
+        if scope["reference"]:
+            other = records.source_for(db, lease.owner, scope["reference"]["id"])
+            if sources.summary(other) != scope["reference"]:
+                raise RunError("SOURCE_DIGEST")
+            reference = sources.selected(other, scope["writable"])
+        return Inputs(
+            data, files, reference, deepcopy(draft.session), deepcopy(job.checkpoint)
+        )
+
+
+def tool_name(action, target, files):
+    if action == "skill" and target == opencode.NAME:
+        return action, target
+    if action == "read":
+        clean = PurePosixPath(target).as_posix().removeprefix("/job/")
+        if (
+            clean == "source.json"
+            or (clean.startswith("repository/") and clean[11:] in files)
+            or clean in {".agents/skills/" + opencode.NAME + "/" + f for f in KIT_FILES}
+        ):
+            return action, clean
+    return None
+
+
+def require_tools(trace, refs=()):
+    targets = {entry[1] for entry in trace if entry[0] == "read"}
+    required = {
+        "source.json",
+        *(".agents/skills/" + opencode.NAME + "/" + name for name in KIT_FILES[1:4]),
+    }
+    required.update("repository/" + path for path in refs)
+    if not any(entry[0] == "skill" for entry in trace):
+        raise ValueError("缺少 skill 加载记录")
+    if not required <= targets:
+        raise ValueError(
+            "需要实际 read 下列材料 " + ", ".join(sorted(required - targets)[:12])
+        )
+    if not any(name.startswith("repository/") for name in targets):
+        raise ValueError("必须用 read 核对实际仓库源码")
+
+
+def repair_note(error):
+    if isinstance(error, ValidationError):
+        notes = []
+        for err in error.errors(include_input=False, include_context=False)[:6]:
+            loc = ".".join(
+                str(key) for key in err["loc"] if re.fullmatch(r"[\w-]{1,48}", str(key))
+            )
+            msg = err["msg"].removeprefix("Value error, ")
+            if err["type"] == "string_pattern_mismatch":
+                if loc.endswith(".target"):
+                    msg = "只支持 模块.函数、$实例.方法（只允许一个点，不得访问属性链）或允许的内置操作。先存储对象，再调用公开方法。"
+                elif loc.endswith(".key"):
+                    msg = "键请使用小写英文字母开头的简短英文名，可含数字、下划线，不超过 48 位"
+                else:
+                    msg = "请检查文本、变量命名和长度，使用简短英文标识符"
+            notes.append(loc + " " + msg[:180])
+        return "。".join(notes)
+    if isinstance(error, json.JSONDecodeError):
+        return (
+            f"第 {error.lineno} 行第 {error.colno} 列 JSON 不完整或转义无效。"
+            "请用 JSON 双引号与 null、true、false，不要写 Python 的 None、True、False。"
+        )
+    if isinstance(error, KeyError) and re.fullmatch(
+        r"[a-zA-Z_]{1,40}", str(error.args[0])
+    ):
+        return "缺少字段 " + str(error.args[0])
+    if isinstance(error, ValueError) and sources.visible_text(str(error)):
+        return str(error)[:400]
+    return "返回内容不符合本轮 JSON 契约"
+
+
+class Agent:
+    def __init__(self, lease, settings, material):
+        self.lease = lease
+        self.cfg = settings
+        self.inputs = material
+        self.source = material.source
+        self.files = {p: v.encode() for p, v in material.files.items()}
+        self.journal = deepcopy(material.checkpoint.get("turns", {}))
+        self.sessions = {}
+        if material.session:
+            self.sessions["author"] = material.session
+
+    def turn(self, step, role, prompt):
+        lease = self.lease
+        request = digest(prompt)
+        trace = self.journal.setdefault(step, dict(request=request))
+        if trace["request"] != request:
+            raise RunError("CHECKPOINT_MISMATCH")
+        previous = self.sessions.get(role, {})
+        scope = previous.get("scope") or digest(
+            [lease.owner, lease.task, lease.item, lease.id, role]
+        )
+        session = trace.get("session") or previous.get("session")
+        if session:
+            self.sessions[role] = dict(scope=scope, session=session)
+        if trace.get("result"):
+            return trace
+        recover = bool(trace.get("session"))
+        lease.step(step, recover=recover, resume=bool(session))
+        key = digest([lease.id, step])
+
+        def note(row):
+            if row["event"] == "session":
+                trace.update(session=row["session"], scope=scope, role=role)
+                lease.save(turns=self.journal)
+            elif row["event"] == "tool":
+                info = tool_name(row["tool"], row["target"], self.files)
+                if info:
+                    with lease.transaction() as (db, job, _):
+                        lease.record(
+                            db,
+                            job,
+                            "tool",
+                            dict(step=step, tool=info[0], target=info[1]),
+                        )
+
+        if lease.attempt > 1:
+            opencode.reap(self.cfg.engine, self.cfg.cli, scope, self.source)
+        answer = opencode.run_turn(
+            self.cfg.engine,
+            self.cfg.cli,
+            self.cfg.llm,
+            scope=scope,
+            files=self.files,
+            source=self.source,
+            prompt=prompt,
+            key=key,
+            session=session,
+            recover=recover,
+            notify=note,
+            check=lease.check,
+            reserve=lease.reserve,
+            usage=lease.meter,
+            timeout=self.cfg.timeout,
+        )
+        if not sources.visible_text(answer.text) or len(answer.text) > 100000:
+            raise RunError("UNSAFE_OUTPUT")
+        self.sessions[role] = dict(scope=scope, session=answer.session)
+        trace.update(
+            result=answer.text,
+            tools=[
+                list(t) for a, b in answer.tools if (t := tool_name(a, b, self.files))
+            ],
+        )
+        lease.save(turns=self.journal)
+        return trace
+
+    def ask(self, step, role, prompt, validate, references=lambda value: ()):
+        note = ""
+        tools = []
+        for index in range(3 if step in ("solutions", "design_tests", "draft") else 2):
+            key = step + ("_repair" * index)
+            trace = self.turn(
+                key,
+                role,
+                (
+                    prompt
+                    if not index
+                    else "上轮结果未入库。"
+                    + note
+                    + "\n请按同一任务修正，缺少读取记录时请实际补读。只重新返回完整的一个 JSON 对象。"
+                ),
+            )
+            tools.extend(trace["tools"])
+            try:
+                result = validate(prompts.parse(trace["result"]))
+                require_tools(tools, references(result))
+                return result, dict(
+                    input_hash=digest(prompt),
+                    output_hash=digest(result),
+                    session_hash=digest([trace["scope"], trace["session"]]),
+                    tools=tools,
+                )
+            except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+                note = repair_note(exc)
+        raise Rejected("PROPOSAL_FORMAT", note)

@@ -244,6 +244,30 @@ def compile_draft(draft, repository, commit, spec, files, *, control_hashes):
     )
 
 
+def fragment(text):
+    """Nest headings in user/agent Markdown under the original Skill sections.
+
+    The original package reader treats any level-two heading outside fenced
+    code as a new section. Keep Python examples and literal Markdown intact.
+    """
+    result = []
+    fence = None
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped.startswith(("\x60\x60\x60", "~~~")):
+            marker = stripped[0]
+            if fence is None:
+                fence = marker
+            elif fence == marker:
+                fence = None
+        elif fence is None and stripped.startswith(("# ", "## ")):
+            line = line.replace("#", "###", 1)
+        result.append(line)
+    if fence is not None:
+        raise ValueError("材料中的 Markdown 代码块未闭合")
+    return "".join(result)
+
+
 def document(compiled, review):
     draft = compiled.draft
 
@@ -291,13 +315,21 @@ def document(compiled, review):
     for _, title, minutes, caps in profile(draft.kind):
         lines.append(f"- {title} {minutes} 分钟，开放 " + "、".join(sorted(caps)))
     lines.extend(
-        ["", "## 阶段一公开材料", "", draft.first, "", "## 阶段二公开材料", ""]
+        [
+            "",
+            "## 阶段一公开材料",
+            "",
+            fragment(draft.first),
+            "",
+            "## 阶段二公开材料",
+            "",
+        ]
     )
     for i, q in enumerate(draft.questions, 1):
-        lines.extend([f"### Q{i}：" + q.title, "", q.body, ""])
+        lines.extend([f"### Q{i}：" + q.title, "", fragment(q.body), ""])
     lines.extend(["## 私有评分与验证", ""])
     for i, q in enumerate(draft.questions, 1):
-        lines.extend([f"### Q{i}", "", q.reference, ""])
+        lines.extend([f"### Q{i}", "", fragment(q.reference), ""])
         for check in q.checks:
             lines.append(
                 f"- {check.name}（{check.key}）预期观测 "
@@ -305,15 +337,15 @@ def document(compiled, review):
             )
         for mark in q.marks:
             lines.append(
-                f"- {mark.key} · {mark.points} 分　{mark.anchor}（{cite(mark.refs)}）"
+                f"- {mark.key} · {mark.points} 分　{fragment(mark.anchor)}（{cite(mark.refs)}）"
             )
     if draft.coding:
-        lines.extend(["", "### 业务与过程", "", draft.tests.cap_basis])
+        lines.extend(["", "### 业务与过程", "", fragment(draft.tests.cap_basis)])
         for case in draft.tests.criteria:
             scope = "公开" if case.public else "私有"
             lines.append(f"- {case.name} · {case.max} 分（{scope}，{case.key}）")
         lines.extend([f"- {label} · {maximum} 分" for _, maximum, label in PROCESS])
-    lines.extend(["", "## 审核记录", "", review, ""])
+    lines.extend(["", "## 审核记录", "", fragment(review), ""])
     return "\n".join(lines)
 
 

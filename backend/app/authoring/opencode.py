@@ -139,6 +139,33 @@ def seed(engine, image, volume, data):
         c.remove()
 
 
+def reap(engine, image, scope, source):
+    """Recover only a proven orphan after reacquiring this task's lease."""
+    key = digest([scope, image, skill_digest(), source])
+    name = "vbe-oc-" + key
+    labels = {"vibeeval.authoring": key}
+    try:
+        old = engine.containers.get(name)
+    except docker.errors.NotFound:
+        return
+    if old.name != name or old.labels != labels or old.attrs["Image"] != image:
+        raise RunError("VOLUME_CONFLICT")
+    pending = [
+        m.get("Name", "")
+        for m in old.attrs["Mounts"]
+        if m.get("Type") == "volume" and m.get("Destination") == "/job"
+    ]
+    old.remove(force=True, v=False)
+    for vol in pending:
+        if re.fullmatch("vbe-input-[a-f0-9]{32}", vol):
+            try:
+                tmp = engine.volumes.get(vol)
+                if tmp.attrs.get("Labels") == labels:
+                    tmp.remove()
+            except docker.errors.NotFound:
+                pass
+
+
 @contextmanager
 def isolated(engine, image, scope, files, source):
     if (

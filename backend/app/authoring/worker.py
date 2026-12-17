@@ -1,0 +1,271 @@
+"""Server-side authoring supervisor. No model credentials on the web tier."""
+
+import os
+import re
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+import docker
+import httpx
+from fastapi import HTTPException
+
+from app.authoring import jobs, prompts, records
+from app.authoring.agent import Agent, inputs
+from app.authoring.opencode import MODEL, RunError
+from app.llm.config import LLMSettings
+
+
+@dataclass(frozen=True)
+class Settings:
+    engine: object
+    sandbox: object
+    docker_url: str
+    cli: str
+    base: str
+    llm: LLMSettings
+    budget: jobs.Budget
+    timeout: int = 600
+
+
+def model_settings():
+    url = os.environ.get(
+        "VIBEEVAL_AUTHORING_LLM_BASE_URL", "https://api.deepseek.com/v1"
+    ).rstrip("/")
+    token = os.environ.get("VIBEEVAL_AUTHORING_LLM_API_KEY", "").strip()
+    endpoint = urlsplit(url)
+    if (
+        not endpoint.hostname
+        or endpoint.username
+        or endpoint.password
+        or endpoint.query
+        or endpoint.fragment
+        or (
+            endpoint.scheme != "https"
+            and not (
+                endpoint.scheme == "http"
+                and endpoint.hostname in ("localhost", "127.0.0.1", "::1")
+            )
+        )
+        or not token
+        or not token.isascii()
+        or any(c.isspace() for c in token)
+    ):
+        raise RunError("MODEL_CONFIGURATION")
+    return LLMSettings(url, token, MODEL, 120, 8192)
+
+
+@contextmanager
+def configured():
+    if not records.enabled():
+        raise RunError("DISABLED")
+    llm = model_settings()
+    base = os.getenv("VIBEEVAL_AUTHORING_BASE_IMAGE", "")
+    cli = os.getenv("VIBEEVAL_AUTHORING_CLI_IMAGE", "")
+    if any(not re.fullmatch("sha256:[0-9a-f]{64}", image) for image in (cli, base)):
+        raise RunError("IMAGE_MISMATCH")
+    url = os.getenv("SANDBOX_DOCKER_URL", "unix:///var/run/docker.sock")
+    agent_url = os.getenv("VIBEEVAL_AUTHORING_DOCKER_URL", url)
+    budget = jobs.Budget(
+        *[
+            int(os.getenv("VIBEEVAL_AUTHORING_MAX_" + name.upper(), value))
+            for name, value in vars(jobs.Budget()).items()
+        ]
+    )
+    with ExitStack() as cleanup:
+
+        def client(endpoint):
+            engine = docker.DockerClient(base_url=endpoint, timeout=50)
+            cleanup.callback(engine.close)
+            return engine
+
+        yield Settings(client(agent_url), client(url), url, cli, base, llm, budget)
+
+
+def cited(refs):
+    return {v["path"] for v in refs.values()}
+
+
+def compose(agent):
+    lease = agent.lease
+    subject = agent.inputs
+    data = subject.data
+    if lease.action == "plan":
+        proposal, receipt = agent.ask(
+            "plan",
+            "author",
+            prompts.plan_prompt(data, subject.checkpoint.get("feedback_for_revision")),
+            lambda row: prompts.plan(data, subject.files, row),
+            lambda row: cited(row["sources"]),
+        )
+        data.update(
+            proposal=proposal,
+            decision=None,
+            kind=proposal["kind"],
+            advice=None,
+            document=None,
+            variants={},
+            plan_receipt=receipt,
+        )
+        data.pop("control_receipts", None)
+        data.pop("preliminary", None)
+        data.pop("author_receipt", None)
+        data["conversation"].append(
+            dict(
+                role="agent",
+                text=proposal["summary"]
+                + "\n"
+                + proposal["suggestion"]
+                + "\n"
+                + proposal["question"],
+            )
+        )
+        status = "waiting"
+    else:
+        pre = data["proposal"]
+        review, receipt = agent.ask(
+            "preliminary",
+            "preliminary",
+            prompts.review_prompt(
+                data, "preliminary", question=subject.checkpoint.get("question")
+            ),
+            lambda row: prompts.review(
+                row, data["kind"], pre["sources"], "preliminary"
+            ),
+            lambda row: cited({k: pre["sources"][k] for k in row["refs"]}),
+        )
+        data["preliminary"] = dict(
+            **review, receipt=receipt, decision=data["decision"]["id"]
+        )
+        if review["verdict"] != "通过":
+            data.update(advice=review)
+            data["conversation"].append(
+                dict(
+                    role="reviewer",
+                    text="\n".join([review["conclusion"], *review["issues"]]),
+                )
+            )
+            status = "blocked"
+        else:
+            question = subject.checkpoint.get("question")
+            controls = None
+            tests = None
+            notes = data.get("advice") or subject.checkpoint.get(
+                "feedback_for_revision"
+            )
+            if not question and data["kind"] in ("feature_extension", "bug_fix"):
+                tests, tests_receipt = agent.ask(
+                    "design_tests",
+                    "author",
+                    prompts.code_tests_prompt(data, notes),
+                    lambda row: prompts.code_tests(subject.files, row),
+                )
+                variants, edits_receipt = agent.ask(
+                    "solutions",
+                    "author",
+                    prompts.code_edits_prompt(data, tests, notes),
+                    lambda row: prompts.code_edits(
+                        data, subject.files, subject.reference, row
+                    ),
+                    lambda row: set(row["partial"])
+                    | (set() if subject.reference else set(row["reference"])),
+                )
+                controls = tests, variants
+                data["control_receipts"] = dict(
+                    tests=tests_receipt, edits=edits_receipt
+                )
+            result, receipt = agent.ask(
+                "draft",
+                "author",
+                prompts.draft_prompt(data, question, notes, tests=tests),
+                lambda row: prompts.material(
+                    data,
+                    subject.files,
+                    subject.reference,
+                    question,
+                    row,
+                    controls=controls,
+                ),
+                lambda row: cited(row[0]["sources"]),
+            )
+            data.update(
+                document=result[0],
+                variants=result[1],
+                author_receipt=receipt,
+                advice=None,
+            )
+            data["conversation"].append(
+                dict(
+                    role="agent",
+                    text="已按确认的方案完成草稿。请核对分阶段题面和私有判分材料，再启动验证。",
+                )
+            )
+            status = "draft"
+    with lease.transaction() as (db, job, draft):
+        draft.session = agent.sessions.get("author", {})
+        records.save_revision(
+            db, draft, data, status, lease.action, write_key="result_" + lease.id
+        )
+        lease.complete(db, job)
+
+
+def process(lease, cfg):
+    if not records.enabled():
+        raise RunError("DISABLED")
+    if lease.attempt > 3:
+        raise RunError("INTERRUPTED")
+    material = inputs(lease)
+    if lease.action in ("plan", "draft"):
+        compose(Agent(lease, cfg, material))
+    elif lease.action == "validate":
+        from app.authoring.validation import validate
+
+        validate(Agent(lease, cfg, material))
+    elif lease.action == "release":
+        from app.authoring.publication import release
+
+        release(lease, cfg, material)
+    else:
+        raise RunError("ACTION")
+
+
+def work(factory, cfg, *, diagnostic=None):
+    lease = jobs.claim(factory, cfg.budget)
+    if lease is None:
+        return False
+    try:
+        with lease.keep_alive():
+            try:
+                process(lease, cfg)
+            except jobs.Stale:
+                raise
+            except Exception as error:
+                if diagnostic:
+                    diagnostic(error)
+                code = "WORKER"
+                feedback = None
+                if isinstance(error, RunError):
+                    code = error.code
+                    if isinstance(error, jobs.Rejected):
+                        feedback = error.feedback
+                elif isinstance(error, httpx.HTTPError):
+                    code = "MODEL_UNAVAILABLE"
+                elif isinstance(error, docker.errors.DockerException):
+                    code = "RUNTIME"
+                elif isinstance(error, HTTPException):
+                    code = "MATERIALS"
+                    if (
+                        isinstance(error.detail, str)
+                        and len(error.detail) <= 400
+                        and records.sources.visible_text(error.detail)
+                    ):
+                        feedback = error.detail
+                elif isinstance(error, ValueError) and lease.action == "validate":
+                    code = "MATERIALS"
+                    feedback = (
+                        "材料、测试或评分项与当前环境不匹配，请核对源码范围与分值。"
+                    )
+                lease.fail(code, feedback)
+    except jobs.Stale:
+        pass
+    return True
