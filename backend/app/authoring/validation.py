@@ -4,7 +4,8 @@ import re
 import time
 
 from app.admin.authoring_package import PackageError, question_version_id, read_package
-from app.authoring import compiler, images, prompts, records, verification
+from app.authoring import compiler, images, prompts, records, sources, verification
+from app.authoring.agent import require_tools
 from app.authoring.draft import Draft
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import RunError
@@ -68,6 +69,81 @@ def compile_version(doc, material, files, image):
     )
 
 
+def reconcile(agent, compiled, files, issues, behavior):
+    """Resolve prediction errors without granting any permission to edit."""
+    lease = agent.lease
+    lease.step("repeat")
+    keys = {issue["key"] for issue in issues}
+    cases = [c for q in compiled.draft.questions for c in q.checks if c.key in keys]
+    measured = {
+        r["key"]: r["actual"] for r in behavior["results"]["checks"] if r["key"] in keys
+    }
+    repeat = verification.observations(
+        cases, files, compiled.spec.image_ref, agent.cfg.docker_url
+    )
+    lease.save(repeat=repeat)
+    try:
+        verification.compare_independent(cases, repeat, measured)
+    except ValueError:
+        raise Rejected(
+            "UNSTABLE_CHECK", "两次实测结果不一致或不完整，请核对用例及其运行条件。"
+        ) from None
+    if not sources.safe_material(measured):
+        raise RunError("UNSAFE_OUTPUT")
+    findings, receipt = agent.ask(
+        "reconcile",
+        "reconcile",
+        prompts.reconcile_prompt(cases, behavior["predictions"], measured),
+        lambda row: prompts.reconcile_results(cases, files, row),
+        lambda row: {v["citation"]["path"] for v in row.values()},
+    )
+    lease.save(reconciliation=findings, reconciliation_receipt=receipt)
+    if receipt["session_hash"] == behavior["blind"]["session_hash"]:
+        raise RunError("REVIEW_REQUIRED")
+    unresolved = []
+    for issue in issues:
+        key = issue["key"]
+        finding = findings[key]
+        if finding["verdict"] != "已解释" or scenarios.encode(
+            finding["outputs"]
+        ) != scenarios.encode(measured[key]):
+            unresolved.append(f"第 {issue['question']} 问 · {key}：{finding['basis']}")
+    if unresolved:
+        raise Rejected("UNRESOLVED_CHECK", "\n".join(unresolved)[:1600])
+    # Keep the unmodified prediction, both run reports and the second reader's
+    # evidence separately. Never present the correction as a blind prediction.
+    behavior["repeat"] = repeat
+    behavior["reconciliation"] = findings
+    behavior["reconciliation_receipt"] = receipt
+
+
+def prior_prediction(checks, files, prompt, prior):
+    """Only replay a complete, sealed read of this exact blind prompt."""
+    if not prior:
+        return None
+    try:
+        receipt = prior["receipt"]
+        if not receipt["session_hash"] or receipt["input_hash"] != digest(prompt):
+            return None
+        row = {
+            f"case{i}": {
+                "outputs": prior["predictions"][c.key],
+                "evidence": receipt["citations"][c.key]["citation"],
+                "basis": receipt["citations"][c.key]["basis"],
+            }
+            for i, c in enumerate(checks, 1)
+        }
+        result = prompts.blind_results(checks, files, row)
+        require_tools(
+            receipt["tools"], {v["citation"]["path"] for v in result.values()}
+        )
+        if digest(result) == receipt["output_hash"]:
+            return result, {**receipt, "reused_from": prior["job"]}
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        pass
+    return None
+
+
 def verify_behavior(agent, compiled, files):
     lease = agent.lease
     doc = compiled.draft
@@ -101,12 +177,15 @@ def verify_behavior(agent, compiled, files):
             "mode": "static",
             "note": "本题没有可执行检查，仅核对源码引文与独立评审。请人工逐项核实静态结论。",
         }
-    assessment, receipt = agent.ask(
+    checkpoint = agent.inputs.checkpoint
+    prompt = prompts.predict_prompt(checks, retry=bool(checkpoint.get("cycle")))
+    prior = prior_prediction(checks, files, prompt, checkpoint.get("prior_blind"))
+    if prior:
+        lease.step("reuse_blind")
+    assessment, receipt = prior or agent.ask(
         "blind",
         "blind",
-        prompts.predict_prompt(
-            checks, retry=bool(agent.inputs.checkpoint.get("cycle"))
-        ),
+        prompt,
         lambda row: prompts.blind_results(checks, files, row),
         lambda row: {v["citation"]["path"] for v in row.values()},
     )
@@ -124,15 +203,18 @@ def verify_behavior(agent, compiled, files):
         issues = verification.revision_issues(doc, report, predictions)
     except ValueError as exc:
         raise Rejected("DISAGREEMENT", str(exc)) from None
-    if issues:
+    if any(issue["revise"] for issue in issues):
         detail = "\n".join(issue["message"] for issue in issues)
         raise Rejected("DISAGREEMENT", detail[:1600])
-    return {
+    behavior = {
         "mode": "observations",
         "results": report,
         "predictions": predictions,
         "blind": receipt,
     }
+    if issues:
+        reconcile(agent, compiled, files, issues, behavior)
+    return behavior
 
 
 def proof(db, lease, role, evidence, raw=None):
@@ -172,7 +254,11 @@ def validate(agent):
     behavior = verify_behavior(agent, compiled, files)
     citations = compiled.release["source"]["citations"]
     packet = dict(
-        behavior={k: v for k, v in behavior.items() if k != "blind"},
+        behavior={
+            k: v
+            for k, v in behavior.items()
+            if k not in ("blind", "reconciliation_receipt")
+        },
         phases=prompts.timing(doc.kind),
         source_citations=citations,
     )
@@ -183,9 +269,20 @@ def validate(agent):
         lambda row: prompts.review(row, doc.kind, doc.sources, "final"),
         lambda row: {doc.sources[key].path for key in row["refs"]},
     )
-    if receipt["session_hash"] in {
-        data[k]["session_hash"] for k in ("author_receipt", "plan_receipt")
-    } | {data["preliminary"]["receipt"]["session_hash"]}:
+    sessions = [
+        data["author_receipt"]["session_hash"],
+        data["preliminary"]["receipt"]["session_hash"],
+        *(
+            behavior[k]["session_hash"]
+            for k in ("blind", "reconciliation_receipt")
+            if k in behavior
+        ),
+        receipt["session_hash"],
+    ]
+    if (
+        len(set(sessions)) != len(sessions)
+        or data["plan_receipt"]["session_hash"] in sessions[1:]
+    ):
         raise RunError("REVIEW_REQUIRED")
     public = dict(
         **packet,

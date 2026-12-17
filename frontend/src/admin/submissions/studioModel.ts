@@ -53,7 +53,9 @@ export type Proof = {
     process: number | null; receipt: string; locked: boolean; rule: string; public_tests: number[] }[];
   behavior: { mode: 'static'; note: string } |
     { mode: 'controls'; results: { score: number; observations?: Record<string, unknown>; groups: { key: string; passed: boolean; score: number; max: number; name: string }[] }[] } |
-    { mode: 'observations'; results: { checks: { key: string; actual: unknown[]; matches: boolean }[] } };
+    { mode: 'observations'; results: { checks: { key: string; actual: unknown[]; matches: boolean }[] };
+      predictions?: Record<string, unknown[]>;
+      reconciliation?: Record<string, { citation: Line; basis: string }> };
 };
 export type Detail = Item & {
   repair_limit?: number;
@@ -82,6 +84,8 @@ export const steps: Record<string, string> = {
   preliminary: '独立审核命题方案', draft: '起草题面和评分细则', snapshot: '核对源码，构建工作区',
   design_tests: '设计公开、私有和回归测试', solutions: '准备对照实现',
   controls: '运行基线、部分实现和参考实现', blind: '独立推演源码行为', observe: '执行核验并比对结果',
+  repeat: '再次运行有分歧的用例', reconcile: '结合两次实测复核源码',
+  reuse_blind: '核对本版已记录的独立推演',
   final: '独立审核交付材料', package: '按原 Skill 打包', approval: '核对确认版本',
   admission: '准备独立试考', trial: '试考作答与封卷', grading: '评分、复核与成绩回查', publication: '写入版本归档',
   done: '已完成', cancelled: '已暂停',
@@ -105,6 +109,8 @@ const errors: Record<string, string> = {
   IMAGE_MISMATCH: '固定镜像不可用，请联系平台恢复对应版本。', RUNTIME: '隔离运行环境暂不可用，请稍后重试。',
   TRIAL_DB: '独立试考数据库尚未就绪，已阻止正式入库。', TRIAL_MISMATCH: '试考与正式版本不一致，请重新验证。',
   SKILL_MISMATCH: '命题 Skill 版本已有变化，请重新确认范围。', DISAGREEMENT: '评分依据、独立推演与实测未能相互印证。',
+  UNSTABLE_CHECK: '用例未能稳定复现，已保留本版草稿。',
+  UNRESOLVED_CHECK: '两次实测均与草稿一致，但源码复核仍有疑点。请核对下方说明。',
   CONTROLS: '对照实现未达到预期。', CHECKPOINT_MISMATCH: '材料已改变，请重新核对并启动验证。',
 };
 export const errorText = (code: string) => errors[code] ?? '这一步未能完成，草稿仍在。请核对材料或联系平台。';

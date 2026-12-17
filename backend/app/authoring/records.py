@@ -758,7 +758,8 @@ def repair_validation(db, draft, job):
         if not issues:
             return
         target = next((v["question"] for v in issues if v["revise"]), None)
-        follow_up(db, draft, job, "draft" if target else "validate", question=target)
+        if target:
+            follow_up(db, draft, job, "draft", question=target)
     elif job.error_code in CORRECTABLE:
         reason = job.checkpoint.get("feedback")
         if reason and sources.safe_material(reason):

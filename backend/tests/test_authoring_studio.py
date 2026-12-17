@@ -289,6 +289,59 @@ class SourceTests(unittest.TestCase):
         )
         self.assertEqual(prompts.expression([{"$ref": "a"}, True]), "[a, True]")
 
+    def test_reused_blind_read_is_bound_to_prompt_source_tool_trace_and_outputs(self):
+        case = Scenario(
+            key="check",
+            name="累加",
+            steps=[dict(target="src.math.increment", args=[2])],
+            expected=[{"value": 3}],
+        )
+        prompt = prompts.predict_prompt([case])
+        row = dict(
+            basis="只读核对加一操作",
+            evidence=dict(path="src/math.py", start=1, end=2),
+            outputs=[{"value": 4}],
+        )
+        result = prompts.blind_results([case], FILES, {"case1": row})
+        receipt = dict(
+            citations={
+                "check": dict(citation=result["check"]["citation"], basis=row["basis"])
+            },
+            input_hash=digest(prompt),
+            output_hash=digest(result),
+            session_hash="reader",
+            tools=[
+                ("skill", agent.opencode.NAME),
+                ("read", "source.json"),
+                ("read", "repository/src/math.py"),
+                *(
+                    ("read", ".agents/skills/" + agent.opencode.NAME + "/" + p)
+                    for p in agent.KIT_FILES[1:4]
+                ),
+            ],
+        )
+        prior = dict(
+            receipt=receipt, job="prior", predictions={"check": row["outputs"]}
+        )
+        reuse = validation.prior_prediction
+        actual, reused = reuse([case], FILES, prompt, prior)
+        self.assertEqual((actual, reused["reused_from"]), (result, "prior"))
+        self.assertIsNone(reuse([case], FILES, prompt + "!", prior))
+        self.assertIsNone(reuse([case], {}, prompt, prior))
+        self.assertIsNone(
+            reuse(
+                [case],
+                FILES,
+                prompt,
+                {**prior, "predictions": {"check": case.expected}},
+            )
+        )
+        self.assertIsNone(
+            reuse([case], FILES, prompt, {**prior, "receipt": {**receipt, "tools": []}})
+        )
+        with self.assertRaisesRegex(ValueError, "L10–90 超过 80 行"):
+            prompts.Quote(path="src/math.py", start=10, end=90).locate(FILES)
+
     def test_invalid_builtin_and_multiple_literal_arguments_return_actionable_feedback(
         self,
     ):
@@ -808,7 +861,7 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(agent.inputs(check).checkpoint["cycle"], 1)
         return first, check, doc["questions"][1]["checks"][0]
 
-    def complete_check(self, lease, case, verdict, issues):
+    def complete_check(self, lease, case, verdict, issues, *, conflict=None):
         image = "sha256:" + "b" * 64
         cfg = Mock()
         cfg.sandbox.images.get.return_value.id = image
@@ -832,19 +885,44 @@ class StudioTests(unittest.TestCase):
                 )
             ],
         )
+
+        def ask(step, role, prompt, validate, references):
+            self.assertEqual(step, role)
+            receipt = {"session_hash": role}
+            if step == "blind":
+                if conflict:
+                    result["wrong"]["outputs"] = [{"value": 8}]
+                return result, receipt
+            if step == "reconcile":
+                self.assertNotIn("wrong", prompt)
+                self.assertIn('"prediction":[{"value":8}]', prompt)
+                self.assertIn('"measured":[{"value":2}]', prompt)
+                entry = dict(
+                    verdict="已解释",
+                    basis="初次推演未按实际参数一执行加一操作",
+                    evidence=dict(path="src/math.py", start=1, end=2),
+                    outputs=case["expected"],
+                )
+                parsed = validate({"case1": {**entry, **conflict}})
+                self.assertEqual(references(parsed), {"src/math.py"})
+                return parsed, receipt
+            self.assertEqual(step, "final")
+            if conflict:
+                self.assertIn("初次推演未按实际参数", prompt)
+                self.assertIn('"measured":[{"value":2}]', prompt)
+                self.assertNotIn('"predictions"', prompt)
+                self.assertNotIn('{"value":8}', prompt)
+            return review, receipt
+
         with (
             patch.object(validation.images, "create_image", return_value=image),
-            patch.object(validation.verification, "observations", return_value=report),
             patch.object(
-                reviewer,
-                "ask",
-                side_effect=[
-                    (result, {"session_hash": "blind"}),
-                    (review, {"session_hash": "final"}),
-                ],
-            ),
+                validation.verification, "observations", return_value=report
+            ) as observe,
+            patch.object(reviewer, "ask", side_effect=ask),
         ):
             validation.validate(reviewer)
+        self.assertEqual(observe.call_count, 2 if conflict else 1)
 
     def test_successful_recheck_stops_for_publication_confirmation(self):
         _, lease, case = self.start_repairs()
@@ -873,31 +951,62 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(checkpoint["question"], 2)
         self.assertEqual(checkpoint["feedback_for_revision"]["issues"], [note])
 
-    def test_blind_only_retries_without_edit_and_stops_at_budget(self):
+    def test_reconciliation_preserves_prediction_and_still_requires_final_review(self):
         _, lease, case = self.start_repairs()
-        for cycle in range(1, records.MAX_REPAIRS + 1):
-            self.assertEqual(agent.inputs(lease).checkpoint["cycle"], cycle)
-            self.assertEqual((lease.action, lease.revision), ("validate", 4))
-            lease.save(
-                observations=dict(
-                    status="completed",
-                    checks=[
-                        dict(
-                            key=case["key"],
-                            plan=digest(case),
-                            matches=True,
-                            actual=case["expected"],
-                        )
-                    ],
-                ),
-                predictions={case["key"]: [{"value": 8}]},
-            )
-            lease.fail("DISAGREEMENT", "推演有误", repair=True)
-            lease = jobs.claim(self.factory)
-        self.assertIsNone(lease)
+        self.complete_check(lease, case, "通过", [], conflict={"verdict": "已解释"})
+        detail = self.client.get(self.q).raise_for_status().json()
+        self.assertEqual((detail["stage"], detail["revision"]), ("review", 4))
+        behavior = detail["proof"]["behavior"]
+        self.assertEqual(behavior["predictions"]["wrong"], [{"value": 8}])
+        self.assertEqual(behavior["repeat"], behavior["results"])
+        correction = behavior["reconciliation"]["wrong"]
+        self.assertEqual(correction["outputs"], case["expected"])
+        self.assertIn("return n+1", correction["citation"]["quote"])
+        self.assertNotIn("reconciliation_receipt", behavior)
+        self.assertIsNone(jobs.claim(self.factory))
+
+    def test_unresolved_blind_error_cannot_trigger_edit_or_publish(self):
+        _, lease, case = self.start_repairs()
+        with self.assertRaises(jobs.Rejected) as rejected:
+            self.complete_check(lease, case, "通过", [], conflict={"verdict": "存疑"})
+        self.assertEqual(rejected.exception.code, "UNRESOLVED_CHECK")
+        lease.fail(rejected.exception.code, rejected.exception.feedback, repair=True)
+        self.assertIsNone(jobs.claim(self.factory))
         detail = self.client.get(self.q).raise_for_status().json()
         self.assertEqual(detail["repair_limit"], 0)
         self.assertNotIn("proof", detail)
+
+    def test_reconciliation_cannot_confirm_wrong_values(self):
+        _, lease, case = self.start_repairs()
+        with self.assertRaises(jobs.Rejected) as rejected:
+            self.complete_check(
+                lease, case, "通过", [], conflict={"outputs": [{"value": 8}]}
+            )
+        self.assertEqual(rejected.exception.code, "UNRESOLVED_CHECK")
+
+    def test_changed_second_observation_stops_before_model(self):
+        _, lease, case = self.start_repairs()
+        reader = Mock(lease=lease)
+        candidate = Mock(
+            draft=Draft.model_validate(agent.inputs(lease).data["document"])
+        )
+        row = dict(
+            key=case["key"], plan=digest(case), matches=True, actual=case["expected"]
+        )
+        report = dict(status="completed", checks=[row])
+        changed = dict(
+            status="completed",
+            checks=[{**row, "actual": [{"value": 8}], "matches": False}],
+        )
+        with (
+            patch.object(validation.verification, "observations", return_value=changed),
+            self.assertRaises(jobs.Rejected) as rejected,
+        ):
+            validation.reconcile(
+                reader, candidate, FILES, [{"key": case["key"]}], {"results": report}
+            )
+        self.assertEqual(rejected.exception.code, "UNSTABLE_CHECK")
+        reader.ask.assert_not_called()
 
     def test_pause_at_job_boundary_stops_descendant_and_not_next_request(self):
         first, lease, _ = self.start_repairs()
@@ -921,6 +1030,21 @@ class StudioTests(unittest.TestCase):
         _, lease, _ = self.start_repairs()
         lease.fail("MATERIALS", "整题有误", repair=True)
         self.assertIsNone(jobs.claim(self.factory))
+
+    def test_auto_repair_stops_at_budget(self):
+        _, lease, _ = self.start_repairs(question=None)
+        for cycle in range(1, records.MAX_REPAIRS + 1):
+            self.assertEqual(agent.inputs(lease).checkpoint["cycle"], cycle)
+            lease.fail("MATERIALS", "材料缺口", repair=True)
+            lease = jobs.claim(self.factory)
+            if cycle == records.MAX_REPAIRS:
+                self.assertIsNone(lease)
+                break
+            self.assertEqual(lease.action, "draft")
+            with lease.transaction() as (db, job, draft):
+                lease.complete(db, job)
+                records.follow_up(db, draft, job, "validate")
+            lease = jobs.claim(self.factory)
 
     def test_measured_disagreement_enqueues_fresh_targeted_draft(self):
         _, lease, case = self.start_repairs()

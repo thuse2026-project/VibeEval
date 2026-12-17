@@ -141,6 +141,9 @@ export default function StudioConversation({ item, readOnly, active, events, pen
       </div>}
       {!current && notes.length > 0 && <div className="studio-problem">
         <strong>独立审核建议修订</strong><ul>{notes.map((s, i) => <li key={i}>{s}</li>)}</ul>
+        {canCompose && repair && item.stage === 'blocked' &&
+          <button className="studio-text" disabled={busy || !!message.trim()}
+            onClick={() => void run({ action: 'validate' })}>保留草稿重新验证</button>}
       </div>}
       {published ? <Published item={item} pending={pending} download={download} returnTo={returnTo} />
       : localOnly ? <section className="studio-recommend"><h3>已切换到本地命题</h3>
@@ -165,7 +168,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
           })}><WorkspaceIcon name="check" />确认试考并入库</button></>}
         </> : <>
           <strong>第 {item.revision} 版草稿</strong>
-          <p>{retryBlind ? '草稿预期与实测相符，可保留本版，重新进行独立推演和实测。' :
+          <p>{retryBlind ? '草稿预期与实测相符。重新验证时，系统会自动复核推演分歧，保留本版草稿。' :
             targets.length ? '请先修订与实测不符的内容。直接重新验证会再次检查当前草稿。' :
               '先核对题面和独立评分项。验证会检查固定源码、可执行用例和交付复审结果。'}</p>
           <button className={targets.length ? 'studio-text' : 'studio-primary'} disabled={busy} onClick={() => void run({ action: 'validate' })}>

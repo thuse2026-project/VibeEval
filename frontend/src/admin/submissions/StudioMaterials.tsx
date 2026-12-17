@@ -105,16 +105,23 @@ function Evidence({ proof }: { proof: Proof }) {
     <ReviewRecord title="交付前独立复审" review={proof.review} />
     {behavior.mode === 'static' ? <div className="studio-problem">{behavior.note}</div>
       : behavior.mode === 'observations' ? <section className="studio-review"><h3>源码行为实测</h3>
-        <p>独立推演、实测和题目的预期逐项一致。</p>
+        <p>{behavior.reconciliation
+          ? '所有用例的实测结果都与草稿一致。初次推演有分歧的用例已再次运行，并逐项复核源码。'
+          : '独立推演、实测和题目的预期逐项一致。'}</p>
         {behavior.results.checks.map(c => {
-          const reference = proof.citations?.[c.key];
-          return <details key={c.key} open><summary>{c.key}</summary>
+          const correction = behavior.reconciliation?.[c.key];
+          const reference = correction ?? proof.citations?.[c.key];
+          return <details key={c.key} open><summary>{correction && '已复核 · '}{c.key}</summary>
             {reference && <>
               <p>{reference.basis}</p>
               <code>{reference.citation.path} · L{reference.citation.start}–{reference.citation.end}</code>
               <pre>{reference.citation.quote}</pre>
             </>}
-            <small>实际输出</small><pre>{pretty(c.actual)}</pre>
+            <small>{correction ? '两次实测输出一致' : '实际输出'}</small><pre>{pretty(c.actual)}</pre>
+            {correction && <details><summary>查看初次推演的分歧</summary>
+              <p>{proof.citations?.[c.key]?.basis}</p>
+              <pre>{pretty(behavior.predictions?.[c.key])}</pre>
+            </details>}
           </details>;
         })}
       </section> : <section className="studio-review"><h3>真实对照评测 · 70 分</h3>

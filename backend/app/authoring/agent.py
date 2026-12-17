@@ -13,6 +13,7 @@ from app.authoring.images import files_hash
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import RunError
 from app.authoring.skill import KIT_FILES, skill_digest
+from app.db.models import AuthoringRun
 from app.exam_flow.types import digest
 
 
@@ -56,6 +57,26 @@ def inputs(lease):
                 raise RunError("SOURCE_DIGEST")
             reference = sources.selected(other, scope["writable"])
         checkpoint = deepcopy(job.checkpoint)
+        if lease.action == "validate" and "blind" not in checkpoint.get("turns", {}):
+            previous = db.scalar(
+                records.recent_runs(lease.task)
+                .where(
+                    AuthoringRun.creator == lease.owner,
+                    AuthoringRun.item_key == lease.item,
+                    AuthoringRun.revision == lease.revision,
+                    AuthoringRun.digest == lease.digest,
+                    AuthoringRun.action == "validate",
+                    AuthoringRun.status.in_(("failed", "paused", "done")),
+                    AuthoringRun.checkpoint["blind"].is_not(None),
+                )
+                .limit(1)
+            )
+            if previous:
+                checkpoint["prior_blind"] = {
+                    "job": previous.id,
+                    "receipt": previous.checkpoint["blind"],
+                    "predictions": previous.checkpoint.get("predictions"),
+                }
         session = {} if checkpoint.get("cycle") else deepcopy(draft.session)
         if lease.action == "draft" and data.get("document"):
             target = checkpoint.get("question")
