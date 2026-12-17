@@ -11,6 +11,7 @@ const exams = ['in_progress', 'invited', 'completed', 'needs_review'] as const;
 const captions = { ...states, ...gradeFilters };
 const taskLabels: Record<string, string> = {
   waiting_upload: '待上传', ready: '可组卷', failed: '需修正', pending: '待绑定',
+  new: '待分析', source_required: '待补源码', blocked: '需核实', approved: '已确认方案', local: '转入本地',
   drafting: '起草中', waiting: '待回答', verifying: '验证中', paused: '已暂停', draft: '草稿', review: '待确认',
 };
 type RecentTask = {

@@ -1,0 +1,292 @@
+import { useEffect, useRef, useState } from 'react';
+import { ApiError } from '../../shared/api';
+import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
+import { questionKinds } from './questionLabels';
+import { isCode, short, studioRequest, type Detail, type Form, type Inventory, type Original, type Source } from './studioModel';
+
+const kinds = [
+  ['auto', '由 Agent 推荐', '先探索源码，再确认题型'],
+  ['repository_understanding', questionKinds.repository_understanding, '探索 20 分钟 · 独立五问 15 分钟'],
+  ['code_review', questionKinds.code_review, '阅读 20 分钟 · 审阅报告 10 分钟'],
+  ['feature_extension', questionKinds.feature_extension, '编程 50 分钟 · 冻结问答 10 分钟'],
+  ['bug_fix', questionKinds.bug_fix, '修复 40 分钟 · 冻结问答 10 分钟'],
+];
+const hints: Record<string, string> = {
+  auto: '希望考生展示哪种能力？可以先说一个模块或使用场景。',
+  repository_understanding: '想看考生能否跟踪哪条调用路径、解释什么行为？说明提示到哪一层，以及希望排除的范围。',
+  code_review: '写出正确行为、审阅范围和已知问题，或请 Agent 先找出有依据的候选问题。',
+  feature_extension: '谁需要什么功能？描述输入、预期结果、异常情况，以及不能改变的行为。',
+  bug_fix: '写出缺陷版本的复现步骤、实际与预期、应保留的行为及封顶依据。可另选只供核验的修复版本。',
+};
+const tabs = { github: 'GitHub', upload: '上传源码 ZIP', saved: '已有快照' };
+type Mode = keyof typeof tabs;
+
+type Assessment = { level: 'supported' | 'needs_input' | 'draft'; notes: string[] };
+const conclusions = { supported: '可准备考试材料', needs_input: '还需核对运行条件', draft: '当前仅可分析与保存方案' };
+
+function Preflight({ task, source, selection, expire }: {
+  task: string; source: string; selection: string; expire: () => void;
+}) {
+  const [result, setResult] = useState<Assessment>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let live = true;
+    const timer = window.setTimeout(() => {
+      void studioRequest<Assessment>(task, '/sources/' + source + '/preflight', JSON.parse(selection))
+        .then(v => { if (live) setResult(v); })
+        .catch(e => {
+          if (!live) return;
+          if (e instanceof ApiError && e.status === 401) expire();
+          else setError(e.message);
+        });
+    }, 280);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [task, source, selection, expire]);
+
+  return <div role="status" className={error || (result && result.level !== 'supported') ? 'studio-problem' : 'studio-info'}>
+    <strong>环境预检 · {error ? '暂时无法判断' : result ? conclusions[result.level] : '正在检查所选文件…'}</strong>
+    {error && <p>{error}</p>}
+    {result?.notes.map(note => <p key={note}>{note}</p>)}
+    <small>此处只检查文件和依赖线索，不调用模型或运行代码。是否可组卷还要通过验证和试考。</small>
+  </div>;
+}
+
+function SourceInfo({ source }: { source: Inventory }) {
+  const skipped = Object.entries(source.excluded);
+  const labels: Record<string, string> = { restricted: '受限', binary: '非文本', sensitive: '疑似凭据', large: '超长' };
+  return <div className="studio-info">
+    <strong>{source.repository}</strong>
+    <span>{source.count} 个可用文件 · {Math.ceil(source.bytes / 1024)} KB</span>
+    <code>{source.version}</code>
+    {skipped.length > 0 && <small>已排除 {skipped.map(([k, n]) => (labels[k] || k) + ' ' + n).join(' · ')}</small>}
+  </div>;
+}
+
+type Props = {
+  task: string; detail?: Detail; original?: Original; sources: Source[]; pending: boolean;
+  registered: (source: Source) => void; cancel?: () => void; expire: () => void;
+  submit: (value: Form, run: boolean) => Promise<void>;
+};
+
+export default function StudioSetup({ task, detail, original, sources, pending, registered, cancel, expire, submit }: Props) {
+  const scope = detail?.content.scope;
+  const [kind, setKind] = useState(original?.kind ?? detail?.kind ?? 'auto');
+  const [goal, setGoal] = useState(detail?.content.goal ?? (original ? '保留《' + original.title + '》的考点与约束，按原题补齐考试材料。' : ''));
+  const [mode, setMode] = useState<Mode>(scope ? 'saved' : 'github');
+  const [repo, setRepo] = useState(original?.repository ?? scope?.repository ?? '');
+  const [ref, setRef] = useState(original?.source_version ?? '');
+  const [source, setSource] = useState<Inventory>();
+  const [filter, setFilter] = useState('');
+  const [selected, setSelected] = useState<string[]>(scope?.files ?? []);
+  const [writable, setWritable] = useState<string[]>(scope?.writable ?? []);
+  const [reference, setReference] = useState(scope?.reference?.id ?? '');
+  const [fix, setFix] = useState('');
+  const [consent, setConsent] = useState(false);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(!!scope);
+  const [preview, setPreview] = useState<{ path: string; content: string }>();
+  const [upload, setUpload] = useState<File>();
+  const secret = useRef<HTMLInputElement>(null);
+  const fixed = isCode(kind);
+  const limit = fixed ? 199 : 200;
+  const writablePath = (p: string) => p.endsWith('.py') && !p.startsWith('tests/');
+  const filtered = (source?.files ?? []).filter(p => p.toLowerCase().includes(filter.toLowerCase()));
+  const recommended = filtered.filter(p => writablePath(p) && !p.split('/').some(n => /^(tests?|examples?|docs?|scripts)$/i.test(n)));
+  const alternatives = sources.filter(s => s.repository === source?.repository && s.version !== source?.version);
+  const missingFix = kind === 'bug_fix' && !!fix.trim() && !reference;
+  const needsWritable = fixed && selected.some(writablePath) && !writable.length;
+  const missing = !source || !selected.length || !consent || needsWritable || missingFix;
+  const selection = JSON.stringify({ kind, files: selected, writable: fixed ? writable : [] });
+  const busy = loading || pending;
+
+  useEffect(() => {
+    if (!scope) return;
+    let live = true;
+    void studioRequest<Inventory>(task, '/sources/' + scope.id).then(value => {
+      if (live) setSource(value);
+    }).catch(e => {
+      if (live && e instanceof ApiError && e.status === 401) expire();
+      else if (live) setError(e.message);
+    }).finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [scope, task, expire]);
+
+  async function load(action: () => Promise<void>) {
+    setLoading(true); setError('');
+    try { await action(); }
+    catch (e) {
+      if (e instanceof ApiError && e.status === 401) expire();
+      else setError(e instanceof Error ? e.message : '读取失败，请重试。');
+    } finally { setLoading(false); }
+  }
+
+  function choose(s?: Inventory) {
+    setSource(s); setFilter(''); setPreview(undefined); setSelected([]);
+    setWritable([]); setReference(''); setFix(''); setConsent(false); setError('');
+  }
+  function changeMode(next: Mode) {
+    if (next === mode) return;
+    choose();
+    setUpload(undefined);
+    setMode(next);
+  }
+  async function fetchSource(asReference = false) {
+    await load(async () => {
+      let data: Inventory;
+      if (mode === 'upload' && !asReference) {
+        if (!upload || !repo.trim()) throw new Error('请选择源码 ZIP 并填写仓库名。');
+        if (upload.size > 16 * 1024 ** 2) throw new Error('源码 ZIP 不能超过 16 MiB。');
+        data = await studioRequest(task, '/sources?repository=' + encodeURIComponent(repo.trim()), upload);
+      } else {
+        const token = secret.current?.value.trim();
+        if (secret.current) secret.current.value = '';
+        data = await studioRequest(task, '/github', {
+          repository: (asReference ? source?.repository : repo.trim()), ref: (asReference ? fix : ref).trim() || 'HEAD',
+          ...(token && { token }),
+        });
+      }
+      registered(data);
+      if (asReference) {
+        if (data.version === source?.version) throw new Error('修复对照与缺陷版本相同，请核对提交号。');
+        setReference(data.id); setConsent(false);
+      } else choose(data);
+    });
+  }
+
+  function select(paths: string[]) {
+    if (paths.length > limit) { setError('请缩小范围，当前最多选 ' + limit + ' 个文件。'); return; }
+    setSelected(paths); setWritable(writable.filter(p => paths.includes(p))); setConsent(false); setError('');
+  }
+  function save(start: boolean) {
+    if (!goal.trim()) { setError('请先简单描述要考查的能力。'); return; }
+    if ((original || scope) && !source) { setError('请先重新选择源码。'); return; }
+    if (source && missing) { setError('请核对考生文件、可编辑范围和授权。'); return; }
+    if (source && (selected.length > limit || (fixed && selected.includes('tests/test_public.py')))) {
+      setError('请为平台的 tests/test_public.py 预留一个文件位置，并移除同名文件。'); return;
+    }
+    void submit({ kind, goal: goal.trim(), ...(original && { from_item: original.item_key }),
+      ...(source && { selection: { source_id: source.id, consent: true, files: selected,
+        writable: fixed ? writable : [], ...(kind === 'bug_fix' && reference && { reference_id: reference }) } }) }, start);
+  }
+
+  return <section className="studio-setup studio-panel" aria-label="设置命题范围">
+    <div className="studio-row">
+      <div><h2>{detail ? '调整命题范围' : original ? '补齐考试材料' : '添加题目'}</h2>
+        <p>{original ? '从已上传的原题生成新题号，保留原件。' :
+          detail ? '修改范围会保留历史版本，重新进行方案确认和验证。' : '先描述考点，再选择这道题使用的仓库和文件。'}</p>
+      </div>
+      {cancel && <button type="button" disabled={busy} onClick={cancel}>取消</button>}
+    </div>
+    <div className="studio-form">
+      <div className="studio-column">
+        <fieldset disabled={busy || !!original || !!detail?.content.original} className="studio-kinds">
+          <legend>题型</legend>
+          {kinds.map(([id, name, description]) => <label key={id} data-selected={kind === id}>
+            <input type="radio" name="kind" value={id} checked={kind === id}
+              onChange={() => { setKind(id); setConsent(false); }} />
+            <span>{name}</span><small>{description}</small>
+          </label>)}
+        </fieldset>
+        <label>考查目标与边界
+          <textarea rows={5} value={goal} onChange={e => setGoal(e.target.value)} maxLength={6000}
+            placeholder={hints[kind]} disabled={busy} />
+        </label>
+        <div className="studio-aside-note">
+          <WorkspaceIcon name={fixed ? 'terminal' : 'book'} />
+          <div><strong>{fixed ? 'Python 3.12 · 隔离运行' : '固定版本 · 只读源码'}</strong>
+            <p>{fixed ? '当前支持无需安装依赖、能用函数或方法调用检验的项目。需指定可编辑的 Python 文件。' :
+              '文字题支持多种语言的 UTF-8 源文件。自动行为检查目前支持无需额外依赖的 Python 项目。'}</p>
+          </div>
+        </div>
+      </div>
+      <div className="studio-column">
+        <strong>源码快照</strong>
+        {original && <div className="studio-info">原仓库 {original.repository}<code>{original.source_version}</code></div>}
+        <div className="studio-switch" role="group" aria-label="源码来源">
+          {(Object.keys(tabs) as Mode[]).map(k => <button key={k} type="button" aria-pressed={mode === k}
+            disabled={busy} onClick={() => changeMode(k)}>{tabs[k]}</button>)}
+        </div>
+        {mode === 'saved' ? <label>选择当前账号的快照
+          <select disabled={busy} value={source?.id ?? ''} onChange={e => {
+            const id = e.target.value;
+            if (id) { choose(); void load(async () => choose(await studioRequest<Inventory>(task, '/sources/' + id))); }
+          }}>
+            <option value="" disabled>{sources.length ? '选择快照' : '还没有快照，请从 GitHub 读取或上传 ZIP'}</option>
+            {sources.map(s => <option key={s.id} value={s.id}>{s.repository} · {short(s.version)} · {s.count} 文件</option>)}
+          </select>
+        </label> : <>
+          <label>{mode === 'github' ? 'GitHub 仓库' : '仓库名称'}
+            <input value={repo} onChange={e => { choose(); setRepo(e.target.value); }} disabled={busy} autoComplete="off"
+              placeholder={mode === 'github' ? 'owner/repo 或 GitHub 仓库地址' : '组织名/项目名'} maxLength={150} />
+          </label>
+          {mode === 'github' ? <label>分支、标签或提交号
+            <input value={ref} onChange={e => { choose(); setRef(e.target.value); }} placeholder="留空时读取默认分支的当前提交" maxLength={140} disabled={busy} />
+          </label> : <label>源码 ZIP
+            <input type="file" accept=".zip" disabled={busy} onChange={e => { choose(); setUpload(e.target.files?.[0]); }} />
+            <small>最多 16 MiB，请将代码放在 ZIP 根目录。平台会按压缩包内容固定版本。</small></label>}
+          {mode === 'github' && <details><summary>私有仓库授权</summary>
+            <label>一次性使用的只读令牌
+              <input ref={secret} type="password" autoComplete="off" maxLength={512} disabled={busy} />
+            </label>
+            <small>只用于本次 GitHub 下载，平台不保存令牌。私有源码快照将保存在当前账号下。</small>
+          </details>}
+          <button type="button" className="studio-accent" disabled={busy || !repo.trim() || (mode === 'upload' && !upload)}
+            onClick={() => void fetchSource()}><WorkspaceIcon name={mode === 'upload' ? 'upload' : 'files'} />
+            {loading ? '正在读取…' : mode === 'github' ? '读取固定版本' : '上传并检查源码'}</button>
+        </>}
+        {!source && <div className="studio-empty-source"><WorkspaceIcon name="lock" />
+          <p>选择文件并确认授权后，Agent 才会读取。请先移除密钥、个人信息和无关配置。</p>
+        </div>}
+        {source && <SourceInfo source={source} />}
+      </div>
+    </div>
+    {source && <>
+      <div className="studio-scope-title studio-row">
+        <h3>考生可读文件 <small>{selected.length} / {limit}{fixed && ' · 可编辑 ' + writable.length}</small></h3>
+        <input type="search" aria-label="筛选源码文件" placeholder="输入路径筛选" value={filter} onChange={e => setFilter(e.target.value)} />
+      </div>
+      <div className="studio-select-actions">
+        <button disabled={busy || !filtered.length} onClick={() => select([...new Set([...selected, ...filtered])])}>
+          选择当前列表 ({filtered.length})</button>
+        {!!recommended.length && <button disabled={busy} onClick={() => select([...new Set([...selected, ...recommended])])}>
+          选择 Python 源码 ({recommended.length})</button>}
+        <button disabled={busy || !selected.length} onClick={() => select([])}>清空</button>
+      </div>
+      <div className="studio-paths">{filtered.length ? filtered.map(path =>
+        <div key={path} className="studio-path">
+          <label><input type="checkbox" disabled={busy} checked={selected.includes(path)} onChange={e => select(e.target.checked ? [...selected, path] : selected.filter(v => v !== path))} />
+            <code>{path}</code></label>
+          {fixed && writablePath(path) && <label><input type="checkbox" disabled={busy || !selected.includes(path)} checked={writable.includes(path)}
+            aria-label={path + ' 可编辑'} onChange={e => { setConsent(false); setWritable(e.target.checked ? [...writable, path] : writable.filter(v => v !== path)); }} />可编辑</label>}
+          <button type="button" disabled={busy} onClick={() => void load(async () =>
+            setPreview(await studioRequest(task, '/sources/' + source.id + '/file?path=' + encodeURIComponent(path))))}>查看</button>
+        </div>) : <p>没有匹配的文件</p>}</div>
+      {preview && <section className="studio-preview-file"><div className="studio-row"><code>{preview.path}</code>
+        <button onClick={() => setPreview(undefined)}>关闭预览</button></div><pre>{preview.content}</pre></section>}
+      {kind === 'bug_fix' && <div className="studio-reference">
+        <label>修复对照 · 仅供平台验证
+          <select value={reference} disabled={busy} onChange={e => { setReference(e.target.value); setFix(''); setConsent(false); }}>
+            <option value="">由 Agent 提交参考补丁</option>
+            {alternatives.map(s => <option key={s.id} value={s.id}>{s.repository} · {short(s.version)}</option>)}
+          </select>
+        </label>
+        {source.origin.includes('github') && <div className="studio-row">
+          <input value={fix} disabled={busy} aria-label="修复提交号" placeholder="输入修复提交号" onChange={e => { setReference(''); setConsent(false); setFix(e.target.value); }} />
+          <button disabled={busy || !fix.trim()} onClick={() => void fetchSource(true)}>读取修复对照</button>
+        </div>}
+      </div>}
+      {!!selected.length && <Preflight key={source.id + selection} task={task} source={source.id} selection={selection} expire={expire} />}
+      <label className="studio-consent"><input type="checkbox" disabled={busy || !selected.length} checked={consent} onChange={e => setConsent(e.target.checked)} />
+        <span>我有权使用这些材料，已检查可见范围，同意将所选文件{original && '、原题私有材料'}和命题内容交给服务器上的 OpenCode 与 DeepSeek 处理。<small>选中的源码会对考生开放，避免选入参考实现、答案或私有测试。</small></span>
+      </label>
+    </>}
+    {error && <div role="alert" className="studio-problem">{error}</div>}
+    <footer className="studio-row">
+      <span>{missingFix ? '请读取修复对照或清空提交号。' : !source ? (scope || original ? '请重新选择源码并核对范围。' : '可先保存目标，稍后再添加源码。') : needsWritable ? '请勾选可编辑的 Python 文件。' : '每道题独立保存版本与审核记录。'}</span>
+      <div><button type="button" disabled={busy || !goal.trim() || (!!source && missing) || ((!!original || !!scope) && !source)}
+        onClick={() => save(false)}>{detail ? '保存范围' : '先保存'}</button>
+        <button type="button" className="studio-primary" disabled={busy || !goal.trim() || missing} onClick={() => save(true)}>
+          <WorkspaceIcon name="agent" />{pending ? '正在提交…' : '让 Agent 分析'}</button></div>
+    </footer>
+  </section>;
+}

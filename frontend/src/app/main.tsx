@@ -21,6 +21,7 @@ import '../admin/examiner.css';
 
 const CandidateWorkspace = lazy(() => import('../candidate/workspace/CandidateWorkspace'));
 const MultiStage = lazy(() => import('../candidate/multistage/MultiStage'));
+const AuthoringStudio = lazy(() => import('../admin/submissions/AuthoringStudio'));
 const FourStageReview = lazy(() => import('../admin/submissions/FourStageReview'));
 
 function App() {
@@ -70,7 +71,8 @@ function App() {
   const roomId = pathname.match(/^\/admin\/r2\/rooms\/([^/]+)$/)?.[1] ?? null;
   const bankAdmin = pathname === bankPath;
   const authoringTask = pathname.match(/^\/admin\/r2\/authoring\/(author_[a-f0-9]{32})$/)?.[1] ?? null;
-  const authoringAdmin = pathname === '/admin/r2/authoring' || authoringTask !== null;
+  const studioId = pathname.match(/^\/admin\/r2\/authoring\/(author_[a-f0-9]{32})\/studio$/)?.[1] ?? null;
+  const authoringAdmin = pathname === '/admin/r2/authoring' || authoringTask !== null || studioId !== null;
   const roomAdmin = (!roomHome && pathname === '/admin/r2') || pathname === '/admin/r2/rooms' || roomId !== null;
   const stagedId = pathname.match(/^\/admin\/r2\/submissions\/([^/]+)$/)?.[1] ?? null;
   const submissionsAdmin = pathname === '/admin/r2/submissions' || stagedId !== null;
@@ -160,6 +162,11 @@ function App() {
         : user ? stagedAdmin
           ? roomHome
             ? <ExaminerHome key={user.username} name={user.name} account={user.username} onNavigate={navigate} onExpired={expireSession} />
+            : studioId
+            ? <Suspense fallback={<p className="examiner-frame-alert" role="status">正在加载在线命题…</p>}>
+              <AuthoringStudio key={[user.username, studioId, search].join(':')} taskId={studioId} search={search}
+                account={user.username} onNavigate={navigate} onExpired={expireSession} />
+            </Suspense>
             : authoringAdmin
             ? <QuestionAuthoring key={[user.username, authoringTask ?? 'home', new URLSearchParams(search).get('revise')].join(':')}
               taskId={authoringTask} search={search} onNavigate={navigate} onExpired={expireSession} />

@@ -1,0 +1,173 @@
+import { ApiError } from '../../shared/api';
+
+export type Source = {
+  id: string; repository: string; version: string; origin: string; count: number;
+  bytes: number; sha256: string; excluded: Record<string, number>; created_at: number;
+};
+export type Inventory = Source & { files: string[] };
+export type Scope = Inventory & {
+  writable: string[]; consent_at: number; selected_hash: string; reference: Source | null;
+};
+export type Selection = { source_id: string; files: string[]; writable: string[]; consent: true; reference_id?: string };
+export type Form = { kind: string; goal: string; selection?: Selection; from_item?: string };
+export type Original = { item_key: string; title: string; kind: string; repository: string; source_version: string };
+export type Usage = { requests: number; input: number; output: number; cached: number; uncertain: number };
+export type Run = {
+  id: string; item_key: string; revision: number; action: 'draft' | 'plan' | 'validate' | 'release';
+  status: string; step: string; error_code: string | null; usage: Usage; updated_at: number;
+};
+export type Item = {
+  task_id: string; item_key: string; kind: string; title: string; revision: number;
+  digest: string; status: string; stage: string; updated_at: number; online: boolean;
+};
+export type Task = { id: string; read_only?: boolean; items: Item[]; usage: Usage; active: Run | null; sequence: number };
+export type Line = { path: string; start: number; end: number; quote: string };
+export type Review = { verdict: string; fields: string[]; refs: string[]; issues: string[]; conclusion: string };
+export type Proposal = {
+  title: string; id: string; summary: string; suggestion: string; question: string;
+  sources: Record<string, Line>; phases: { title: string; minutes: number; capabilities: string[] }[];
+};
+export type Mark = { key: string; points: number; anchor: string; refs: string[]; evidence_required: boolean };
+export type Question = {
+  title: string; body: string; marks: Mark[]; reference: string; sample?: string;
+  checks: { key: string; name: string; steps: unknown[]; expected: unknown[] }[];
+  findings?: Record<string, string>[];
+};
+export type Document = {
+  kind: string; title: string; first: string; questions: Question[]; sources: Record<string, Line>;
+  fields: Record<string, { value: string; source: string; refs: string[] }>;
+  tests?: { criteria: { name: string; key: string; max: number; public: boolean; core: boolean; regression: boolean }[];
+    failure_cap: number | null; cap_basis: string } | null;
+};
+export type Variants = Record<string, Record<string, string>>;
+export type Content = {
+  kind: string; goal: string; scope: Scope | null; decision: { id: string; text: string; at: number } | null;
+  advice?: Review | null; proposal: Proposal | null; document: Document | null; variants: Variants; preliminary?: Review;
+  conversation: { role: string; text: string }[]; original?: { item_key: string; markdown: string };
+};
+export type Proof = {
+  hash: string; image: string; release_hash: string; review: Review; question_version_id?: string;
+  citations?: Record<string, { citation: Line; basis: string }>;
+  published_at?: number; trials?: { sample: string; answers: number; total: number; objective: number | null;
+    process: number | null; receipt: string; locked: boolean; rule: string; public_tests: number[] }[];
+  behavior: { mode: 'static'; note: string } |
+    { mode: 'controls'; results: { score: number; observations?: Record<string, unknown>; groups: { key: string; passed: boolean; score: number; max: number; name: string }[] }[] } |
+    { mode: 'observations'; results: { checks: { key: string; actual: unknown[]; matches: boolean }[] } };
+};
+export type Detail = Item & {
+  content: Content; sequence: number; release_enabled?: boolean; feedback?: string; job: Run | null; proof?: Proof;
+  preview?: Record<string, { title: string; body: string; id: string }[]>;
+  history: { revision: number; reason: string; created_at: number; digest: string }[];
+};
+export type Progress = {
+  sequence: number; item_key: string; kind: string; job_id: string | null; created_at: number;
+  data: { step?: string; tool?: string; target?: string; sample?: string; code?: string; action?: string };
+};
+export type Change = Partial<Form> & { document?: Document; variants?: Variants; transfer?: string; restore?: number };
+export type Action = { action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string };
+export type Submit = (body: Action) => Promise<boolean>;
+export type Save = (changes: Change) => Promise<boolean>;
+
+export const labels: Record<string, string> = {
+  source_required: '待补源码', new: '待分析', waiting: '待确认方案', draft: '草稿', approved: '已确认方案',
+  blocked: '需要修订', review: '待确认发布', published: '可组卷', local: '本地命题', failed: '未通过',
+  paused: '已暂停', drafting: '起草中', verifying: '验证中',
+};
+export const steps: Record<string, string> = {
+  queued: '排队中', start: '准备隔离环境', resume: '恢复已记录的进度', plan: '阅读源码，整理方案',
+  preliminary: '独立审核命题方案', draft: '起草题面和评分细则', snapshot: '核对源码，构建工作区',
+  design_tests: '设计公开、私有和回归测试', solutions: '准备对照实现',
+  controls: '运行基线、部分实现和参考实现', blind: '独立推演源码行为', observe: '执行核验并比对结果',
+  final: '独立审核交付材料', package: '按原 Skill 打包', approval: '核对确认版本',
+  admission: '准备独立试考', trial: '试考作答与封卷', grading: '评分、复核与成绩回查', publication: '写入版本归档',
+  done: '已完成', cancelled: '已暂停',
+};
+export const samples: Record<string, string> = { reference: '参考答案', partial: '部分答案', blank: '空卷' };
+export function stepLabel(step: string) {
+  if (step.endsWith('_repair')) return '补充核对 · ' + (steps[step.replace(/(_repair)+$/, '')] || '返回格式');
+  return steps[step] || step;
+}
+const errors: Record<string, string> = {
+  RELEASE_DISABLED: '此题型的试考发布已暂停，已保存的验证结果仍可查阅。',
+  DISABLED: '在线命题已暂停，可以查看、导出或转到本地命题。',
+  EVIDENCE_REQUIRED: '请核对需要本人操作或冻结代码证据的评分项。',
+  REFERENCE_CHANGED: '参考实现与固定修复提交不符，请重新核对。',
+  BUDGET: '任务已达到调用额度。草稿已保留，可联系平台调整额度或转到本地继续。',
+  MODEL_LIMIT: '模型服务限流，稍后可以继续。', MODEL_UNAVAILABLE: '暂时无法连接模型服务，请稍后重试。',
+  MODEL_CONFIGURATION: '命题服务的模型配置不完整，请联系管理员。', NO_COMPLETION: '模型没有完成本轮，可以从已保存的版本继续。',
+  INTERRUPTED: '会话中断，平台没有重复发送未确认的请求。可以手动继续。',
+  TIMEOUT: '本轮运行超时，草稿已保留。', STALE_APPROVAL: '确认的版本已过期，请重新验证。',
+  PROPOSAL_FORMAT: 'Agent 的草稿未通过结构或源码核对。请按下面的提示修订要求后重试。',
+  IMAGE_MISMATCH: '固定镜像不可用，请联系平台恢复对应版本。', RUNTIME: '隔离运行环境暂不可用，请稍后重试。',
+  TRIAL_DB: '独立试考数据库尚未就绪，已阻止正式入库。', TRIAL_MISMATCH: '试考与正式版本不一致，请重新验证。',
+  SKILL_MISMATCH: '命题 Skill 版本已有变化，请重新确认范围。', DISAGREEMENT: '评分依据、独立推演与实测未能相互印证。',
+  CONTROLS: '对照实现未达到预期。', CHECKPOINT_MISMATCH: '材料已改变，请重新核对并启动验证。',
+};
+export const errorText = (code: string) => errors[code] ?? '这一步未能完成，草稿仍在。请核对材料或联系平台。';
+export const actionHint = (item: Detail) => item.content.document ?
+  '写明要改什么，可只修订其中一问。改变考查目标请用“调整方案”。' :
+  item.content.proposal ? '可以直接采用建议，也可以先说说希望调整的范围。' : '可补充排除项、难度或必须覆盖的行为。';
+export const isCode = (kind: string) => ['feature_extension', 'bug_fix'].includes(kind);
+export const short = (id: string) => id.replace(/^sha256:/, '').slice(0, 10);
+export const taskPath = (id: string) => '/admin/r2/authoring/' + id;
+const endpoint = (task: string, path: string) => '/api/v1/admin/r2/authoring/' + task + path;
+const headers = { 'X-VibeEval-Request': '1' };
+
+export async function studioRequest<T>(task: string, path: string, body?: unknown, method?: 'POST' | 'PATCH'): Promise<T> {
+  const upload = body instanceof Blob;
+  let result: Response;
+  try {
+    result = await fetch(endpoint(task, path), {
+      credentials: 'same-origin', cache: 'no-store', method: method || (body === undefined ? 'GET' : 'POST'),
+      headers: { ...headers, 'Content-Type': upload ? 'application/zip' : 'application/json' },
+      body: upload ? body : body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(path === '/github' || upload ? 100000 : 25000),
+    });
+  } catch {
+    throw new ApiError(0, '暂时无法连接服务，请检查网络后重试。');
+  }
+  if (!result.ok) {
+    const data = await result.json().catch(() => ({}));
+    throw new ApiError(result.status, typeof data.detail === 'string' ? data.detail : '操作未完成，请重试。');
+  }
+  return result.json();
+}
+
+export async function download(task: string, item: string) {
+  const response = await fetch(endpoint(task, '/items/' + encodeURIComponent(item) + '/package'),
+    { headers, cache: 'no-store', credentials: 'same-origin' });
+  if (!response.ok) throw new ApiError(response.status, '无法下载题包，请重新读取。');
+  offerBlob(await response.blob(), item + '.zip');
+}
+export function offerBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url; link.download = filename; link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+// This is a same-origin authenticated stream. On reconnect the application
+// supplies the last committed sequence, not a vendor session or URL.
+export async function readStream(task: string, after: number, signal: AbortSignal, receive: (e: Progress) => void) {
+  const r = await fetch(endpoint(task, '/events?after=' + after), {
+    credentials: 'same-origin', cache: 'no-store', headers: { ...headers, Accept: 'text/event-stream' },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(26000)]),
+  });
+  if (!r.ok || !r.body) throw new ApiError(r.status, '进度连接暂时中断。');
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      rest += value;
+      const blocks = rest.split(/\r?\n\r?\n/);
+      rest = blocks.pop() ?? '';
+      for (const block of blocks) {
+        if (block.startsWith('event: closed')) throw new ApiError(401, '请重新登录。');
+        const json = block.split(/\r?\n/).find(line => line.startsWith('data: '));
+        if (json) receive(JSON.parse(json.slice(6)) as Progress);
+      }
+    }
+  } finally { await reader.cancel().catch(() => undefined); }
+}

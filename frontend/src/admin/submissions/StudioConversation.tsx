@@ -1,0 +1,169 @@
+import { useState } from 'react';
+import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
+import { bankUrl, composeUrl, roomsPath } from './paperDraft';
+import { minute } from './roomModel';
+import { actionHint, errorText, isCode, offerBlob, samples, short, stepLabel,
+  type Detail, type Progress, type Run, type Save, type Submit } from './studioModel';
+
+function eventLabel(event: Progress) {
+  if (event.kind === 'tool') return event.data.tool === 'skill' ? '加载命题 Skill' :
+    '读取 ' + (event.data.target?.split('/').pop() ?? '材料');
+  return stepLabel(event.data.step ?? event.kind) + (event.data.sample ? ' · ' + samples[event.data.sample] : '');
+}
+function LiveProgress({ job, events, cancel, pending }: { job: Run; events: Progress[]; cancel: () => void; pending: boolean }) {
+  const rows = events.filter(e => e.job_id === job.id && ['tool', 'progress'].includes(e.kind)).slice(-6);
+  const last = rows.at(-1);
+  return <section className="studio-live">
+    <div className="studio-row"><strong role="status"><i />{last ? eventLabel(last) : stepLabel(job.step)}</strong>
+      <button disabled={pending} onClick={cancel}><WorkspaceIcon name="stop" />暂停</button></div>
+    <small>已在服务器排队或执行。关闭页面后可从命题任务继续查看。</small>
+    {rows.length > 1 && <details><summary>最近步骤</summary>
+      {rows.map(row => <p key={row.sequence}>{minute(row.created_at)} {eventLabel(row)}</p>)}
+    </details>}
+  </section>;
+}
+
+function Published({ item, returnTo, download, pending }: {
+  item: Detail; returnTo: string | null; download: () => void; pending: boolean;
+}) {
+  const url = new URL(returnTo || bankUrl('mine', null), window.location.origin);
+  const draft = url.searchParams.get('draft');
+  const paper = draft && url.pathname === roomsPath;
+  const target = (paper ? composeUrl(draft!, 'mine') : bankUrl('mine', draft))
+      + '&' + new URLSearchParams({ locate: item.proof?.question_version_id ?? '' });
+  return <div className="studio-success">
+    <h3><WorkspaceIcon name="check" />已通过试考并入库</h3>
+    <p>已归档第 {item.revision} 版与本题评分规则。{paper ? '返回后选择加入，原组卷草稿保持不变。' : '可以在我的题库中查看并组卷。'}</p>
+    <small>题目版本 · {short(item.proof?.question_version_id ?? '')}</small>
+    <div className="studio-actions">
+      <a className="studio-primary" href={target}>{paper ? '返回组卷并定位' : '在题库中查看'} <WorkspaceIcon name="forward" /></a>
+      <button disabled={pending} onClick={download}><WorkspaceIcon name="download" />下载题包</button>
+    </div>
+  </div>;
+}
+
+type Props = {
+  item: Detail; active: Run | null; events: Progress[]; pending: boolean; readOnly: boolean;
+  run: Submit; cancel: (job: Run) => void; save: Save; revise: () => void;
+  returnTo: string | null; local: string; download: () => void;
+};
+
+export default function StudioConversation({ item, readOnly, active, events, pending, run, cancel, save, revise, returnTo, local, download }: Props) {
+  const data = item.content;
+  const proposed = data.proposal;
+  const [message, setMessage] = useState('');
+  const [part, setPart] = useState('all');
+  const [confirmed, setConfirmed] = useState(false);
+  const busy = pending || !!active;
+  const current = active?.item_key === item.item_key ? active : null;
+  const published = item.stage === 'published';
+  const localOnly = item.stage === 'local';
+  const failed = item.job?.revision === item.revision && ['paused', 'failed', 'cancelled'].includes(item.job.status);
+  const proposalNeedsScope = proposed && isCode(item.kind) && !data.scope?.writable.length;
+  const notes = item.proof?.review.issues ?? data.advice?.issues ?? [];
+  const history = data.conversation.slice();
+  if (item.stage === 'waiting' && history.at(-1)?.role === 'agent') history.pop();
+
+  async function compose(draft: boolean) {
+    const body = message.trim();
+    if (draft && proposed) {
+      if (await run({ action: 'draft', confirm: true, decision_id: proposed.id, message: body,
+        ...(part !== 'all' && { question: Number(part) }) })) setMessage('');
+    } else if (await run({ action: 'plan', message: body })) setMessage('');
+  }
+
+  function transfer() {
+    if (localOnly) { void save({ transfer: 'online' }); return; }
+    if (window.confirm('将当前题号留给本地 Agent，在线记录会保留。本地上传成功后此题号不能再切回。继续吗？'))
+      void save({ transfer: 'local' });
+  }
+
+  function exportDraft() {
+    const block = { task_id: item.task_id, item_key: item.item_key, revision: item.revision, ...data };
+    offerBlob(new Blob([JSON.stringify(block, null, 2)], { type: 'application/json' }), item.item_key + '-draft.json');
+  }
+
+  return <section className="studio-panel studio-talk">
+    <header className="studio-row"><h2><WorkspaceIcon name="agent" />命题对话</h2>
+      {!published && !localOnly && !readOnly && <button disabled={busy} className="studio-text" onClick={revise}><WorkspaceIcon name="settings" />调整范围</button>}
+    </header>
+    <div className="studio-panel-body">
+      <article className="studio-goal"><small>考官 · 考查目标</small><p className="studio-preline">{data.goal}</p></article>
+      {history.length > 0 && <details className="studio-history">
+        <summary>此前对话 · {history.length} 条</summary>
+        {history.map((entry, i) => <article key={i} data-speaker={entry.role}>
+          <strong>{entry.role === 'examiner' ? '考官' : entry.role === 'reviewer' ? '独立复审' : '命题 Agent'}</strong>
+          <p className="studio-preline">{entry.text}</p></article>)}</details>}
+      {proposed && <details className="studio-proposal" open={!data.document && !current}>
+        <summary>{data.decision ? '已确认的方案' : 'Agent 建议'}</summary>
+        <h3>{proposed.title}</h3><p className="studio-preline">{proposed.summary}</p>
+        <div className="studio-recommend"><strong>建议取舍</strong><p className="studio-preline">{proposed.suggestion}</p></div>
+        <p className="studio-preline">{proposed.question}</p>
+        {data.decision && <div className="studio-note">考官确认 · {data.decision.text}</div>}
+      </details>}
+      {current && <LiveProgress job={current} events={events} pending={pending} cancel={() => cancel(current)} />}
+      {!current && failed && item.job && <div className="studio-problem" role="alert">
+        <strong>{stepLabel(item.job.step)} · {item.job.status === 'cancelled' ? '已暂停' : '未完成'}</strong>
+        {item.job.error_code && <p>{errorText(item.job.error_code)}</p>}
+        {item.feedback && <p className="studio-preline">{item.feedback}</p>}
+        {item.job.error_code && <small>原因编号 {item.job.error_code}</small>}
+      </div>}
+      {!current && notes.length > 0 && <div className="studio-problem">
+        <strong>独立审核建议修订</strong><ul>{notes.map((s, i) => <li key={i}>{s}</li>)}</ul>
+      </div>}
+      {published ? <Published item={item} pending={pending} download={download} returnTo={returnTo} />
+      : localOnly ? <section className="studio-recommend"><h3>已切换到本地命题</h3>
+        <p>下载草稿后交给本地 Agent，沿用本题编号 {item.item_key}。上传成功前可切回。</p>
+        <div className="studio-actions"><a href={local} className="studio-primary">本地命题与上传</a>
+          {!readOnly && <button disabled={busy} onClick={transfer}>切回在线</button>}</div></section>
+      : !current && !readOnly && <>
+        {!data.scope || proposalNeedsScope ? <div className="studio-recommend">
+          <p>{proposalNeedsScope ? '当前编程题仅能保存方案。可补选可编辑的 Python 文件重新确认范围，或导出草稿转交本地 Agent。' : '已有命题目标。选择源码，检查可见文件后开始分析。'}</p>
+          <button className="studio-primary" disabled={busy} onClick={revise}>选择源码与范围</button>
+        </div> : <>
+          {data.document && data.preliminary?.verdict === '通过' && <section className="studio-recommend">
+            {item.stage === 'review' && item.proof?.question_version_id ? <>
+              <h3><WorkspaceIcon name="check" />验证与独立审核通过</h3>
+              {item.release_enabled === false ? <p>此题型的试考发布暂未开放，可以保留本版和验证结果。</p> : <>
+              <p>确认后先隔离试考，用真实评分服务检查示例答卷。通过后将这一版写入私有题库。</p>
+              <label className="studio-consent">
+                <input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />
+                <span>我已核对第 {item.revision} 版题面、源码、权限和私有评分材料。<small>验证凭据 {short(item.proof.hash)}</small></span>
+              </label>
+              <button className="studio-primary" disabled={busy || !confirmed} onClick={() => void run({
+                action: 'release', proof_hash: item.proof!.hash, confirm: true,
+              })}><WorkspaceIcon name="check" />确认试考并入库</button></>}
+            </> : <>
+              <strong>第 {item.revision} 版草稿</strong>
+              <p>先核对题面和独立评分项。验证会检查固定源码、可执行用例和交付复审结果。</p>
+              <button className="studio-primary" disabled={busy} onClick={() => void run({ action: 'validate' })}>
+                <WorkspaceIcon name="test" />{failed || item.stage === 'blocked' ? '重新验证' : '开始验证'}</button>
+            </>}
+          </section>}
+          <div className="studio-composer">
+            <label>{data.document ? '要求 Agent 修订' : proposed ? '补充、改口或确认' : '补充要求（可选）'}
+              <textarea rows={3} maxLength={6000} value={message} disabled={busy}
+                onChange={e => setMessage(e.target.value)} placeholder={actionHint(item)} /></label>
+            {data.document && <label>修订范围
+              <select value={part} disabled={busy} onChange={e => setPart(e.target.value)}>
+                <option value="all">整题及评分材料</option>
+                {data.document.questions.map((q, i) => <option key={i} value={String(i + 1)}>仅第 {i + 1} 问 · {q.title}</option>)}
+              </select>
+            </label>}
+            <div className="studio-actions">
+              {proposed ? <>
+                <button disabled={busy || !message.trim()} onClick={() => void compose(false)}>调整方案</button>
+                <button className={data.document ? 'studio-accent' : 'studio-primary'}
+                  disabled={busy || (!!data.document && !message.trim())} onClick={() => void compose(true)}>
+                  <WorkspaceIcon name="send" />{data.document ? '按要求修订' : message.trim() ? '确认并补充起草要求' : '采用建议并起草'}</button>
+              </> : <button disabled={busy} className="studio-primary" onClick={() => void compose(false)}>
+                <WorkspaceIcon name="agent" />{failed ? '重新分析' : '让 Agent 分析'}</button>}
+            </div>
+          </div>
+        </>}
+      </>}
+    </div>
+    <footer className="studio-row"><button className="studio-text" onClick={exportDraft}><WorkspaceIcon name="download" />导出草稿</button>
+      {!localOnly && !published && <button className="studio-text" disabled={busy} onClick={transfer}>转为本地命题</button>}</footer>
+  </section>;
+}

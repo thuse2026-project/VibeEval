@@ -1,0 +1,259 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError } from '../../shared/api';
+import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
+import { questionKinds } from './questionLabels';
+import { bankUrl } from './paperDraft';
+import { safeReturn } from './QuestionAuthoring';
+import { download, labels, readStream, short, studioRequest, taskPath,
+  type Action, type Change, type Detail, type Form, type Original, type Progress, type Run, type Source, type Task } from './studioModel';
+import StudioConversation from './StudioConversation';
+import StudioEditor from './StudioEditor';
+import StudioMaterials from './StudioMaterials';
+import StudioSetup from './StudioSetup';
+import './studio.css';
+
+type Props = {
+  account: string; taskId: string; search: string; onNavigate: (url: string, replace?: boolean) => void; onExpired: () => void;
+};
+
+export default function AuthoringStudio({ taskId, search, onNavigate, onExpired }: Props) {
+  const path = taskPath(taskId);
+  const params = new URLSearchParams(search);
+  const returnTo = safeReturn(search);
+  const requested = params.get('item');
+  const from = params.get('from');
+  const destination = returnTo || bankUrl('mine', null);
+  const back = returnTo ? '?' + new URLSearchParams({ return_to: returnTo }) : '';
+  const [task, setTask] = useState<Task>();
+  const [item, setItem] = useState<Detail>();
+  const [original, setOriginal] = useState<Original>();
+  const [sources, setSources] = useState<Source[]>([]);
+  const [events, setEvents] = useState<Progress[]>([]);
+  const [error, setError] = useState('');
+  const [rejoining, setRejoining] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [sourcing, setSourcing] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [stale, setStale] = useState(false);
+  const sequence = useRef(0);
+  const keys = useRef(new Map<string, string>());
+  const locked = useRef(false);
+
+  const report = useCallback((e: unknown) => {
+    if (e instanceof ApiError && e.status === 401) onExpired();
+    else setError(e instanceof Error ? e.message : '暂时无法读取命题进度。');
+  }, [onExpired]);
+
+  const refresh = useCallback(async (selected?: string) => {
+    const id = ++sequence.current;
+    try {
+      const state = await studioRequest<Task>(taskId, '/studio');
+      if (from && requested && requested !== 'new') throw new Error('请从原题进入补齐材料，或仅选择一个在线题号。');
+      if (id !== sequence.current) return;
+      const key = selected || requested || (from ? 'new' : state.items[0]?.item_key);
+      if (key && key !== 'new' && !state.items.some(i => i.item_key === key)) throw new Error('未找到该题，请从本任务重新选择。');
+      const [detail, previous] = await Promise.all([
+        key && key !== 'new' ? studioRequest<Detail>(taskId, '/drafts/' + encodeURIComponent(key)) : undefined,
+        from ? studioRequest<{ items: Original[] }>(taskId, '') : undefined,
+      ]);
+      if (id !== sequence.current) return;
+      const source = previous?.items.find(x => x.item_key === from);
+      if (from && !source) throw new Error('原题不存在或当前账号无权查看。');
+      setOriginal(source); setItem(detail); setTask(state); setStale(false);
+    } catch (e) {
+      if (id === sequence.current) report(e);
+    }
+  }, [taskId, requested, from, report]);
+
+  useEffect(() => {
+    const gate = sequence;
+    let live = true;
+    queueMicrotask(() => {
+      if (!live) return;
+      void refresh();
+      void studioRequest<{ sources: Source[] }>(taskId, '/sources').then(r => {
+        if (live) setSources(r.sources);
+      }).catch(e => { if (live) report(e); });
+    });
+    return () => { live = false; gate.current++; };
+  }, [refresh, report, taskId]);
+
+  const active = task?.active;
+  const taskSequence = task?.sequence ?? 0;
+  useEffect(() => {
+    if (!active) return;
+    const control = new AbortController();
+    let cursor = taskSequence;
+    let terminal = false;
+    const reload = () => {
+      if (control.signal.aborted || terminal) return;
+      terminal = true;
+      setRejoining(false);
+      void refresh();
+    };
+    async function watch() {
+      while (!terminal && !control.signal.aborted) {
+        try {
+          await readStream(taskId, cursor, control.signal, value => {
+            if (control.signal.aborted || terminal || value.sequence <= cursor) return;
+            cursor = value.sequence; setRejoining(false);
+            setEvents(old => [...old.slice(-19), value]);
+            if (value.job_id === active?.id && ['failed', 'done', 'paused', 'cancelled'].includes(value.kind)) reload();
+          });
+          if (!terminal && !control.signal.aborted) reload();
+        } catch (e) {
+          if (control.signal.aborted) return;
+          if (e instanceof ApiError && e.status === 401) { onExpired(); return; }
+          setRejoining(true);
+          await new Promise(resolve => window.setTimeout(resolve, 2200));
+          reload();
+        }
+      }
+    }
+    void watch();
+    return () => control.abort();
+  }, [taskId, active, taskSequence, refresh, onExpired]);
+
+  useEffect(() => {
+    const focus = () => {
+      if (!editing && !sourcing && !locked.current && item && !active) void refresh();
+    };
+    window.addEventListener('focus', focus);
+    return () => window.removeEventListener('focus', focus);
+  }, [item, active, editing, sourcing, refresh]);
+
+  function select(key: string, replace = false) {
+    const next = new URLSearchParams(back);
+    next.set('item', key);
+    setError(''); setItem(undefined); setOriginal(undefined); setSourcing(false); setEditing(false);
+    onNavigate(path + '/studio?' + next, replace);
+    if (key === requested) void refresh();
+  }
+
+  async function operate(fn: () => Promise<void>) {
+    if (locked.current) return false;
+    locked.current = true; setPending(true); setError('');
+    try { await fn(); return true; }
+    catch (e) {
+      if (e instanceof ApiError && e.status === 409) setStale(true);
+      report(e); return false;
+    } finally { locked.current = false; setPending(false); }
+  }
+  async function mutate<T>(endpoint: string, body: object, method: 'POST' | 'PATCH' = 'POST') {
+    const request = method + endpoint + JSON.stringify(body);
+    const key = keys.current.get(request) ?? crypto.randomUUID();
+    keys.current.set(request, key);
+    const result = await studioRequest<T>(taskId, endpoint, { ...body, request_key: key }, method);
+    keys.current.delete(request);
+    return result;
+  }
+  async function queue(row: Detail, action: Action) {
+    const route = '/drafts/' + row.item_key;
+    const endpoint = action.action === 'draft' ? '/decisions/' + action.decision_id + '/answer' :
+      action.action === 'plan' ? '/runs' : '/' + action.action;
+    const result = await mutate<Run>(route + endpoint, { ...action, revision: row.revision });
+    setTask(prev => prev ? { ...prev, active: result } : prev);
+    setEvents([]);
+  }
+  async function submit(form: Form, start: boolean) {
+    await operate(async () => {
+      const row = sourcing && item
+        ? await mutate<Detail>('/drafts/' + item.item_key, { ...form, revision: item.revision }, 'PATCH')
+        : await mutate<Detail>('/drafts', form);
+      try { if (start) await queue(row, { action: 'plan' }); }
+      finally {
+        if (sourcing) { setSourcing(false); await refresh(row.item_key); }
+        else select(row.item_key, true);
+      }
+    });
+  }
+  const perform = (action: Action) => operate(async () => {
+    if (!item) return;
+    await queue(item, action);
+    await refresh();
+  });
+  const save = (change: Change) => operate(async () => {
+    if (!item) return;
+    await mutate<Detail>('/drafts/' + item.item_key, { ...change, revision: item.revision }, 'PATCH');
+    await refresh();
+  });
+  const cancel = (job: Run) => {
+    if (!window.confirm('暂停后会保留已保存的草稿和决定，已经发送的模型请求可能仍会计费。继续吗？')) return;
+    void operate(async () => {
+      await studioRequest(taskId, '/drafts/' + job.item_key + '/runs/' + job.id + '/cancel', {});
+      await refresh();
+    });
+  };
+
+  const setup = sourcing || !!from || requested === 'new' || (!task?.items.length && !requested);
+  const disabled = task?.read_only || pending || !!active || !item || ['published', 'local'].includes(item.stage);
+  const usage = task?.usage;
+  return <div className="studio">
+    <header className="studio-heading studio-row">
+      <div><a href={'/admin/r2/authoring' + back} className="studio-crumb">← 命题任务</a>
+        <h1>在线命题 <small>#{taskId.slice(-8)}</small></h1></div>
+      <div className="studio-actions">
+        <a href={path + back}>本地 Skill 与上传</a>
+        <a href={destination}>{returnTo ? '返回原页面' : '我的题库'} <WorkspaceIcon name="forward" /></a>
+      </div>
+    </header>
+    {!editing && error && <div className="studio-problem studio-row" role="alert">
+      <span>{error}{stale && ' 重新读取后可在修订记录中对比。'}</span>
+      <button onClick={() => { setError(''); void refresh(); }}>重新读取</button>
+    </div>}
+    {!task && !error && <p role="status">正在读取命题任务…</p>}
+    {task && <div className="studio-layout">
+      <aside className="studio-side studio-panel">
+        <header className="studio-row"><h2>本次任务 <small>{task.items.length}</small></h2>
+          <button className="studio-text" aria-label="添加题目" disabled={pending || !!active || setup || task.read_only} onClick={() => select('new')}><WorkspaceIcon name="add" />添加</button>
+        </header>
+        <div className="studio-list">
+          {task.items.map(row => <button key={row.item_key} aria-current={item?.item_key === row.item_key && !setup ? 'step' : undefined}
+            disabled={pending} onClick={() => select(row.item_key)}>
+            <span className="studio-row"><b>{row.item_key.toUpperCase()}</b>
+              <small data-stage={row.status}>{labels[row.status] ?? row.status}</small></span>
+            <strong>{row.title}</strong><small>{questionKinds[row.kind] ?? '待推荐'} · 第 {row.revision} 版</small>
+          </button>)}
+          {setup && <div className="studio-add-placeholder"><WorkspaceIcon name="edit" />{sourcing ? '重新确认范围' : original ? '补齐题目' : '待添加题目'}</div>}
+        </div>
+        {usage && <details className="studio-meter">
+          <summary>任务用量 · {usage.requests} 次</summary>
+          <p>输入 {usage.input.toLocaleString()} tokens</p>
+          <p>缓存命中 {usage.cached.toLocaleString()}</p>
+          <p>输出 {usage.output.toLocaleString()} tokens</p>
+          {!!usage.uncertain && <p>{usage.uncertain} 次用量待核对</p>}
+          <small>仅统计在线命题的模型请求。试考评分另计。</small>
+        </details>}
+      </aside>
+      <div className="studio-main">
+        {task.read_only && <div className="studio-note">在线命题已暂停。你可以查看或导出已保存的材料，也可以转到本地继续命题。</div>}
+        {rejoining && <div className="studio-note" role="status">进度连接暂时中断，正在核对服务器记录…</div>}
+        {active && active.item_key !== item?.item_key && <div className="studio-note studio-row">
+          <span>{active.item_key.toUpperCase()} 正在运行，同一任务一次处理一道题。</span>
+          <button onClick={() => select(active.item_key)}>查看进度</button></div>}
+        {setup && task.read_only ? <a href={path + back}>前往本地命题与上传</a> : setup ? <StudioSetup key={(sourcing ? 'scope' : 'add') + (original?.item_key ?? '')}
+          task={taskId} detail={sourcing ? item : undefined} original={original}
+          sources={sources} registered={s => setSources(old => [s, ...old.filter(x => x.id !== s.id)])}
+          pending={pending || !!active} expire={onExpired} submit={submit}
+          cancel={task.items.length ? () => select(item?.item_key ?? task.items[0].item_key) : undefined} />
+        : item ? <>
+          <div className="studio-item-title studio-row">
+            <div><h2>{item.title}</h2>
+              <small>{questionKinds[item.kind] ?? '待推荐题型'}{item.content.scope &&
+                ' · ' + item.content.scope.repository + ' @ ' + short(item.content.scope.version)}</small></div>
+            <span className="studio-state" data-stage={item.status}>{labels[item.status] ?? item.status}</span>
+          </div>
+          <div className="studio-workspace" key={item.item_key + ':' + item.revision}>
+            <StudioConversation item={item} readOnly={!!task.read_only} active={task.active} pending={pending} events={events} save={save} run={perform}
+              cancel={cancel} local={path + back} returnTo={returnTo} revise={() => setSourcing(true)}
+              download={() => void operate(() => download(taskId, item.item_key))} />
+            <StudioMaterials item={item} key={item.proof?.hash || item.digest} disabled={disabled} save={save}
+              expire={onExpired} edit={() => { setError(''); setEditing(true); }} />
+          </div>
+          {editing && <StudioEditor detail={item} pending={pending} save={save} error={error}
+            close={() => { setEditing(false); if (stale) void refresh(); }} />}
+        </> : !error && <p role="status">正在打开题目…</p>}
+      </div>
+    </div>}
+  </div>;
+}
