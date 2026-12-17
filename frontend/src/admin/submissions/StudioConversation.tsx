@@ -60,6 +60,8 @@ export default function StudioConversation({ item, readOnly, active, events, pen
   const localOnly = item.stage === 'local';
   const failed = item.job?.revision === item.revision && ['paused', 'failed', 'cancelled'].includes(item.job.status);
   const proposalNeedsScope = proposed && isCode(item.kind) && !data.scope?.writable.length;
+  const editable = !published && !localOnly && !readOnly;
+  const canCompose = editable && !current && !!data.scope && !proposalNeedsScope;
   const notes = item.proof?.review.issues ?? data.advice?.issues ?? [];
   const history = data.conversation.slice();
   if (item.stage === 'waiting' && history.at(-1)?.role === 'agent') history.pop();
@@ -85,22 +87,31 @@ export default function StudioConversation({ item, readOnly, active, events, pen
 
   return <section className="studio-panel studio-talk">
     <header className="studio-row"><h2><WorkspaceIcon name="agent" />命题对话</h2>
-      {!published && !localOnly && !readOnly && <button disabled={busy} className="studio-text" onClick={revise}><WorkspaceIcon name="settings" />调整范围</button>}
+      <div className="studio-actions">
+        {editable && <button disabled={busy} className="studio-text" onClick={revise}><WorkspaceIcon name="settings" />调整范围</button>}
+        <button className="studio-text" onClick={exportDraft}><WorkspaceIcon name="download" />导出草稿</button>
+        {!localOnly && !published && <button className="studio-text" disabled={busy} onClick={transfer}>转为本地命题</button>}
+      </div>
     </header>
     <div className="studio-panel-body">
-      <article className="studio-goal"><small>考官 · 考查目标</small><p className="studio-preline">{data.goal}</p></article>
-      {history.length > 0 && <details className="studio-history">
-        <summary>此前对话 · {history.length} 条</summary>
-        {history.map((entry, i) => <article key={i} data-speaker={entry.role}>
-          <strong>{entry.role === 'examiner' ? '考官' : entry.role === 'reviewer' ? '独立复审' : '命题 Agent'}</strong>
-          <p className="studio-preline">{entry.text}</p></article>)}</details>}
-      {proposed && <details className="studio-proposal" open={!data.document && !current}>
-        <summary>{data.decision ? '已确认的方案' : 'Agent 建议'}</summary>
-        <h3>{proposed.title}</h3><p className="studio-preline">{proposed.summary}</p>
-        <div className="studio-recommend"><strong>建议取舍</strong><p className="studio-preline">{proposed.suggestion}</p></div>
-        <p className="studio-preline">{proposed.question}</p>
-        {data.decision && <div className="studio-note">考官确认 · {data.decision.text}</div>}
-      </details>}
+      <div className="studio-context">
+        <details className="studio-goal" open={!proposed && !current && !failed && !data.document}>
+          <summary>考官 · 考查目标</summary>
+          <p className="studio-preline">{data.goal}</p>
+        </details>
+        {history.length > 0 && <details className="studio-history">
+          <summary>此前对话 · {history.length} 条</summary>
+          {history.map((entry, i) => <article key={i} data-speaker={entry.role}>
+            <strong>{entry.role === 'examiner' ? '考官' : entry.role === 'reviewer' ? '独立复审' : '命题 Agent'}</strong>
+            <p className="studio-preline">{entry.text}</p></article>)}</details>}
+        {proposed && <details className="studio-proposal" open={!data.document && !current && !failed && !notes.length}>
+          <summary>{data.decision ? '已确认的方案' : 'Agent 建议'}</summary>
+          <h3>{proposed.title}</h3><p className="studio-preline">{proposed.summary}</p>
+          <div className="studio-recommend"><strong>建议取舍</strong><p className="studio-preline">{proposed.suggestion}</p></div>
+          <p className="studio-preline">{proposed.question}</p>
+          {data.decision && <div className="studio-note">考官确认 · {data.decision.text}</div>}
+        </details>}
+      </div>
       {current && <LiveProgress job={current} events={events} pending={pending} cancel={() => cancel(current)} />}
       {!current && failed && item.job && <div className="studio-problem" role="alert">
         <strong>{stepLabel(item.job.step)} · {item.job.status === 'cancelled' ? '已暂停' : '未完成'}</strong>
@@ -116,54 +127,52 @@ export default function StudioConversation({ item, readOnly, active, events, pen
         <p>下载草稿后交给本地 Agent，沿用本题编号 {item.item_key}。上传成功前可切回。</p>
         <div className="studio-actions"><a href={local} className="studio-primary">本地命题与上传</a>
           {!readOnly && <button disabled={busy} onClick={transfer}>切回在线</button>}</div></section>
-      : !current && !readOnly && <>
-        {!data.scope || proposalNeedsScope ? <div className="studio-recommend">
+      : editable && !current && !canCompose && <div className="studio-recommend">
           <p>{proposalNeedsScope ? '当前编程题仅能保存方案。可补选可编辑的 Python 文件重新确认范围，或导出草稿转交本地 Agent。' : '已有命题目标。选择源码，检查可见文件后开始分析。'}</p>
           <button className="studio-primary" disabled={busy} onClick={revise}>选择源码与范围</button>
-        </div> : <>
-          {data.document && data.preliminary?.verdict === '通过' && <section className="studio-recommend">
-            {item.stage === 'review' && item.proof?.question_version_id ? <>
-              <h3><WorkspaceIcon name="check" />验证与独立审核通过</h3>
-              {item.release_enabled === false ? <p>此题型的试考发布暂未开放，可以保留本版和验证结果。</p> : <>
-              <p>确认后先隔离试考，用真实评分服务检查示例答卷。通过后将这一版写入私有题库。</p>
-              <label className="studio-consent">
-                <input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />
-                <span>我已核对第 {item.revision} 版题面、源码、权限和私有评分材料。<small>验证凭据 {short(item.proof.hash)}</small></span>
-              </label>
-              <button className="studio-primary" disabled={busy || !confirmed} onClick={() => void run({
-                action: 'release', proof_hash: item.proof!.hash, confirm: true,
-              })}><WorkspaceIcon name="check" />确认试考并入库</button></>}
-            </> : <>
-              <strong>第 {item.revision} 版草稿</strong>
-              <p>先核对题面和独立评分项。验证会检查固定源码、可执行用例和交付复审结果。</p>
-              <button className="studio-primary" disabled={busy} onClick={() => void run({ action: 'validate' })}>
-                <WorkspaceIcon name="test" />{failed || item.stage === 'blocked' ? '重新验证' : '开始验证'}</button>
-            </>}
-          </section>}
-          <div className="studio-composer">
-            <label>{data.document ? '要求 Agent 修订' : proposed ? '补充、改口或确认' : '补充要求（可选）'}
-              <textarea rows={3} maxLength={6000} value={message} disabled={busy}
-                onChange={e => setMessage(e.target.value)} placeholder={actionHint(item)} /></label>
-            {data.document && <label>修订范围
-              <select value={part} disabled={busy} onChange={e => setPart(e.target.value)}>
-                <option value="all">整题及评分材料</option>
-                {data.document.questions.map((q, i) => <option key={i} value={String(i + 1)}>仅第 {i + 1} 问 · {q.title}</option>)}
-              </select>
-            </label>}
-            <div className="studio-actions">
-              {proposed ? <>
-                <button disabled={busy || !message.trim()} onClick={() => void compose(false)}>调整方案</button>
-                <button className={data.document ? 'studio-accent' : 'studio-primary'}
-                  disabled={busy || (!!data.document && !message.trim())} onClick={() => void compose(true)}>
-                  <WorkspaceIcon name="send" />{data.document ? '按要求修订' : message.trim() ? '确认并补充起草要求' : '采用建议并起草'}</button>
-              </> : <button disabled={busy} className="studio-primary" onClick={() => void compose(false)}>
-                <WorkspaceIcon name="agent" />{failed ? '重新分析' : '让 Agent 分析'}</button>}
-            </div>
-          </div>
+        </div>}
+      {canCompose && data.document && data.preliminary?.verdict === '通过' && <section className="studio-recommend">
+        {item.stage === 'review' && item.proof?.question_version_id ? <>
+          <h3><WorkspaceIcon name="check" />验证与独立审核通过</h3>
+          {item.release_enabled === false ? <p>此题型的试考发布暂未开放，可以保留本版和验证结果。</p> : <>
+          <p>确认后先隔离试考，用真实评分服务检查示例答卷。通过后将这一版写入私有题库。</p>
+          <label className="studio-consent">
+            <input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />
+            <span>我已核对第 {item.revision} 版题面、源码、权限和私有评分材料。<small>验证凭据 {short(item.proof.hash)}</small></span>
+          </label>
+          <button className="studio-primary" disabled={busy || !confirmed} onClick={() => void run({
+            action: 'release', proof_hash: item.proof!.hash, confirm: true,
+          })}><WorkspaceIcon name="check" />确认试考并入库</button></>}
+        </> : <>
+          <strong>第 {item.revision} 版草稿</strong>
+          <p>先核对题面和独立评分项。验证会检查固定源码、可执行用例和交付复审结果。</p>
+          <button className="studio-primary" disabled={busy} onClick={() => void run({ action: 'validate' })}>
+            <WorkspaceIcon name="test" />{failed || item.stage === 'blocked' ? '重新验证' : '开始验证'}</button>
         </>}
-      </>}
+      </section>}
     </div>
-    <footer className="studio-row"><button className="studio-text" onClick={exportDraft}><WorkspaceIcon name="download" />导出草稿</button>
-      {!localOnly && !published && <button className="studio-text" disabled={busy} onClick={transfer}>转为本地命题</button>}</footer>
+    {canCompose && <div className="studio-composer">
+      <label>
+        <span className="studio-row">{data.document ? '要求 Agent 修订' : proposed ? '补充、改口或确认' : '补充要求（可选）'}
+          <small aria-hidden="true">{message.length} / 6000</small></span>
+        <textarea rows={5} maxLength={6000} value={message} disabled={busy}
+          onChange={e => setMessage(e.target.value)} placeholder={actionHint(item)} />
+      </label>
+      <div className="studio-actions">
+        {data.document && <label>修订范围
+          <select value={part} disabled={busy} onChange={e => setPart(e.target.value)}>
+            <option value="all">整题及评分材料</option>
+            {data.document.questions.map((q, i) => <option key={i} value={String(i + 1)}>仅第 {i + 1} 问 · {q.title}</option>)}
+          </select>
+        </label>}
+        {proposed ? <>
+          <button disabled={busy || !message.trim()} onClick={() => void compose(false)}>调整方案</button>
+          <button className={data.document ? 'studio-accent' : 'studio-primary'}
+            disabled={busy || (!!data.document && !message.trim())} onClick={() => void compose(true)}>
+            <WorkspaceIcon name="send" />{data.document ? '按要求修订' : message.trim() ? '确认并补充起草要求' : '采用建议并起草'}</button>
+        </> : <button disabled={busy} className="studio-primary" onClick={() => void compose(false)}>
+          <WorkspaceIcon name="agent" />{failed ? '重新分析' : '让 Agent 分析'}</button>}
+      </div>
+    </div>}
   </section>;
 }

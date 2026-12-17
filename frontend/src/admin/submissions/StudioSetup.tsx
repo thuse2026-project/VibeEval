@@ -177,6 +177,11 @@ export default function StudioSetup({ task, detail, original, sources, pending, 
       </div>
       {cancel && <button type="button" disabled={busy} onClick={cancel}>取消</button>}
     </div>
+    <label className="studio-brief">
+      <span className="studio-row">考查目标与边界<small aria-hidden="true">{goal.length} / 6000</small></span>
+      <textarea rows={8} value={goal} onChange={e => setGoal(e.target.value)} maxLength={6000}
+        placeholder={hints[kind]} disabled={busy} />
+    </label>
     <div className="studio-form">
       <div className="studio-column">
         <fieldset disabled={busy || !!original || !!detail?.content.original} className="studio-kinds">
@@ -187,10 +192,6 @@ export default function StudioSetup({ task, detail, original, sources, pending, 
             <span>{name}</span><small>{description}</small>
           </label>)}
         </fieldset>
-        <label>考查目标与边界
-          <textarea rows={5} value={goal} onChange={e => setGoal(e.target.value)} maxLength={6000}
-            placeholder={hints[kind]} disabled={busy} />
-        </label>
         <div className="studio-aside-note">
           <WorkspaceIcon name={fixed ? 'terminal' : 'book'} />
           <div><strong>{fixed ? 'Python 3.12 · 隔离运行' : '固定版本 · 只读源码'}</strong>
