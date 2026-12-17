@@ -87,11 +87,15 @@ test('a plugin reading question selects the reading workspace with an arbitrary 
     '/api/v2/phases/read-phase/files': { files: [{ path: 'repository/README.md' }] },
     '/api/v2/phases/read-phase/file': { content: '# Plugin repository' },
     '/api/v2/phases/read-phase/notes': { value: '', revision: 0 },
+    '/api/v2/phases/read-phase/questions': { items: [{ id: 'explore', body: '请追踪 **查询缓存** 的失效条件。' }] },
   })
 
   await page.goto('/r2-workspace')
   await expect(page.getByText('第 1 / 1 题 · 阅读新仓库')).toBeVisible()
   await expect(page.locator('.editor-file-status')).toContainText('repository/README.md')
+  await expect(page.locator('.reading-task strong')).toHaveText('查询缓存')
+  await page.getByRole('button', { name: '打开 note.md 记录探索笔记' }).click()
+  await expect(page.locator('.editor-file-status')).toContainText('note.md')
   await expect(page.locator('.ide-terminal')).toHaveCount(0)
 })
 
