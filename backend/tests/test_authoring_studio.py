@@ -6,6 +6,7 @@ import os
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from unittest.mock import Mock, patch
 from uuid import uuid4
 from zipfile import ZipFile, ZipInfo
@@ -20,6 +21,8 @@ from test_authoring_compiler import example
 
 from app.authoring import (
     agent,
+    evidence,
+    facts,
     jobs,
     opencode,
     prompts,
@@ -1508,7 +1511,7 @@ class StudioTests(unittest.TestCase):
                         for i in range(1, 6)
                     }
                 )
-            if step == "audit":
+            if agent.audit_role(step):
                 packet = json.loads(prompt.splitlines()[-1])
                 reply = {}
                 for k, q in packet["questions"].items():
@@ -1521,6 +1524,8 @@ class StudioTests(unittest.TestCase):
                             for m in q["marks"]
                         },
                     )
+                if not facts.wants_probe(packet):
+                    return sealed(reply)
                 reply["probe"] = dict(
                     question="q2",
                     mark="m1",
@@ -1614,6 +1619,37 @@ class StudioTests(unittest.TestCase):
         self.assertTrue(row["proof"]["question_version_id"])
         self.assertEqual(row["revision"], 4)
         self.assertIsNone(jobs.claim(self.factory))
+
+    def test_grouped_audits_must_reverify_exact_coverage_and_distinct_reads(self):
+        _, lease, case = self.start_repairs()
+        with (
+            patch.object(facts, "GROUP_CHARS", 1),
+            patch.object(evidence, "verify", wraps=evidence.verify) as verify,
+        ):
+            self.complete_check(lease, case, "通过", [])
+            subject, doc, chain = verify.call_args.args
+            for k in ["audit", "audit2", "audit3", "audit4", "audit5"]:
+                self.assertEqual(
+                    chain["checks"][k]["receipt"]["model"], "deepseek-v4-pro"
+                )
+            for change in ("missing", "other", "session", "input", "output"):
+                bad = deepcopy(chain)
+                group = bad["checks"]["audit3"]
+                if change == "missing":
+                    del bad["checks"]["audit3"]
+                elif change == "other":
+                    bad["checks"]["audit3"] = bad["checks"]["audit2"]
+                elif change == "session":
+                    group["receipt"]["session_hash"] = "audit4"
+                elif change == "input":
+                    group["receipt"]["input_hash"] = "wrong"
+                else:
+                    group["result"]["q3"]["basis"] = "更改其中一组的审查结论"
+                with (
+                    self.subTest(change=change),
+                    self.assertRaises((jobs.Rejected, RunError)),
+                ):
+                    evidence.verify(subject, doc, bad)
 
     def test_pretrial_conflict_retires_old_approval_without_starting_trial(self):
         _, lease, case = self.start_repairs()

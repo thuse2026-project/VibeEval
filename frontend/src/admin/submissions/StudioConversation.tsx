@@ -31,7 +31,7 @@ function LiveProgress({ job, events, cancel, pending, kind }: { job: Run; events
   const stages = ['核对方案', writing, '验证源码与答案', '独立解题与逐问审核', '整题复审与打包'];
   const position = job.action === 'draft'
     ? ['draft', 'solutions', 'design_tests', 'examples', 'probe', 'reuse_examples', 'reuse_draft'].includes(phase) ? 1 : 0
-    : ['final', 'package'].includes(phase) ? 4 : ['solve', 'audit', 'reuse_solve', 'reuse_audit'].includes(phase) ? 3 : 2;
+    : ['final', 'package'].includes(phase) ? 4 : /^(reuse_)?(solve|audit[2-5]?)$/.test(phase) ? 3 : 2;
   const automatic = !!job.repair_cycle;
   const queued = job.status === 'queued' && (!latest || latest.data.step?.startsWith('auto_'));
   const headline = queued ? (job.action === 'validate' ? '排队等待验证' : '任务已排队')

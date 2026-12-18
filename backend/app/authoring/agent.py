@@ -189,8 +189,10 @@ def inputs(lease):
                     "job": previous.id,
                     "solve": cached["solve_read"],
                 }
-                if cached.get("audit_read") and previous.error_code != "CONTRAST":
-                    checkpoint["prior_evidence"]["audit"] = cached["audit_read"]
+                if previous.error_code != "CONTRAST":
+                    for key, entry in cached.items():
+                        if key.endswith("_read") and audit_role(key[:-5]):
+                            checkpoint["prior_evidence"][key[:-5]] = entry
         if lease.action == "validate" and "blind" not in checkpoint.get("turns", {}):
             previous = db.scalar(
                 records.recent_runs(lease.task)
@@ -327,7 +329,7 @@ def require_tools(trace, refs=()):
         *(".agents/skills/" + opencode.NAME + "/" + name for name in KIT_FILES[1:4]),
     }
     required.update("repository/" + path for path in refs)
-    if not any(entry[0] == "skill" for entry in trace):
+    if not any(tuple(entry) == ("skill", opencode.NAME) for entry in trace):
         raise ValueError("缺少 skill 加载记录")
     if not required <= targets:
         raise ValueError(
@@ -418,6 +420,10 @@ def recovered_draft(prior, prompt, validate, references):
         return None
 
 
+def audit_role(role):
+    return bool(re.fullmatch(r"audit[2-5]?", role))
+
+
 def result_frame(request):
     return "VIBEVAL_RESULT_" + request[:16]
 
@@ -430,9 +436,9 @@ def framed_object(raw, marker):
     if (
         marker in payload
         or not payload.startswith(("\n", "\r\n"))
-        or (prefix and not prefix.endswith("\n"))
-        or "{" in prefix
-        or "}" in prefix
+        or (prefix and not prefix.endswith(("\n", ".", "。")))
+        or any(char in prefix for char in "{}[]")
+        or "VIBEVAL_RESULT_" in prefix
     ):
         return raw  # The ordinary strict parser rejects ambiguous envelopes.
     return payload.strip()
@@ -451,7 +457,7 @@ class Agent:
             self.sessions["author"] = material.session
 
     def model_for(self, role):
-        return self.cfg.audit_model if role == "audit" else opencode.MODEL
+        return self.cfg.audit_model if audit_role(role) else opencode.MODEL
 
     def turn(self, step, role, prompt):
         lease = self.lease
@@ -483,7 +489,7 @@ class Agent:
         recover = bool(trace.get("session"))
         lease.step(step, recover=recover, resume=bool(session), model=model)
         key = digest([lease.id, step])
-        frame = result_frame(request) if role == "audit" else None
+        frame = result_frame(request) if audit_role(role) else None
         if frame:
             prompt += (
                 "\n最终交付格式：先单独写一行 "
@@ -633,8 +639,8 @@ class Agent:
                     trace["result"],
                     reconciliation=step == "reconcile",
                     drafting=step == "draft" and not parts and not read_only,
-                    reviewing=step
-                    in ("preliminary", "clarify", "solve", "audit", "final"),
+                    reviewing=audit_role(role)
+                    or step in ("preliminary", "clarify", "solve", "final"),
                     question_titles=(
                         [
                             q["title"]

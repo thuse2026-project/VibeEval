@@ -1,7 +1,7 @@
 """Worker-side proof construction and re-verification before a paid trial."""
 
 from app.authoring import facts, prompts
-from app.authoring.agent import require_tools
+from app.authoring.agent import audit_role, require_tools
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import MODEL, MODELS, RunError
 from app.exam_flow.types import digest
@@ -35,7 +35,11 @@ def read(agent, key, prompt, validate, paths):
     if key in prior and key not in agent.journal:
         item = prior[key]
         try:
-            checked_read(item, context, model, prompt, validate, paths)
+            result = checked_read(item, context, model, prompt, validate, paths)
+            if audit_role(key) and any(
+                item.get("issues") for name, item in result.items() if name != "probe"
+            ):
+                raise ValueError("上一轮曾退回本组，须重新审核")
         except (ValueError, KeyError, TypeError, AttributeError, IndexError):
             pass
         else:
@@ -48,6 +52,10 @@ def read(agent, key, prompt, validate, paths):
     checked_read(entry, context, model, prompt, validate, paths)
     agent.lease.save(**{key + "_read": entry})
     return entry
+
+
+def reads(proof):
+    return ["solve", *sorted(k for k in proof if audit_role(k))]
 
 
 def separate(data, behavior, proof, final):
@@ -64,7 +72,7 @@ def separate(data, behavior, proof, final):
             for k in ("blind", "reconciliation_receipt")
             if k in behavior
         ),
-        *(proof[k]["receipt"]["session_hash"] for k in ("solve", "audit")),
+        *(proof[k]["receipt"]["session_hash"] for k in reads(proof)),
         *([final["session_hash"]] if final else []),
     ]
     if (
@@ -75,8 +83,24 @@ def separate(data, behavior, proof, final):
         raise RunError("REVIEW_REQUIRED")
 
 
+def assessments(grid, proof):
+    groups = facts.batches(grid)
+    if set(proof) != {"solve", "grid_hash", *groups}:
+        raise ValueError("逐问审核记录不完整")
+    if len({proof[key]["receipt"]["model"] for key in groups}) != 1:
+        raise ValueError("审核模型已变更")
+    combined = {}
+    for key in groups:
+        result = proof[key]["result"]
+        if combined.keys() & result.keys():
+            raise ValueError("重复的逐问审核记录")
+        combined.update(result)
+    return combined
+
+
 def presentation(doc, grid, proof):
-    contrast = proof["audit"]["result"].get("probe")
+    audit = assessments(grid, proof)
+    contrast = audit.get("probe")
     return dict(
         protocol=facts.PROTOCOL,
         contrast=(
@@ -90,10 +114,8 @@ def presentation(doc, grid, proof):
             else None
         ),
         models={k: proof[k]["receipt"]["model"] for k in ("solve", "audit")},
-        reused=[k for k in ("solve", "audit") if proof[k].get("reused_from")],
-        questions=facts.summarize(
-            doc, grid, proof["solve"]["result"], proof["audit"]["result"]
-        ),
+        reused=[k for k in reads(proof) if proof[k].get("reused_from")],
+        questions=facts.summarize(doc, grid, proof["solve"]["result"], audit),
     )
 
 
@@ -108,17 +130,19 @@ def inspect(agent, doc, behavior, packet):
         facts.solution_files,
     )
     grid = facts.facts(doc, behavior, solve["result"])
-    audit = read(
-        agent,
-        "audit",
-        facts.audit_prompt(grid),
-        lambda row: facts.assessments(doc, grid, row),
-        lambda row: facts.audit_files(grid),
-    )
-    proof = dict(solve=solve, audit=audit, grid_hash=digest(grid))
+    proof = dict(solve=solve, grid_hash=digest(grid))
+    for key, group in facts.batches(grid).items():
+        proof[key] = read(
+            agent,
+            key,
+            facts.audit_prompt(group),
+            lambda row, g=group: facts.assessments(doc, g, row),
+            lambda row, g=group: facts.audit_files(g),
+        )
+    audit = assessments(grid, proof)
     separate(data, behavior, proof, None)
     table = presentation(doc, grid, proof)
-    blocked = facts.objections(grid, audit["result"])
+    blocked = facts.objections(grid, audit)
     if blocked:
         issues = [reason for rows in blocked.values() for reason in rows]
         review = dict(
@@ -130,7 +154,7 @@ def inspect(agent, doc, behavior, packet):
             targets=blocked,
         )
         return proof, table, review, None
-    pair, expected = facts.pair(grid, audit["result"])
+    pair, expected = facts.pair(grid, audit)
     inputs = {**packet, "pair": pair} if pair else packet
     review, receipt = agent.ask(
         "final",
@@ -171,14 +195,16 @@ def verify(material, doc, evidence):
             facts.solution_files,
         )
         grid = facts.facts(doc, behavior, answers)
-        audit = checked_read(
-            proof["audit"],
-            context,
-            proof["audit"]["receipt"]["model"],
-            facts.audit_prompt(grid),
-            lambda row: facts.assessments(doc, grid, row),
-            lambda row: facts.audit_files(grid),
-        )
+        for key, group in facts.batches(grid).items():
+            checked_read(
+                proof[key],
+                context,
+                proof[key]["receipt"]["model"],
+                facts.audit_prompt(group),
+                lambda row, g=group: facts.assessments(doc, g, row),
+                lambda row, g=group: facts.audit_files(g),
+            )
+        audit = assessments(grid, proof)
         if (
             facts.objections(grid, audit)
             or proof["grid_hash"] != digest(grid)

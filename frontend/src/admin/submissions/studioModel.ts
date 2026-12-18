@@ -143,6 +143,8 @@ export const steps: Record<string, string> = {
 };
 export const samples: Record<string, string> = { reference: '参考答案', partial: '部分答案', blank: '空卷', equivalent: '等义改写', mistake: '易错答案' };
 export function stepLabel(step: string) {
+  const group = /^(reuse_)?audit([2-5])((?:_repair)*)$/.exec(step);
+  if (group) return (group[3] ? '补充核对 · ' : '') + (group[1] ? '已核对原审核记录' : '核对源码、答案与评分') + ' · 第 ' + group[2] + ' 组';
   if (step.endsWith('_repair')) return '补充核对 · ' + (steps[step.replace(/(_repair)+$/, '')] || '返回格式');
   return steps[step] || step;
 }

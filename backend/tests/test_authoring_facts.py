@@ -3,6 +3,7 @@
 import copy
 import json
 import unittest
+from unittest.mock import Mock, patch
 
 from test_authoring_compiler import FILES, example
 
@@ -328,8 +329,96 @@ class QuestionEvidenceTest(unittest.TestCase):
         label = agent.result_frame("a" * 64)
         raw = '{"fact":"ok"}'
         self.assertEqual(agent.framed_object("Done\n" + label + "\n" + raw, label), raw)
-        for prefix in ['{"first":"no"}\n', label + "\n", "not a line "]:
+        self.assertEqual(agent.framed_object("Done." + label + "\n" + raw, label), raw)
+        for prefix in [
+            '{"first":"no"}\n',
+            label + "\n",
+            "not a line ",
+            "[]\n",
+            "VIBEVAL_RESULT_b.",
+        ]:
             with self.assertRaises(ValueError):
                 prompts.parse(agent.framed_object(prefix + label + "\n" + raw, label))
         with self.assertRaises(ValueError):
             prompts.parse(agent.framed_object("text\n" + raw, label))
+
+    def test_groups_preserve_all_items_and_have_a_single_local_probe(self):
+        doc, _, _, grid, reply = material()
+        self.assertEqual(facts.batches(grid), {"audit": grid})
+        with patch.object(facts, "GROUP_CHARS", 1):
+            batches = facts.batches(grid)
+        self.assertEqual(len(batches), len(grid["questions"]))
+        self.assertEqual(sum(facts.wants_probe(g) for g in batches.values()), 1)
+        self.assertEqual(
+            {k: v for g in batches.values() for k, v in g["questions"].items()},
+            grid["questions"],
+        )
+        target = next(g for g in batches.values() if facts.wants_probe(g))
+        self.assertEqual(list(target["questions"]), ["q2"])
+        with self.assertRaisesRegex(ValueError, "probe"):
+            facts.assessments(doc, target, {"q2": reply["q2"], "probe": reply["probe"]})
+        with self.assertRaisesRegex(ValueError, "probe"):
+            facts.assessments(
+                doc, batches["audit"], {"q1": reply["q1"], "probe": reply["probe"]}
+            )
+        for kind in ("feature_extension", "bug_fix"):
+            with patch.object(facts, "GROUP_CHARS", 1):
+                packets = facts.batches(material(kind)[3])
+            self.assertFalse(any(facts.wants_probe(g) for g in packets.values()))
+
+    def test_reuse_only_successful_groups_with_unchanged_inputs(self):
+        doc, _, _, grid, reply = material()
+        member = Mock(journal={}, source="fixed")
+        member.inputs.data = {"skill": "kit"}
+        member.model_for.return_value = MODEL
+
+        def validate(v):
+            return facts.assessments(doc, grid, v)
+
+        tools = [
+            ("skill", agent.opencode.NAME),
+            ("read", "source.json"),
+            ("read", "repository/maths.py"),
+            *[
+                ("read", ".agents/skills/" + agent.opencode.NAME + "/" + p)
+                for p in agent.KIT_FILES[1:4]
+            ],
+        ]
+        ask = member.ask
+
+        def entry(row):
+            result = validate(row)
+            return dict(
+                context=evidence.context_hash("fixed", "kit"),
+                result=result,
+                receipt=dict(
+                    session_hash="prior",
+                    tools=tools,
+                    model=MODEL,
+                    input_hash=digest("same"),
+                    output_hash=digest(result),
+                ),
+            )
+
+        def read(prior):
+            member.inputs.checkpoint = {
+                "prior_evidence": {"job": "old", "audit2": prior}
+            }
+            item = entry(reply)
+            ask.return_value = item["result"], item["receipt"]
+            return evidence.read(
+                member,
+                "audit2",
+                "same",
+                validate,
+                lambda value: facts.audit_files(grid),
+            )
+
+        self.assertEqual(read(entry(reply))["reused_from"], "old")
+        ask.assert_not_called()
+        bad = copy.deepcopy(reply)
+        bad["q3"]["issues"] = {"s1": "此处有问题须重新复核"}
+        self.assertNotIn("reused_from", read(entry(bad)))
+        self.assertEqual(ask.call_count, 1)
+        self.assertNotIn("reused_from", read({**entry(reply), "context": "other"}))
+        self.assertEqual(ask.call_count, 2)

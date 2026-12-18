@@ -17,6 +17,9 @@ from app.authoring.draft import Detail, Strict
 from app.exam_flow.types import digest
 
 PROTOCOL = "question-evidence-1"
+GROUP_CHARS = 13500
+GROUP_MARKS = 9
+GROUP_ITEMS = 72
 
 
 class Solution(Strict):
@@ -201,6 +204,56 @@ def facts(doc, behavior, answers):
     return packet
 
 
+def batches(grid):
+    """Keep small reviews together. Never cut an individual question or fact.
+
+    Each group needs its own source reads. Bound both input size and the
+    number of links the reviewer has to *return*, not just the source length.
+    Stable ordering lets unchanged groups keep their own signed receipts.
+    """
+    groups = []
+    group = {}
+    size = marks = items = 0
+    for key, question in grid["questions"].items():
+        length = len(prompts.json_text(question))
+        count = len(question["marks"])
+        required = len(question["required_items"])
+        if group and (
+            size + length > GROUP_CHARS
+            or marks + count > GROUP_MARKS
+            or items + required > GROUP_ITEMS
+        ):
+            groups.append(group)
+            group = {}
+            size = marks = items = 0
+        group[key] = question
+        size += length
+        marks += count
+        items += required
+    groups.append(group)
+    if len(groups) == 1:
+        return {"audit": grid}
+    # One blind distinction per text exam. Prefer a group containing a
+    # question with many independent claims, observations and scoring points.
+    target = max(
+        grid["questions"],
+        key=lambda k: len(grid["questions"][k]["required_items"])
+        + len(grid["questions"][k]["marks"]),
+    )
+    return {
+        ("audit" if i == 1 else f"audit{i}"): {
+            **grid,
+            "questions": group,
+            "probe_required": "controls" not in grid and target in group,
+        }
+        for i, group in enumerate(groups, 1)
+    }
+
+
+def wants_probe(packet):
+    return "controls" not in packet and packet.get("probe_required", True)
+
+
 def audit_files(packet):
     paths = {
         s["path"] for q in packet["questions"].values() for s in q["sources"].values()
@@ -212,8 +265,8 @@ def audit_files(packet):
 
 def audit_prompt(packet):
     probe = (
-        ""
-        if "controls" in packet
+        "本组只核对所列小问，不提交 probe。"
+        if not wants_probe(packet)
         else """
 所有小问均无问题时，还须在顶层给一个 probe。挑一个最容易出现结果对但关键因果错的独立给分点，定位一个关联的 s 编号和其中唯一出现的原文短语。只替换这个短语，一种改写等义正确，另一种是可信却明确违反该给分点的误解。保留其它证据和正确的输出值，切勿改变题面、列出分数或标明对错。纯结果题可让错误版本改错一个关键事实。审阅报告只能改一个报告字段。
 格式为 {"question":"q1","mark":"m1","sample":"s1","before":"样例的连续原文","equivalent":"同义替换文本","mistake":"错误替换文本","basis":"两者应按哪个条件区分"}。只交替换部分，不复述整份答卷。若任一题退回则不需要 probe。
@@ -230,8 +283,10 @@ o 是平台实际运行的输出，按 calls.prints 顺序对应。输出相同�
 """
         + probe
         + """
-顶层直接返回 q1、q2 等编号组成的单一 JSON 对象，不要重复输入材料，禁止解释前缀、思考过程和代码围栏。
+本组仅审核以下编号，保留原编号。只交单一 JSON 对象，不要重复输入材料，禁止解释前缀、思考过程和代码围栏。
 """
+        + "、".join(packet["questions"])
+        + "\n"
         + prompts.json_text(packet)
     )
 
@@ -339,12 +394,14 @@ def assessments(doc, packet, row):
     )
     if any(a["issues"] for a in graded.values()):
         return graded
-    if doc.coding:
+    if not wants_probe(packet):
         if "probe" in row:
-            raise ValueError("编程题使用客观对照实现，不填写 probe")
+            raise ValueError("本组无需填写 probe")
         return graded
     try:
         graded["probe"] = Contrast.model_validate(row.get("probe")).model_dump()
+        if graded["probe"]["question"] not in questions:
+            raise ValueError("probe 必须选自本组已核对的小问")
         contrast(doc, graded)
     except ValueError as exc:
         raise Parts(
