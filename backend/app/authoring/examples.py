@@ -1,0 +1,265 @@
+"""Executable examples for text questions, prepared before writing answer keys.
+
+The writer cannot replace the calls or manufacture their observations. Submitted
+expectations remain distinct from execution results. Delivery still requires a
+fresh run, anonymous predictions, and independent review of the written answers.
+"""
+
+from copy import deepcopy
+
+from app.authoring import call_notation, images, prompts, verification
+from app.authoring.corrections import Parts
+from app.authoring.opencode import RunError
+from app.exam_flow.types import digest
+from app.grading.python_scenarios import DRIVER, Scenario, encode
+
+
+def targets(data, checkpoint):
+    if (
+        not data["proposal"].get("outline")
+        or data["kind"] not in ("repository_understanding", "code_review")
+        or checkpoint.get("questions")
+        or checkpoint.get("revision_issues")
+        or (checkpoint.get("cycle") or 1) > 1
+    ):
+        return []
+    question = checkpoint.get("question")
+    required = prompts.required_checks(data)
+    if question:
+        return [question] if question in required else []
+    return sorted(required)
+
+
+def request(data, numbers):
+    plan = prompts.active_plan(data)
+    packet = prompts.context(data)
+    packet["available_modules"] = sorted(
+        {
+            p[:-3].replace("/", ".").removesuffix(".__init__")
+            for p in data["scope"]["files"]
+            if p.endswith(".py") and not p.startswith("tests/")
+        }
+    )
+    packet["topics"] = {f"q{i}": plan["outline"][i - 1] for i in numbers}
+    if data.get("document") and data["decision"].get("question"):
+        packet["previous"] = data["document"]["questions"][numbers[0] - 1]
+    return (
+        prompts.header("命题 Agent 的用例设计环节，独立查源码")
+        + prompts.read_manifest(data)
+        + """
+现在只设计将被实际执行的最小行为检查，题面和参考答案稍后根据这些完全相同的输入起草。
+严格遵照考官最新限定，不附加难度或旧提案中的扩展考点。每问一个短用例，尽量只用一两个核心调用，
+可以有多步准备及观测。必须调用至少一个 available_modules 中的真实仓库模块接口，参数用具体、简短、易懂的业务数据。
+多个对照可以在同一条中分别建立独立初始数据。不能用未经定义的变量，不能在用例之间引用对象。
+用简短的 Python 调用记法，平台只提取操作与字面值，不执行文本。语法例子：
+{"q1":{"name":"更新后保留原配置","lines":["cfg = {'count': 2}", "other = module.update(cfg, 3, inplace=False)", "cfg['count'] == 2", "other['count'] == 3"]}}
+每行只能是英文变量首次赋值、调用 == 预期值 或 raises(KeyError, module.get(obj, 'absent'))。最后一行必须为观测。
+字符串用单引号，布尔与空值写 True、False、None。赋值右边只能是一次调用或一个字典或列表。字典键是字符串。
+只支持 JSON 类型的预期值。单层下标可直接读取，嵌套调用和多层下标请拆成多次赋值。
+可用 len、list、dict、tuple、getitem、setitem、delitem、hashable、type_name。不要 import、注释、打印或条件循环。
+只能用模块.函数、模块.构造器或已保存实例的单个公开方法，禁止 模块.类.方法、私有成员、属性访问。使用模块名以 available_modules 为准。
+返回顶层恰好含以下编号的对象："""
+        + prompts.json_text([f"q{i}" for i in numbers])
+        + """。每个编号的值是 {"name":"检查主题","lines":["操作","调用 == 预期值"]}，key 由平台填写。确需多个独立用例可用数组。
+只调评分或措辞而不变更原场景时，若有 previous 可以在本问写 {"reuse":true} 沿用原检查。不得猜测或伪造实测结果。
+"""
+        + prompts.json_text(packet)
+    )
+
+
+def cases(data, files, number, value):
+    previous = data.get("document")
+    old = previous["questions"][number - 1]["checks"] if previous else []
+    if (
+        value == {"reuse": True}
+        and value["reuse"] is True
+        and old
+        and data["decision"].get("question") == number
+    ):
+        rows = deepcopy(old)
+    else:
+        rows = value if isinstance(value, list) else [value]
+    if not 1 <= len(rows) <= 8:
+        raise ValueError("每问至少一条、至多八条用例")
+    result = []
+    problems = []
+    for index, raw in enumerate(rows, 1):
+        try:
+            if not isinstance(raw, dict):
+                raise ValueError("请返回 name、lines 对象")
+            key = (
+                old[index - 1]["key"] if index <= len(old) else f"q{number}_case{index}"
+            )
+            row = {**raw, "key": key}
+            if "lines" in row:
+                if set(row) != {"key", "name", "lines"}:
+                    raise ValueError("使用 lines 时不要添加其他格式的调用或预期值")
+                row["steps"] = call_notation.lower(row.pop("lines"))
+            prompts.convert_calls(row)
+            case = Scenario.model_validate(row)
+            prompts.check_calls(case, files)
+            if not any(
+                "." in s.target and not s.target.startswith("$") for s in case.steps
+            ):
+                raise ValueError("缺少仓库模块的真实调用")
+            if case.steps[-1].store:
+                raise ValueError("最后一步必须有 expect")
+            result.append(case)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            problems.append(f"用例 {index} {prompts.contract_error(exc)}")
+    if problems:
+        raise ValueError("。".join(problems))
+    return result
+
+
+def prepare(agent, numbers):
+    """Reject broken fixtures within the design turn, before drafting prose."""
+    files = agent.inputs.files
+    data = agent.inputs.data
+    lease = agent.lease
+    cfg = agent.cfg
+    image = agent.inputs.checkpoint.get("example_image")
+    if not image:
+        image = images.create_image(
+            cfg.sandbox, cfg.base, files, data["scope"]["writable"]
+        )
+        lease.save(example_image=image)
+    if cfg.sandbox.images.get(image).id != image:
+        raise RunError("IMAGE_MISMATCH")
+    cache = {}
+    expected = {f"q{i}" for i in numbers}
+    observations = {}
+    repeated = {}
+
+    def run(case):
+        report = verification.observations(
+            [case], files, image, cfg.docker_url, guard=lease.check
+        )
+        return next(verification.measured([case], report))[1]
+
+    def validate(row):
+        if set(row) - expected:
+            raise ValueError("仅提交指定编号 " + "、".join(sorted(expected)))
+        parsed = {}
+        errors = {}
+        for i in numbers:
+            key = f"q{i}"
+            try:
+                parsed[key] = cases(data, files, i, row.get(key))
+            except ValueError as exc:
+                errors[key] = str(exc)
+        if sum(map(len, parsed.values())) > 20:
+            raise ValueError("整题检查超过 20 条，请合并相关步骤")
+        observations.clear()
+        repeated.clear()
+        for key, group in parsed.items():
+            for case in group:
+                stamp = digest(case.model_dump())
+                if stamp not in cache:
+                    lease.step("probe", sample_index=case.key)
+                    try:
+                        actual = run(case)
+                        repeat = None
+                        if encode(actual) != encode(case.expected):
+                            repeat = run(case)
+                            if encode(actual) != encode(repeat):
+                                raise RunError("UNSTABLE_CHECK")
+                        cache[stamp] = (actual, repeat)
+                    except verification.InvalidCheck as exc:
+                        errors[key] = str(exc)
+                        break
+                    except ValueError:
+                        raise RunError("RUNTIME") from None
+                actual, repeat = cache[stamp]
+                observations[case.key] = actual
+                if repeat is not None:
+                    repeated[case.key] = repeat
+        if errors:
+            raise Parts(errors, {key: (key,) for key in errors})
+        return {
+            k: [c.model_dump(mode="json") for c in group] for k, group in parsed.items()
+        }
+
+    designed, receipt = agent.ask(
+        "examples",
+        "examples",
+        request(data, numbers),
+        validate,
+        lambda _: {v["path"] for v in data["proposal"]["sources"].values()},
+    )
+    prepared = dict(
+        cases=designed,
+        actual=observations,
+        repeat=repeated,
+        image=image,
+        base=cfg.base,
+        source=digest(agent.source),
+        driver=digest(DRIVER),
+        receipt=receipt,
+    )
+    lease.save(example_digest=digest(prepared))
+    return prepared
+
+
+def packet(prepared):
+    return {
+        number: [
+            dict(
+                key=row["key"],
+                name=row["name"],
+                operations=prompts.operations(Scenario.model_validate(row)),
+                planned=row["expected"],
+                measured=prepared["actual"][row["key"]],
+            )
+            for row in items
+        ]
+        for number, items in prepared["cases"].items()
+    }
+
+
+def attach(row, prepared, question):
+    """Only replace disproved expectations after repeat and explicit author acknowledgement."""
+    corrected = prepared["repeat"]
+    accepted = row.pop("accept_measured", [])
+    if not isinstance(accepted, list) or sorted(accepted) != sorted(corrected):
+        raise ValueError(
+            "核对后用顶层 accept_measured 数组明确采纳复测一致的检查结果，恰好包含 "
+            + prompts.json_text(sorted(corrected))
+        )
+    for key, group in prepared["cases"].items():
+        number = int(key[1:])
+        if question and number != question:
+            raise ValueError("准备的用例超出修改范围")
+        part = row if question else row["questions"][number - 1]
+        if part.get("checks"):
+            raise ValueError("检查由平台保留，起草时不要另写 checks")
+        checks = deepcopy(group)
+        for check in checks:
+            name = check["key"]
+            if name in corrected:
+                if encode(corrected[name]) != encode(prepared["actual"][name]):
+                    raise RunError("UNSTABLE_CHECK")
+                check["expected"] = corrected[name]
+        part["checks"] = checks
+
+
+def matches(prepared, doc, agent):
+    if not prepared:
+        return False
+    if (
+        prepared["source"] != digest(agent.source)
+        or prepared["driver"] != digest(DRIVER)
+        or prepared["base"] != agent.cfg.base
+        or prepared["receipt"]["output_hash"] != digest(prepared["cases"])
+    ):
+        return False
+    for key, group in prepared["cases"].items():
+        delivered = doc.questions[int(key[1:]) - 1].checks
+        if len(delivered) != len(group):
+            return False
+        for check, planned in zip(delivered, group, strict=True):
+            if encode(check.model_dump()) != encode(
+                {**planned, "expected": prepared["actual"][planned["key"]]}
+            ):
+                return False
+    return True

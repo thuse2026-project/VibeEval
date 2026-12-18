@@ -122,6 +122,36 @@ class SourceTests(unittest.TestCase):
         brief = prompts.review_prompt(data, "preliminary")
         self.assertIn("不得提前提示函数名", brief)
         self.assertNotIn("旧的未采纳建议", brief)
+        data["decision"] = {"id": data["proposal"]["id"], "question": 2, "amend": True}
+        updated = dict(summary="新目标", suggestion="独立数据", outline=["单一判断"])
+        data["adjustment"] = prompts.adjustment(data, updated)
+        self.assertEqual(
+            prompts.active_plan(data)["outline"], ["甲", "单一判断", "丙", "丁", "戊"]
+        )
+        self.assertEqual(data["proposal"]["outline"], list("甲乙丙丁戊"))
+        revised = prompts.review_prompt(data, "preliminary")
+        self.assertIn("单一判断", revised)
+        self.assertNotIn('"乙"', revised)
+        self.assertIn('"minutes":15', revised)
+        with self.assertRaises(ValueError):
+            prompts.adjustment(data, {**updated, "outline": ["新题", "旧题"]})
+        decision = dict(
+            verdict="需考官决定",
+            conclusion="请决定",
+            refs=["src"],
+            fields=["C1", "C2", "C4"],
+            issues=["如何处理冲突？"],
+        )
+        args = (data["kind"], data["proposal"]["sources"], "preliminary")
+        with self.assertRaises(ValueError):
+            prompts.review(decision, *args, data=data)
+        decision["choice"] = dict(
+            reason="授权不足", quote="不存在的要求", consequence="需要确认"
+        )
+        with self.assertRaises(ValueError):
+            prompts.review(decision, *args, data=data)
+        decision["choice"]["quote"] = "不得提前提示函数名"
+        self.assertEqual(prompts.review(decision, *args, data=data), decision)
         with self.assertRaises(ValueError):
             prompts.plan(data, FILES, {**plan, "static": {"0": "无"}}, online=True)
         with self.assertRaises(ValueError):

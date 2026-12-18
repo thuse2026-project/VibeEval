@@ -157,7 +157,15 @@ def validate_refs(item, names, modules):
     elif isinstance(item, dict):
         if set(item) == {"$ref"}:
             if not isinstance(item["$ref"], str) or item["$ref"] not in names:
-                raise ValueError("unknown value")
+                value = item["$ref"]
+                label = (
+                    value
+                    if isinstance(value, str) and re.fullmatch(NAME, value)
+                    else "无效变量名"
+                )
+                raise ValueError(
+                    f"$ref {label} 在本用例未定义。每个用例的变量独立，请用本条较早的 store 保存，或直接传入初始值。"
+                )
         elif set(item) == {"$symbol"}:
             check_target(item["$symbol"], names, modules)
         else:
@@ -183,7 +191,7 @@ def check_target(target, names, modules):
     module = target.rsplit(".", 1)[0]
     if module.startswith("$"):
         if module[1:] not in names:
-            raise ValueError("unknown receiver")
+            raise ValueError(f"未定义的对象 {module}，请先在本用例用 store 保存")
     elif module not in modules:
         raise ValueError(
             f"module not in workspace: {module}。只能使用仓库文件对应的模块，不能直接引用标准库或 builtins。"
@@ -224,12 +232,14 @@ class Scenario(Strict):
             if p.endswith(".py") and not p.startswith("tests/")
         }
         names = set()
-        for step in self.steps:
+        for position, step in enumerate(self.steps, 1):
             try:
                 check_target(step.target, names, modules)
                 validate_refs([step.args, step.kwargs], names, modules)
             except ValueError as exc:
-                raise ValueError(f"{self.key} 调用 {step.target}: {exc}") from None
+                raise ValueError(
+                    f"{self.key} 第 {position} 步调用 {step.target}: {exc}"
+                ) from None
             if step.store:
                 if step.store in names:
                     raise ValueError("duplicate reference")

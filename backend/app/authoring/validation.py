@@ -4,7 +4,15 @@ import re
 import time
 
 from app.admin.authoring_package import PackageError, question_version_id, read_package
-from app.authoring import compiler, images, prompts, records, sources, verification
+from app.authoring import (
+    compiler,
+    examples,
+    images,
+    prompts,
+    records,
+    sources,
+    verification,
+)
 from app.authoring.agent import require_tools
 from app.authoring.draft import Draft
 from app.authoring.jobs import Rejected
@@ -278,7 +286,13 @@ def validate(agent):
     lease.step("snapshot")
     doc, files = workspace(subject)
     checkpoint = subject.checkpoint
+    prepared = data.get("preparation")
+    if prepared and not examples.matches(prepared, doc, agent):
+        raise RunError("CHECKPOINT_MISMATCH")
     image = checkpoint.get("image")
+    if prepared and not image:
+        image = prepared["image"]
+        lease.save(image=image)
     if not image:
         image = images.create_image(
             cfg.sandbox, cfg.base, files, data["scope"]["writable"]
@@ -288,6 +302,12 @@ def validate(agent):
         raise RunError("IMAGE_MISMATCH")
     compiled = compile_version(doc, subject, files, image)
     behavior = verify_behavior(agent, compiled, files)
+    if prepared:
+        behavior["initial_expectations"] = {
+            row["key"]: row["expected"]
+            for group in prepared["cases"].values()
+            for row in group
+        }
     citations = compiled.release["source"]["citations"]
     packet = dict(
         behavior={
@@ -302,12 +322,13 @@ def validate(agent):
         "final",
         "final",
         prompts.review_prompt(data, "final", packet),
-        lambda row: prompts.review(row, doc.kind, doc.sources, "final"),
+        lambda row: prompts.review(row, doc.kind, doc.sources, "final", data=data),
         lambda row: {doc.sources[key].path for key in row["refs"]},
     )
     sessions = [
         data["author_receipt"]["session_hash"],
         data["preliminary"]["receipt"]["session_hash"],
+        *([prepared["receipt"]["session_hash"]] if prepared else []),
         *(
             behavior[k]["session_hash"]
             for k in ("blind", "reconciliation_receipt")

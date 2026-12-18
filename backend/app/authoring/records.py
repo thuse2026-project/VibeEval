@@ -401,6 +401,7 @@ def edit(db, owner, task, key, body):
         reason = "restore"
     elif body.document or body.variants is not None:
         check(data["decision"] and data["document"], "请先确认命题方案并取得草稿")
+        data.pop("preparation", None)
         if body.document:
             check(body.document.kind == draft.kind, "更改题型需要重新确认命题方案")
             files = sources.selected(
@@ -656,8 +657,13 @@ def enqueue(db, owner, task, key, body):
         if previous.error_code == "PROPOSAL_FORMAT" and previous.action == "draft":
             reason = previous.checkpoint.get("feedback")
             if reason and sources.safe_material(reason):
-                checkpoint["feedback_for_revision"] = dict(
-                    stage=previous.step, issues=[reason]
+                # Keep the substance of an independent review on a technical
+                # retry. Formatting diagnostics must not replace its findings.
+                original = checkpoint.get("feedback_for_revision")
+                checkpoint["feedback_for_revision"] = (
+                    {**original, "technical": reason}
+                    if original
+                    else dict(stage=previous.step, issues=[reason])
                 )
         return _schedule(
             db, draft, owner, action, job_id, body.request_key, fingerprint, checkpoint
@@ -757,8 +763,12 @@ def enqueue(db, owner, task, key, body):
             decision["discussion_id"] = body.discussion_id
         if replacement:
             decision["replanned"] = True
+            data.pop("adjustment", None)
+            data.pop("adjustment_receipt", None)
             feedback = None
             draft.session = {}
+        elif message and data["proposal"].get("outline"):
+            decision["amend"] = True
         data["decision"] = decision
         data.pop("preliminary", None)
         data["conversation"].append(

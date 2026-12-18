@@ -1,0 +1,237 @@
+"""Local doubles for pre-draft contracts, distinct from an actual runsc trial."""
+
+import unittest
+from copy import deepcopy
+from unittest.mock import Mock, patch
+
+from app.authoring import agent, examples, prompts, verification
+from app.authoring.corrections import Parts
+from app.authoring.opencode import RunError
+from app.exam_flow.types import digest
+
+
+class PreparedTests(unittest.TestCase):
+    def setUp(self):
+        files = {"items.py": "def item(x): return x['key']"}
+        scope = dict(
+            repository="repo",
+            files=list(files),
+            version="v",
+            writable=[],
+            reference=None,
+        )
+        data = dict(
+            goal="理解",
+            kind="repository_understanding",
+            scope=scope,
+            document=None,
+            conversation=[],
+            proposal=dict(
+                sources=dict(s1=dict(path="items.py")), outline=list("甲乙丙丁戊")
+            ),
+            decision=dict(check_questions=[1, 2]),
+        )
+        self.agent = agent.Agent(Mock(), Mock(), agent.Inputs(data, files, {}, {}, {}))
+        self.agent.cfg.base = "base"
+        self.agent.cfg.sandbox.images.get.return_value.id = "image"
+        self.row = dict(
+            q1=dict(
+                name="读取",
+                steps=[
+                    dict(target="dict", args=[dict(key=4)], store="obj"),
+                    dict(
+                        target="items.item",
+                        args=[{"$ref": "obj"}],
+                        expect=dict(value=4),
+                    ),
+                ],
+            ),
+            q2=dict(
+                name="读取",
+                steps=[
+                    dict(target="items.item", args=[dict(key=9)], expect=dict(value=4))
+                ],
+            ),
+        )
+        self.data = data
+
+    def prepare(self, rows, values):
+        def ask(step, role, prompt, validate, refs):
+            self.assertIn('"q2"', prompt)
+            result = validate(deepcopy(rows))
+            self.assertEqual(refs(result), {"items.py"})
+            return result, dict(output_hash=digest(result), session_hash="examples")
+
+        def run(group, *args, **kwargs):
+            case = group[0]
+            actual = next(seq)
+            return dict(
+                status="completed",
+                checks=[
+                    dict(
+                        key=case.key,
+                        plan=digest(case.model_dump()),
+                        actual=actual,
+                        matches=case.expected == actual,
+                    )
+                ],
+            )
+
+        seq = iter(values)
+        with (
+            patch.object(self.agent, "ask", side_effect=ask),
+            patch.object(examples.images, "create_image", return_value="image"),
+            patch.object(verification, "observations", side_effect=run),
+        ):
+            return examples.prepare(self.agent, [1, 2])
+
+    def test_isolation_and_precise_reference_diagnostics(self):
+        self.assertEqual(examples.targets(self.data, {}), [1, 2])
+        self.assertEqual(examples.targets(self.data, dict(question=2)), [2])
+        self.assertEqual(examples.targets(self.data, dict(question=3)), [])
+        self.assertEqual(examples.targets(self.data, dict(cycle=2)), [])
+        row = deepcopy(self.row)
+        row["q2"]["steps"][0]["args"] = [{"$ref": "obj"}]
+        with self.assertRaisesRegex(Parts, r"q2.*第 1 步.*\$ref obj.*未定义") as issue:
+            self.prepare(row, [[dict(value=4)]])
+        self.assertEqual(list(issue.exception.paths), ["q2"])
+        with self.assertRaises(Parts):
+            self.prepare({"q1": self.row["q1"]}, [[dict(value=4)]])
+        with self.assertRaises(ValueError):
+            self.prepare({**self.row, "q3": {}}, [])
+
+    def test_repeat_and_author_acknowledgement_do_not_certify_a_draft(self):
+        seq = [[dict(value=x)] for x in (4, 9, 9)]
+        prepared = self.prepare(self.row, seq)
+        self.assertEqual(prepared["repeat"], {"q2_case1": seq[1]})
+        self.assertEqual(examples.packet(prepared)["q2"][0]["planned"], [dict(value=4)])
+        self.assertEqual(
+            examples.packet(prepared)["q2"][0]["measured"], [dict(value=9)]
+        )
+        for accept in ([], ["q1_case1"], ["q2_case1", "q2_case1"]):
+            with self.assertRaises(ValueError):
+                examples.attach(
+                    dict(questions=[{}, {}], accept_measured=accept), prepared, None
+                )
+        draft = dict(questions=[{}, {}], accept_measured=["q2_case1"])
+        examples.attach(draft, prepared, None)
+        self.assertEqual(
+            draft["questions"][1]["checks"][0]["expected"], [dict(value=9)]
+        )
+        self.assertEqual(prepared["cases"]["q2"][0]["expected"], [dict(value=4)])
+        doc = Mock(
+            questions=[
+                Mock(checks=[examples.Scenario.model_validate(r["checks"][0])])
+                for r in draft["questions"]
+            ]
+        )
+        self.assertTrue(examples.matches(prepared, doc, self.agent))
+        doc.questions[0].checks[0].expected = [dict(value=2)]
+        self.assertFalse(examples.matches(prepared, doc, self.agent))
+        with self.assertRaises(RunError):
+            self.prepare(self.row, [[dict(value=x)] for x in (4, 9, 10)])
+
+    def test_single_question_envelope_is_lossless_and_does_not_expand_scope(self):
+        q = dict(title="替换")
+        for row in (q, {"q3": q}, {"questions": [q]}):
+            self.assertEqual(prompts.question_patch(row, 3), q)
+        for row in (
+            {"q2": q},
+            {"questions": [q, q]},
+            {"questions": [q], "title": "整题"},
+        ):
+            self.assertIs(prompts.question_patch(row, 3), row)
+        self.data["document"] = {"sources": {"r1": {"path": "notice.txt"}}}
+        manifest = prompts.read_manifest(self.data, previous=True)
+        self.assertIn("/job/repository/notice.txt", manifest)
+        self.assertIn("/job/repository/items.py", manifest)
+        self.assertNotIn("notice.txt", prompts.read_manifest(self.data))
+
+    def test_human_constraints_replace_old_question_suggestions(self):
+        self.data["conversation"] = [
+            dict(role="examiner", text="第一问只读值。第二问聚焦写入；其余不变")
+        ]
+        rendered = prompts.adjustment_prompt(self.data)
+        self.assertIn("第一问只读值", rendered)
+        self.assertNotIn('"甲"', rendered)
+        self.assertIn('"丙"', rendered)
+        self.assertEqual(self.data["proposal"]["outline"], list("甲乙丙丁戊"))
+
+
+class CallNotationTests(unittest.TestCase):
+    def test_lower_only_declarative_lines(self):
+        from app.authoring import call_notation
+
+        state = examples.cases(
+            {"document": None},
+            {"shop.py": "# test"},
+            1,
+            dict(name="原值", lines=["obj = shop.read()", "obj == {'v': 1}"]),
+        )[0]
+        self.assertEqual(state.steps[1].args, [[{"$ref": "obj"}], 0])
+        self.assertIn("print(obj)", prompts.operations(state))
+
+        steps = call_notation.lower(
+            [
+                "item = {'fee': 5, 'empty': None}",
+                "new = shop.price(item, -4, inplace=False)",
+                "item['fee'] == 5",
+                "new['fee'] == -4",
+                "box = shop.Box([True, 'x'])",
+                "box.peek() == 'x'",
+                "raises(KeyError, shop.price({}, 1))",
+            ]
+        )
+        self.assertEqual(steps[1]["args"], [{"$ref": "item"}, -4])
+        self.assertEqual(steps[1]["kwargs"], {"inplace": False})
+        self.assertEqual(steps[-2]["target"], "$box.peek")
+        self.assertEqual(steps[2]["target"], "getitem")
+        self.assertEqual(steps[-1]["expect"], {"raised": "KeyError"})
+        test = examples.cases(
+            {"document": None},
+            {"shop.py": "# test"},
+            1,
+            dict(
+                name="场景",
+                lines=["obj = shop.Box()", "x = obj.get()", "dict(x) == {'ok': True}"],
+            ),
+        )[0]
+        self.assertEqual(test.expected, [dict(value=dict(ok=True))])
+        self.assertEqual(test.steps[1].target, "$obj.get")
+
+    def test_disallowed_syntax_never_reaches_a_driver(self):
+        for line in [
+            "import shop",
+            "s = shop.x(); s.go()",
+            "x = shop.run(*items)",
+            "x = shop.run(**params)",
+            "x = shop._internal()",
+            "x = shop.run(f'{1}')",
+            "shop.a() == 2+1",
+            "shop.a() == b'no'",
+            "x = [k for k in []]",
+            "x = shop.exec(shop.go())",
+            "shop.a() == float('inf')",
+            "open('example') == 1",
+            "x = __import__('os')",
+            "shop.f() == {'v':1, 'v':0}",
+            "shop.f() == 1e998",
+            "shop.f() == False # comment",
+            "x = {'$ref':'data'}",
+            "x = shop.a(kw=1,kw=2)",
+            "x = shop.x('a')\ny=1",
+            "x = shop.y().go()",
+            "x = shop.Box.attr",
+            "shop.foo('x') == x",
+            "shop.missing.fn() == 1",
+            "shop.test(unknown) == 1",
+            "shop.test() == 'a\\x00b'",
+            "shop.a() == '\\udfff'",
+        ]:
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                examples.cases(
+                    {"document": None},
+                    {"shop.py": "# test"},
+                    2,
+                    dict(name="不可接受", lines=[line, "shop.test() == 1"]),
+                )

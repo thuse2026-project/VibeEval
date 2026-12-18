@@ -1,0 +1,165 @@
+"""Lower a tiny, declarative call notation to the existing Python scenario protocol.
+
+Only parse a single bounded statement. No imports, execution, eval, global
+lookups, object introspection or user-defined code run in the worker. The
+result still has to pass Scenario validation and the selected module policy.
+"""
+
+import ast
+import math
+import re
+
+from app.authoring import sources
+from app.grading.python_scenarios import NAME
+
+
+def value(node, *, references=True):
+    if isinstance(node, ast.Constant):
+        item = node.value
+        if (
+            item is None
+            or type(item) in (str, int, bool)
+            or (type(item) is float and math.isfinite(item))
+        ):
+            if isinstance(item, str):
+                item.encode("utf-8")
+            return item
+    if (
+        isinstance(node, ast.UnaryOp)
+        and isinstance(node.op, ast.USub)
+        and isinstance(node.operand, ast.Constant)
+    ):
+        number = value(node.operand)
+        if type(number) in (int, float):
+            return -number
+    if isinstance(node, ast.List):
+        return [value(v, references=references) for v in node.elts]
+    if isinstance(node, ast.Dict):
+        out = {}
+        for k, v in zip(node.keys, node.values, strict=True):
+            key = value(k, references=False)
+            if not isinstance(key, str) or key in out or key in ("$ref", "$symbol"):
+                raise ValueError("字典键应为不重复的普通字符串")
+            out[key] = value(v, references=references)
+        return out
+    if references and isinstance(node, ast.Name) and re.fullmatch(NAME, node.id):
+        return {"$ref": node.id}
+    if references and isinstance(node, ast.Attribute):
+        return {"$symbol": path(node)}
+    raise ValueError("只能传入普通字面值、已保存的变量或仓库符号，嵌套调用请先另行赋值")
+
+
+def path(node):
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name) or not all(
+        re.fullmatch(NAME, v) for v in [node.id, *parts]
+    ):
+        raise ValueError("需要模块函数、构造器或实例的公开方法")
+    return ".".join([node.id, *reversed(parts)])
+
+
+def call(node, names):
+    if isinstance(node, ast.Name) and node.id in names:
+        # Read the saved object without coercing its type or invoking methods.
+        # The existing driver can do this as a lookup in a one-element list.
+        return dict(target="getitem", args=[[value(node)], 0])
+    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+        return dict(target="getitem", args=[value(node.value), value(node.slice)])
+    if isinstance(node, (ast.Dict, ast.List)):
+        return dict(
+            target="dict" if isinstance(node, ast.Dict) else "list", args=[value(node)]
+        )
+    if not isinstance(node, ast.Call):
+        raise ValueError(
+            "必须是一个调用、容器初始值或单层下标。读取整个容器请用 dict(x) 或 list(x)"
+        )
+    target = path(node.func)
+    if target.partition(".")[0] in names:
+        if target.count(".") != 1:
+            raise ValueError("只支持已保存实例的单层公开方法")
+        target = "$" + target
+    kwargs = {}
+    for kw in node.keywords:
+        if not kw.arg or kw.arg in kwargs or not re.fullmatch(NAME, kw.arg):
+            raise ValueError("仅接受不重复的具名参数")
+        kwargs[kw.arg] = value(kw.value)
+    return dict(target=target, args=[value(arg) for arg in node.args], kwargs=kwargs)
+
+
+def statement(line, names):
+    if (
+        not isinstance(line, str)
+        or not 1 <= len(line) <= 1600
+        or "\n" in line
+        or "\r" in line
+    ):
+        raise ValueError("每条操作必须是单行短字符串")
+    line = line.strip()
+    try:
+        tree = ast.parse(line, mode="exec")
+    except (SyntaxError, RecursionError, OverflowError):
+        raise ValueError("请检查括号、引号及参数写法") from None
+    if len(tree.body) != 1 or sum(1 for _ in ast.walk(tree)) > 256:
+        raise ValueError("请将复杂操作拆成多个简短单行步骤")
+    stmt = tree.body[0]
+    if stmt.end_col_offset != len(line.encode("utf8")):
+        raise ValueError("不要写注释或额外字符")
+    if (
+        isinstance(stmt, ast.Assign)
+        and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Name)
+    ):
+        name = stmt.targets[0].id
+        if name in names or not re.fullmatch(NAME, name):
+            raise ValueError("变量名需唯一且为英文标识符")
+        step = call(stmt.value, names)
+        names.add(name)
+        return dict(**step, store=name)
+    if not isinstance(stmt, ast.Expr) and not (
+        isinstance(stmt, ast.Assert) and stmt.msg is None
+    ):
+        raise ValueError("仅允许赋值、调用结果与预期对照或预期异常")
+    expr = stmt.test if isinstance(stmt, ast.Assert) else stmt.value
+    if (
+        isinstance(expr, ast.Compare)
+        and len(expr.ops) == 1
+        and isinstance(expr.ops[0], ast.Eq)
+    ):
+        return dict(
+            **call(expr.left, names),
+            expect=dict(value=value(expr.comparators[0], references=False)),
+        )
+    if (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Name)
+        and expr.func.id == "raises"
+        and not expr.keywords
+        and len(expr.args) == 2
+        and isinstance(expr.args[0], ast.Name)
+    ):
+        return dict(**call(expr.args[1], names), expect=dict(raised=expr.args[0].id))
+    raise ValueError("观测请写 调用 == 预期值，或 raises(异常类名, 调用)")
+
+
+def lower(lines):
+    if not isinstance(lines, list) or not 1 <= len(lines) <= 32:
+        raise ValueError("lines 应为 1 至 32 条简短操作")
+    steps = []
+    names = set()
+    for index, line in enumerate(lines, 1):
+        try:
+            step = statement(line, names)
+            if not sources.safe_material(step):
+                raise ValueError("请移除凭据或无效字符")
+            steps.append(step)
+        except (ValueError, TypeError, RecursionError, OverflowError) as exc:
+            note = (
+                str(exc)
+                if type(exc) is ValueError and sources.visible_text(str(exc))
+                else "格式无效"
+            )
+            raise ValueError(f"第 {index} 条操作{note}") from None
+    return steps

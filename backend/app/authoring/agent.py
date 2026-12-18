@@ -99,10 +99,28 @@ def inputs(lease):
                 ):
                     break
                 turns = prior.checkpoint.get("turns", {})
+                update = turns.get("adjustment", {})
+                if (
+                    update.get("result")
+                    and "adjustment_repair" not in turns
+                    and "preliminary" in turns
+                ):
+                    checkpoint.setdefault("prior_adjustment", update)
+                if (
+                    "examples" in turns
+                    and turns.get("examples", {}).get("result")
+                    and "examples_repair" not in turns
+                    and "draft" in turns
+                ):
+                    checkpoint.setdefault("prior_examples", turns["examples"])
                 trace = turns.get("preliminary", {})
                 if trace.get("result"):
                     if (
-                        "draft" in turns
+                        (
+                            "draft" in turns
+                            or "examples" in turns
+                            or "design_tests" in turns
+                        )
                         and "preliminary_repair" not in turns
                         and "clarify" not in turns
                     ):
@@ -319,6 +337,23 @@ class Agent:
                 tools=tools,
             )
 
+        if step in ("adjustment", "examples"):
+            prior = self.inputs.checkpoint.get("prior_" + step)
+            if (
+                prior
+                and prior.get("request") == digest(prompt)
+                and prior.get("role") == role
+            ):
+                try:
+                    require_tools(prior["tools"])
+                    result = validate(prompts.parse(prior["result"]))
+                    require_tools(prior["tools"], references(result))
+                    replay = sealed(prior, prior["tools"], result)
+                except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+                    pass
+                else:
+                    self.lease.step("reuse_" + step)
+                    return replay
         if step == role == "preliminary":
             if self.inputs.checkpoint.get("approved_brief"):
                 # Approval is bound to one examiner decision. Only an automatic

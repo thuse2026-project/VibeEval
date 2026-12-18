@@ -168,6 +168,14 @@ class ResponseTests(unittest.TestCase):
             )
 
     def test_duplicate_nonfinite_invalid_json_and_malformed_exceptions_rejected(self):
+        literal = '{"body":"上行\n\t下行"}'
+        self.assertEqual(prompts.parse(literal), {"body": "上行\n\t下行"})
+        self.assertEqual(
+            json.loads(prompts.json_text(prompts.parse(literal))),
+            prompts.parse(literal),
+        )
+        with self.assertRaises(ValueError):
+            prompts.parse('{"body":"\x01"}')
         for raw in (
             '{"a":{"same":1,"same":2}}',
             '{"x":NaN}',

@@ -10,7 +10,7 @@ import docker
 import httpx
 from fastapi import HTTPException
 
-from app.authoring import jobs, prompts, records, verification
+from app.authoring import examples, jobs, prompts, records, verification
 from app.authoring.agent import Agent, inputs
 from app.authoring.opencode import MODEL, RunError
 from app.llm.config import LLMSettings
@@ -124,6 +124,16 @@ def compose(agent):
         status = "waiting"
     else:
         pre = data["proposal"]
+        decision = data["decision"]
+        if decision.get("amend") and (subject.checkpoint.get("cycle") or 1) == 1:
+            adjustment, receipt = agent.ask(
+                "adjustment",
+                "planner",
+                prompts.adjustment_prompt(data),
+                lambda row: prompts.adjustment(data, row),
+                lambda row: cited(pre["sources"]),
+            )
+            data.update(adjustment=adjustment, adjustment_receipt=receipt)
 
         def assess(step, prompt):
             return agent.ask(
@@ -131,12 +141,14 @@ def compose(agent):
                 step,
                 prompt,
                 lambda row: prompts.review(
-                    row, data["kind"], pre["sources"], "preliminary"
+                    row, data["kind"], pre["sources"], "preliminary", data=data
                 ),
                 lambda row: cited({k: pre["sources"][k] for k in row["refs"]}),
             )
 
         approved = subject.checkpoint.get("approved_brief")
+        if approved and data.get("adjustment"):
+            approved = {**approved, "adjustment": data["adjustment"]}
         target = (
             approved["decision"].get("question")
             if approved
@@ -179,10 +191,18 @@ def compose(agent):
             tests = None
             issues = subject.checkpoint.get("revision_issues", [])
             notes = subject.checkpoint.get("feedback_for_revision")
-            if not issues:
+            if not issues and (data.get("advice") or {}).get("verdict") != "需考官决定":
                 notes = notes or data.get("advice")
             if resolved:
                 notes = {**(notes or {}), "source_clarification": resolved}
+            numbers = examples.targets(data, subject.checkpoint)
+            prepared = examples.prepare(agent, numbers) if numbers else None
+            if prepared and (notes or {}).get("stage", "").startswith(
+                ("draft", "examples")
+            ):
+                # Formatting advice from an interrupted turn cannot override
+                # the new, verified examples.
+                notes = None
             if not question and data["kind"] in ("feature_extension", "bug_fix"):
                 tests, tests_receipt = agent.ask(
                     "design_tests",
@@ -206,6 +226,9 @@ def compose(agent):
                 )
 
             def prepare(row):
+                row = prompts.question_patch(row, question)
+                if prepared:
+                    examples.attach(row, prepared, question)
                 if targets:
                     document, variants = prompts.measured_patches(
                         data, subject.files, targets, row, issues
@@ -227,11 +250,19 @@ def compose(agent):
                 "draft",
                 "author",
                 prompts.draft_prompt(
-                    data, question, notes, tests=tests, targets=targets
+                    data,
+                    question,
+                    notes,
+                    tests=tests,
+                    targets=targets,
+                    prepared=prepared,
                 ),
                 prepare,
                 lambda row: cited(row[0]["sources"]),
             )
+            data.pop("preparation", None)
+            if prepared:
+                data["preparation"] = prepared
             data.update(
                 document=result[0],
                 variants=result[1],
