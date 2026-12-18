@@ -11,6 +11,7 @@ from app.authoring import (
     agent,
     certificate,
     compiler,
+    dialogue,
     evidence,
     facts,
     prompts,
@@ -116,6 +117,53 @@ def material(kind="repository_understanding"):
 
 
 class QuestionEvidenceTest(unittest.TestCase):
+    def test_advice_separates_measured_results_from_predictions_and_private_trial_controls(
+        self,
+    ):
+        doc, behavior, answers, grid, review = material()
+        behavior["initial_expectations"] = {"private_case": ["earlier_wrong"]}
+        behavior["reconciliation"] = {"private_case": {"basis": "复跑结果一致"}}
+        public = dict(
+            review={"verdict": "通过", "contrast": {"basis": "not_for_advice"}},
+            behavior=behavior,
+            verification=dict(
+                questions=facts.summarize(
+                    doc, grid, answers, facts.assessments(doc, grid, review)
+                ),
+                contrast=review["probe"],
+            ),
+            trials=[
+                dict(
+                    sample="mistake",
+                    total=80,
+                    scores={"q1.result": 0},
+                    submission_id="private_receipt",
+                )
+            ],
+            trial_contrast=dict(criterion="q1.result"),
+            published_at=1,
+        )
+        original = copy.deepcopy(public)
+        result = dialogue.discussion_evidence(public)
+        self.assertEqual(public, original)
+        self.assertEqual(result["rechecked_cases"], ["private_case"])
+        self.assertEqual(
+            result["behavior"]["results"]["checks"][0]["actual"], [{"value": 2}]
+        )
+        self.assertEqual(
+            result["question_checks"]["q1"]["marks"]["result"],
+            review["q1"]["marks"]["m1"]["basis"],
+        )
+        self.assertEqual(result["isolated_trials"][0]["points"], 0)
+        for word in [
+            "must_not_hint",
+            "earlier_wrong",
+            "not_for_advice",
+            "private_receipt",
+            review["probe"]["mistake"],
+        ]:
+            self.assertNotIn(word, prompts.json_text(result))
+
     def test_minimal_pairs_change_only_one_graded_answer(self):
         for kind in ("repository_understanding", "code_review"):
             doc, _, _, grid, review = material(kind)

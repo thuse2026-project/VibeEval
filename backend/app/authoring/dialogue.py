@@ -80,12 +80,53 @@ def history(db, draft, *, current_only=False):
     ]
 
 
+def discussion_evidence(public):
+    """Project current facts for advice without replaying invalidated outputs.
+
+    The complete prediction history stays in the examiner's evidence panel.
+    An intentionally wrong trial variant must never become an example answer
+    in a subsequent edit. Do not forward grading receipts or candidate IDs.
+    """
+    behavior = dict(public.get("behavior") or {})
+    review = dict(public.get("review") or {})
+    review.pop("contrast", None)
+    behavior.pop("initial_expectations", None)
+    behavior.pop("predictions", None)
+    evidence = dict(behavior=behavior, review=review)
+    if behavior.get("reconciliation"):
+        evidence["rechecked_cases"] = list(behavior["reconciliation"])
+    if verification := public.get("verification"):
+        evidence["question_checks"] = {
+            key: {
+                "verdict": q["verdict"],
+                "basis": q["basis"],
+                "marks": {m: link["basis"] for m, link in q["marks"].items()},
+                **({"resolution": q["resolution"]} if q.get("resolution") else {}),
+            }
+            for key, q in verification["questions"].items()
+        }
+    if public.get("trials") and public.get("published_at"):
+        point = (public.get("trial_contrast") or {}).get("criterion")
+        evidence["isolated_trials"] = [
+            dict(
+                sample=t["sample"],
+                total=t["total"],
+                criterion=point,
+                points=(t.get("scores") or {}).get(point),
+            )
+            for t in public["trials"]
+        ]
+    return evidence
+
+
 def context(db, draft):
     recent = history(db, draft, current_only=True)
     # The same revision can be checked again. A previously approved report
     # does not describe the current state if that new attempt has failed.
     proof = (
-        records.proof_for(db, draft, "validation")
+        records.proof_for(
+            db, draft, "publication" if draft.status == "published" else "validation"
+        )
         if draft.status in ("review", "blocked", "published")
         else None
     )
@@ -108,8 +149,7 @@ def context(db, draft):
             interruption["feedback"] = note[:1600]
     evidence = None
     if proof and digest(proof.evidence) == proof.evidence_hash:
-        public = proof.evidence["public"]
-        evidence = {k: public[k] for k in ("review", "behavior") if k in public}
+        evidence = discussion_evidence(proof.evidence["public"])
     return dict(
         recent=[
             dict(
@@ -161,6 +201,8 @@ def discuss(agent):
 recent 是尚未采纳的讨论，不能替代已确认需求。evidence 仅含当前已有的核验记录，空时不能声称验证过。
 interruption 是本版最近一次未完成的操作。问到进度时用考官易懂的话说明当前停在哪里、哪些已保留、能否按原要求继续。只解释反馈，不自行执行或声称已修好。
 明确区分草稿预期、独立预测、固定源码运行结果和审核意见。证据不足要指出。
+document 中 expected 是本版草稿预期。behavior.results.checks[].actual 为固定源码实测。rechecked_cases 是初次盲推与实测有分歧、重新核验过的用例，原预测在工作台的验证与审核中查看，不猜测旧值。
+question_checks 是逐问审核者的判断和评分依据。isolated_trials 仅指入库时的隔离试考，不能当成实际考生成绩。没有相应证据时不要宣称试考或入库已通过。
 普通咨询、质疑和假设讨论只解释，change 和 question 均为 null。明确希望修订时，在 change 中提供一条
 可单独确认执行的具体改稿要求（保留用户的限定，含需同步修改的评分与核验），仅改一问必须用 question 指定题号，
 整题调整用 null。原话中明确的数量、值、分配和排除项必须严格保留，不得扩大成备选范围。建议只说明必要变更。
