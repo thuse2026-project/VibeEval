@@ -613,10 +613,14 @@ def enqueue(db, owner, task, key, body):
     check(not body.auto_repair or action == "draft", "请在确认方案或修订时授权", 422)
     if body.require_checks:
         check(
-            action == "draft"
+            (
+                action == "draft"
+                or (action == "plan" and message and data.get("proposal"))
+            )
             and not body.resume_id
             and not body.question
-            and data["kind"] == "repository_understanding",
+            and data["kind"] == "repository_understanding"
+            and any(preflight.editable(path) for path in data["scope"]["files"]),
             "逐问实测需要确认整道仓库理解题",
             422,
         )
@@ -710,6 +714,10 @@ def enqueue(db, owner, task, key, body):
     )
     check(not body.question or action == "draft", "请在修订草稿时选择小问", 422)
     if action == "plan" and message:
+        if body.require_checks:
+            data["requested_checks"] = True
+        else:
+            data.pop("requested_checks", None)
         data["conversation"].append({"role": "examiner", "text": message})
         check(
             len(data["conversation"]) <= 80,
@@ -766,7 +774,11 @@ def enqueue(db, owner, task, key, body):
             or (
                 "沿用已确认的要求，根据验证反馈修订并复验。"
                 if body.auto_repair and data.get("document")
-                else "采用当前建议"
+                else (
+                    "保留原考点，五问均在固定源码上实测。"
+                    if body.require_checks
+                    else "采用当前建议"
+                )
             ),
         )
         check(
@@ -783,7 +795,12 @@ def enqueue(db, owner, task, key, body):
             )
         ):
             decision["require_checks"] = True
-        if "check_questions" in data["proposal"]:
+        if (
+            decision.get("require_checks")
+            and data["kind"] == "repository_understanding"
+        ):
+            decision["check_questions"] = list(range(1, 6))
+        elif "check_questions" in data["proposal"]:
             decision["check_questions"] = list(data["proposal"]["check_questions"])
         if body.question:
             decision["question"] = body.question
@@ -796,14 +813,15 @@ def enqueue(db, owner, task, key, body):
             decision["discussion_id"] = body.discussion_id
         if suggestion:
             decision["suggestion"] = suggestion
-        data.pop("amendment_outline", None)
         if replacement:
+            data.pop("amendment_outline", None)
             decision["replanned"] = True
             data.pop("adjustment", None)
             data.pop("adjustment_receipt", None)
             feedback = None
             draft.session = {}
         elif message and data["proposal"].get("outline"):
+            data.pop("amendment_outline", None)
             decision["amend"] = True
             if not body.question:
                 data["amendment_outline"] = list(
@@ -1150,7 +1168,7 @@ def validation_issues(db, draft, snapshot):
 
 def current(db, draft):
     from app.authoring.dialogue import history
-    from app.authoring.prompts import requirements
+    from app.authoring.prompts import legacy_check_request, requirements
 
     latest = db.scalar(recent_work(draft.task_id, draft.item_key).limit(1))
     snapshot = get_snapshot(db, draft)
@@ -1178,6 +1196,7 @@ def current(db, draft):
         "automatic": True,
         "discussions": history(db, draft),
         "requirements": requirements(snapshot),
+        "retain_original_topics": legacy_check_request(snapshot),
         "draft_count": sum(
             v.reason in ("draft", "auto", "edit")
             and v.has_document

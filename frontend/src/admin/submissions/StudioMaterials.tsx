@@ -4,7 +4,7 @@ import { renderMarkdown } from '../../shared/markdown';
 import { ApiError } from '../../shared/api';
 import { minute } from './roomModel';
 import { Outline } from './StudioDiscussion';
-import { samples, short, studioRequest, type Content, type Detail, type Line, type Proof, type Review, type Save } from './studioModel';
+import { confirmedPlan, samples, short, studioRequest, type Content, type Detail, type Line, type Proof, type Review, type Save } from './studioModel';
 
 const tabs = { public: '考生预览', marking: '私有评分', verify: '验证与审核', sources: '源码依据', history: '修订' };
 type Tab = keyof typeof tabs;
@@ -302,7 +302,7 @@ export default function StudioMaterials({ item, save, disabled, edit, expire, al
   const { view, change } = useMaterialView(item);
   const { tab } = view;
   const data = item.content;
-  const plan = !data.document && data.proposal && { ...data.proposal, ...data.adjustment };
+  const plan = !data.document && confirmedPlan(item);
   return <section className="studio-panel studio-materials">
     <header className="studio-row">
       <h2>题目材料 <small>{data.document ? item.draft_count ? `已出稿 ${item.draft_count} 次` : '当前稿' : '待起草'}</small></h2>
@@ -314,7 +314,8 @@ export default function StudioMaterials({ item, save, disabled, edit, expire, al
     </div>
     <div className="studio-panel-body" key={tab}>
       {tab === 'public' && (plan ? <>
-        {data.decision && <p className="studio-note studio-preline">最新要求 · {data.decision.text}</p>}
+        {data.decision && <p className="studio-note studio-preline">{item.retain_original_topics
+          ? '已保留原提纲，五问均用固定源码实测。' : '最新要求 · ' + data.decision.text}</p>}
         {data.decision?.amend && data.decision.approved_revision === item.revision ? <>
           <p>正在按最新要求调整原提纲。未提到的要求会继续保留。</p>
           <details><summary>查看调整前的方案</summary><Outline plan={plan} all={data.decision?.require_checks} /></details>

@@ -345,7 +345,15 @@ test('a runnable reading plan can require checks for static topics without rewri
   await button('确认并按新要求命题').click();
   await expect.poll(() => posts.length).toBe(1);
   expect(posts[0]).toMatchObject({ action: 'draft', require_checks: true, auto_repair: true, confirm: true, decision_id: 'first-plan' });
-  expect(posts[0].message).toContain('保留每问一次调用');
+  expect(posts[0].message).toBe('保留每问一次调用');
+  await button('先重新讨论方案').click();
+  await expect.poll(() => posts.length).toBe(2);
+  expect(posts[1]).toMatchObject({ action: 'plan', require_checks: true, message: '保留每问一次调用' });
+  await editor.clear();
+  await button('确认方案并自动命题').click();
+  await expect.poll(() => posts.length).toBe(3);
+  expect(posts[2]).toMatchObject({ action: 'draft', require_checks: true });
+  expect(posts[2].message || '').toBe('');
 });
 
 test('new studio keeps a certified version during discussion and scopes any accepted change', async ({ page }) => {

@@ -120,6 +120,7 @@ def cases(data, files, number, value):
     if problems:
         raise ValueError("。".join(problems))
     constraints.check_examples(data, number, result)
+    prompts.check_topic(data, files, number, result)
     return result
 
 

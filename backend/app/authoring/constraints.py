@@ -163,6 +163,37 @@ def check_examples(data, number, cases):
         require_size(number, rule["input_list_length"], input_sizes(cases), "用例输入")
 
 
+def check_entry(number, topic, files, cases):
+    """Only enforce a single named module function in a behavior question.
+
+    Alternatives, internal calls and implementation details need a reviewer.
+    Match module definitions, never import or run the repository here.
+    """
+    if not re.search(r"行为|结果|返回|输出|执行|运行|实测|调用", topic) or re.search(
+        r"不|无需|无须|避免|排除|或|可选|例如|间接|内部|实现|通过其他|任选", topic
+    ):
+        return
+    names = set(
+        re.findall(r"(?<![\w])([a-zA-Z][a-zA-Z0-9_]+)(?![\w])", topic, re.ASCII)
+    )
+    if not names:
+        return
+    targets = set()
+    for path, text in files.items():
+        if not path.endswith(".py") or path.startswith("tests/"):
+            continue
+        mod = path[:-3].replace("/", ".").removesuffix(".__init__")
+        for name in re.findall(r"^def ([A-Za-z]\w*)\s*\(", text, re.M):
+            if name in names:
+                targets.add(f"{mod}.{name}")
+    if len(targets) == 1 and not any(
+        step.target in targets for case in cases for step in case.steps
+    ):
+        raise ValueError(
+            f"第 {number} 问只改变验证方式。请保留原提纲的输入场景，直接调用 {next(iter(targets))} 核对行为。"
+        )
+
+
 def check_document(data, doc):
     for number, question in enumerate(doc.questions, 1):
         rule = for_question(data, number)

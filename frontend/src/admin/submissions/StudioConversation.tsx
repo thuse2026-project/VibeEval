@@ -4,7 +4,7 @@ import { renderMarkdown } from '../../shared/markdown';
 import { DiscussionComposer, DiscussionThread, Outline } from './StudioDiscussion';
 import { bankUrl, composeUrl, roomsPath } from './paperDraft';
 import { minute } from './roomModel';
-import { actionHint, errorText, isCode, offerBlob, samples, short, stepLabel,
+import { actionHint, confirmedPlan, errorText, isCode, offerBlob, samples, short, stepLabel,
   type Detail, type Progress, type Run, type Save, type Submit } from './studioModel';
 
 function progressLabel(step: string, data?: Run['progress']) {
@@ -124,7 +124,7 @@ type Props = {
 
 export default function StudioConversation({ item, readOnly, active, events, pending, run, cancel, save, revise, returnTo, local, download, allChecks, setAllChecks }: Props) {
   const data = item.content;
-  const proposed = data.proposal && { ...data.proposal, ...data.adjustment };
+  const proposed = confirmedPlan(item);
   const [message, setMessage] = useState('');
   const [partChoice, setPart] = useState('');
   const [editing, setEditing] = useState(false);
@@ -159,9 +159,8 @@ export default function StudioConversation({ item, readOnly, active, events, pen
     data.scope?.files.some(p => p.endsWith('.py') && !p.startsWith('tests/'));
   const staticTopics = runnable && item.stage === 'waiting' && !data.document && !resume && !data.decision &&
     proposed.outline?.length ? Object.keys(proposed.static ?? {}) : [];
-  const supplement = staticTopics.length && allChecks ?
-    '请保留方案的考点，为原定静态审阅的第 ' + staticTopics.join('、') + ' 问也设计可运行的例子，在固定源码上逐问实测。' : '';
-  const messageLimit = supplement ? 5999 - supplement.length : 6000;
+  const verifyEveryQuestion = staticTopics.length > 0 && allChecks;
+  const messageLimit = 6000;
   const offerChecks = runnable && missing.length > 0 && !message.trim() &&
     resume?.action === 'validate' && !resume.question;
   const checks = failed ? item.validation_issues ?? [] : [];
@@ -180,13 +179,13 @@ export default function StudioConversation({ item, readOnly, active, events, pen
   async function compose(draft: boolean) {
     const body = resumePart && draft
       ? `继续上次中断的修订，仅处理第 ${part} 问。若有实测差异，保留原调用，核对固定源码并同步修正检查预期、参考答案、评分点和试考作答。`
-      : [supplement, message.trim()].filter(Boolean).join('\n');
+      : message.trim();
     if (draft && proposed) {
       if (await run({ action: 'draft', confirm: true, decision_id: proposed.id, message: body,
-        ...(supplement && { require_checks: true }),
+        ...(verifyEveryQuestion && { require_checks: true }),
         ...((repair || item.automatic) && { auto_repair: true }),
         ...(part !== 'all' && { question: Number(part) }) })) setMessage('');
-    } else if (await run({ action: 'plan', message: body })) setMessage('');
+    } else if (await run({ action: 'plan', message: body, ...(verifyEveryQuestion && { require_checks: true }) })) setMessage('');
   }
 
   function addChecks() {
@@ -332,7 +331,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
       {staticTopics.length > 0 && <label className="studio-consent">
         <input type="checkbox" checked={allChecks} disabled={busy} onChange={e => setAllChecks(e.target.checked)} />
         <span>第 {staticTopics.join('、')} 问也用固定源码实测
-          <small>{allChecks ? '确认后会为五问分别设计并实际运行用例。' : '当前建议只做源码审阅，可改为逐问实测。'}</small>
+          <small>{allChecks ? '保留原考点，五问分别设计用例并实际运行。' : '这些小问原计划只读源码。勾选后会保留考点，增加实测。'}</small>
         </span>
       </label>}
       <label>
@@ -343,7 +342,6 @@ export default function StudioConversation({ item, readOnly, active, events, pen
             '留空沿用原要求。也可以写下新的考点、难度或限制，Agent 会结合验证反馈修订。' : interrupted && !checks.length ?
             '可在下方选择小问，继续上次修订。也可以在这里补充新的要求。' : actionHint(item)} />
       </label>
-      {message.length > messageLimit && <small role="alert">勾选实测后还需缩短 {message.length - messageLimit} 个字。</small>}
       {proposed && item.automatic && !resume && !repair && <small>确认后自动起草、验证和审核，最多 3 轮。可随时暂停修改，入库前由你确认。</small>}
       {repair && !resume && <small>{atLimit ? '已达本次修订上限。' : '已停下，等待你确认。'}点击后最多修订和复验 {item.repair_limit} 轮，可随时暂停。通过后由你确认入库。</small>}
       <div className="studio-actions">

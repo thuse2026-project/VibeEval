@@ -246,6 +246,64 @@ class PreparedTests(unittest.TestCase):
         self.assertIn('"丙"', rendered)
         self.assertEqual(self.data["proposal"]["outline"], list("甲乙丙丁戊"))
 
+    def test_verification_option_is_not_a_topic_edit_even_after_old_acknowledgement(
+        self,
+    ):
+        data = self.data
+        original = "核对 cart_total 对组合订单的返回结果"
+        data["proposal"].update(static={"2": "只读推断"}, check_questions=[1, 3, 4, 5])
+        data["proposal"]["outline"][1] = original
+        data["decision"].update(require_checks=True, check_questions=[1, 3, 4, 5])
+        msg = "请保留方案的考点，为原定静态审阅的第 2 问也设计可运行的例子，在固定源码上逐问实测。"
+        data["conversation"] = [
+            dict(role="agent", text="提议"),
+            dict(role="examiner", text=msg),
+            dict(role="reviewer", text="需要核实"),
+            dict(role="examiner", text="采用当前建议", acknowledgement=True),
+        ]
+        data["adjustment"] = dict(outline=list("甲误丙丁戊"), summary="无关内容")
+        saved = deepcopy(data)
+        context = prompts.context(data)
+        self.assertEqual(context["proposal"]["outline"][1], original)
+        self.assertEqual(context["proposal"]["static"], {})
+        self.assertEqual(context["decision"]["check_questions"], [1, 2, 3, 4, 5])
+        for text in (
+            prompts.adjustment_prompt(data),
+            prompts.review_prompt(data, "preliminary"),
+            examples.request(data, [2]),
+            prompts.draft_prompt(data, None),
+        ):
+            self.assertIn(original, text)
+            self.assertNotIn("无关内容", text)
+        self.assertEqual(data, saved)
+        files = {"shop.py": "def cart_total(x): return x\ndef lookup(x): return x"}
+        with self.assertRaisesRegex(ValueError, "cart_total"):
+            examples.cases(
+                data, files, 2, dict(name="查询", lines=["shop.lookup(3) == 3"])
+            )
+        examples.cases(
+            data, files, 2, dict(name="合并", lines=["shop.cart_total(3) == 3"])
+        )
+        data["conversation"][1]["text"] += "\n改成查商品即可"
+        self.assertFalse(prompts.legacy_check_request(data))
+        self.assertEqual(prompts.active_plan(data)["outline"][1], "误")
+        self.assertIn(original, prompts.review_prompt(data, "preliminary"))
+        examples.cases(data, files, 2, dict(name="查询", lines=["shop.lookup(3) == 3"]))
+
+    def test_coverage_guard_does_not_guess_an_entry_for_an_ambiguous_topic(self):
+        files = {"shop.py": "def read_cart(x): pass\ndef write_cart(x): pass"}
+        for title in (
+            "不调用 read_cart",
+            "分析 read_cart 内部实现",
+            "调用 read_cart 或 write_cart",
+            "比较 read_cart 与 write_cart 的结果",
+            "验证常规订单结果",
+        ):
+            constraints.check_entry(1, title, files, [])
+        constraints.check_entry(
+            1, "查看 read_cart 结果", {**files, "other.py": files["shop.py"]}, []
+        )
+
     def test_review_sees_what_changed_and_clarifies_the_examples(self):
         data = self.data
         data["decision"].update(id="approved", amend=True, text="只保留后一项")

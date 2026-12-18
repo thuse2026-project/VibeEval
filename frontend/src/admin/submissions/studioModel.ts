@@ -68,7 +68,7 @@ export type Proof = {
       reconciliation?: Record<string, { citation: Line; basis: string }> };
 };
 export type Detail = Item & {
-  automatic?: boolean; draft_count?: number;
+  automatic?: boolean; draft_count?: number; retain_original_topics?: boolean;
   discussions?: Discussion[]; requirements?: string[];
   repair_limit?: number;
   content: Content; sequence: number; release_enabled?: boolean; feedback?: string; job: Run | null; proof?: Proof;
@@ -76,6 +76,10 @@ export type Detail = Item & {
   preview?: Record<string, { title: string; body: string; id: string }[]>;
   history: { revision: number; reason: string; created_at: number; digest: string }[];
 };
+export function confirmedPlan(item: Detail) {
+  const { proposal, adjustment } = item.content;
+  return proposal && (item.retain_original_topics ? proposal : { ...proposal, ...adjustment });
+}
 export type Progress = {
   sequence: number; item_key: string; kind: string; job_id: string | null; created_at: number;
   data: { step?: string; tool?: string; target?: string; sample?: string; sample_index?: string; code?: string; action?: string };

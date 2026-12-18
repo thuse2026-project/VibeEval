@@ -26,7 +26,7 @@ def workspace(material):
     data = material.data
     doc = Draft.model_validate(data["document"])
     try:
-        prompts.require_coverage(data, doc)
+        prompts.require_coverage(data, doc, material.files)
     except ValueError as exc:
         raise Rejected("MATERIALS", str(exc)) from None
     if (

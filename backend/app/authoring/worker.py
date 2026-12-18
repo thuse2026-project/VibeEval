@@ -108,6 +108,7 @@ def compose(agent):
             plan_receipt=receipt,
         )
         data.pop("control_receipts", None)
+        data.pop("requested_checks", None)
         data.pop("previous_plan", None)
         data.pop("adjustment", None)
         data.pop("adjustment_receipt", None)
@@ -128,7 +129,13 @@ def compose(agent):
     else:
         pre = data["proposal"]
         decision = data["decision"]
-        if decision.get("amend") and (subject.checkpoint.get("cycle") or 1) == 1:
+        if prompts.legacy_check_request(data):
+            # Do not replay a stale paraphrase in place of the approved topics.
+            # The immutable input revision is retained. Only a new result can
+            # persist the corrected interpretation.
+            data.pop("adjustment", None)
+            data.pop("adjustment_receipt", None)
+        elif decision.get("amend") and (subject.checkpoint.get("cycle") or 1) == 1:
             adjustment = prompts.scoped_adjustment(data)
             if adjustment:
                 data.pop("adjustment_receipt", None)
@@ -209,9 +216,12 @@ def compose(agent):
             if prepared and (notes or {}).get("stage", "").startswith(
                 ("draft", "examples")
             ):
-                # Formatting advice from an interrupted turn cannot override
-                # the new, verified examples.
-                notes = None
+                # Keep the diagnostics separate from editorial decisions. The
+                # previous failure is not authority to change checked examples.
+                notes = {
+                    **(data.get("advice") or {}),
+                    "technical": notes.get("issues", []),
+                }
             if not question and data["kind"] in ("feature_extension", "bug_fix"):
                 tests, tests_receipt = agent.ask(
                     "design_tests",

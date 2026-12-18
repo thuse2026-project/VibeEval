@@ -1064,6 +1064,47 @@ class StudioTests(unittest.TestCase):
         prompts.require_coverage(data, doc)
         new.fail("BUDGET")
 
+    def test_coverage_confirmation_does_not_trigger_a_generative_rewrite(self):
+        self.create()
+        with self.factory.begin() as db:
+            draft = records.get_draft(db, self.task, "q1")
+            data = records.get_snapshot(db, draft)
+            data["proposal"] = prompts.plan(
+                data,
+                FILES,
+                dict(
+                    title="起点",
+                    kind=draft.kind,
+                    summary="按项核实",
+                    suggestion="验证调用",
+                    audience="新同事",
+                    difficulty="普通",
+                    outline=list("甲乙丙丁戊"),
+                    static={"2": "原为静态分析"},
+                    sources=dict(src=dict(path="src/math.py", start=1, end=2)),
+                ),
+                online=True,
+            )
+            records.save_revision(db, draft, data, "waiting", "plan", write_key=key())
+        body = dict(
+            action="draft",
+            revision=2,
+            confirm=True,
+            decision_id=data["proposal"]["id"],
+            request_key=key(),
+            auto_repair=True,
+            require_checks=True,
+        )
+        self.client.post(self.q + "/runs", json=body).raise_for_status()
+        lease = jobs.claim(self.factory)
+        latest = agent.inputs(lease).data
+        self.assertNotIn("amend", latest["decision"])
+        self.assertEqual(latest["decision"]["check_questions"], [1, 2, 3, 4, 5])
+        self.assertEqual(sorted(prompts.required_checks(latest)), [1, 2, 3, 4, 5])
+        self.assertEqual(prompts.requirements(latest), [])
+        self.assertEqual(latest["proposal"], data["proposal"])
+        lease.fail("BUDGET")
+
     def test_initial_decision_required_stops_chain(self):
         lease = self.confirm_plan()
         self.assertEqual(self.compose_initial(lease, "需考官决定"), 1)
