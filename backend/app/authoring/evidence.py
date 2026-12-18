@@ -76,8 +76,19 @@ def separate(data, behavior, proof, final):
 
 
 def presentation(doc, grid, proof):
+    contrast = proof["audit"]["result"].get("probe")
     return dict(
         protocol=facts.PROTOCOL,
+        contrast=(
+            dict(
+                **contrast,
+                anchor=grid["questions"][contrast["question"]]["marks"][
+                    contrast["mark"]
+                ]["anchor"],
+            )
+            if contrast
+            else None
+        ),
         models={k: proof[k]["receipt"]["model"] for k in ("solve", "audit")},
         reused=[k for k in ("solve", "audit") if proof[k].get("reused_from")],
         questions=facts.summarize(

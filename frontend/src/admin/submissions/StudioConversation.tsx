@@ -23,15 +23,15 @@ function LiveProgress({ job, events, cancel, pending, kind }: { job: Run; events
   const step = latest?.data.step ?? job.step;
   const unit = latest?.data ?? job.progress;
   const release = job.action === 'release';
-  const trials = isCode(kind) ? ['reference'] : ['reference', 'partial', 'blank'];
+  const trials = isCode(kind) ? ['reference'] : ['reference', 'partial', 'blank', 'equivalent', 'mistake'];
   const sample = trials.indexOf(unit?.sample ?? '');
   const phase = step.replace(/(_repair)+$/, '');
   const repairing = (job.repair_cycle ?? 0) > 1;
   const writing = !repairing ? '起草题目与评分细则' : job.question ? '修订第 ' + job.question + ' 问及相关材料' : '按核验反馈修订';
-  const stages = ['核对方案', writing, '验证源码与答案', '独立审核交付材料', '打包并等待确认'];
+  const stages = ['核对方案', writing, '验证源码与答案', '独立解题与逐问审核', '整题复审与打包'];
   const position = job.action === 'draft'
     ? ['draft', 'solutions', 'design_tests', 'examples', 'probe', 'reuse_examples', 'reuse_draft'].includes(phase) ? 1 : 0
-    : phase === 'package' ? 4 : phase === 'final' ? 3 : 2;
+    : ['final', 'package'].includes(phase) ? 4 : ['solve', 'audit', 'reuse_solve', 'reuse_audit'].includes(phase) ? 3 : 2;
   const automatic = !!job.repair_cycle;
   const queued = job.status === 'queued' && (!latest || latest.data.step?.startsWith('auto_'));
   const headline = queued ? (job.action === 'validate' ? '排队等待验证' : '任务已排队')
@@ -88,7 +88,9 @@ function Completion({ item }: { item: Detail }) {
   const topics = decision?.amend ? adjustment?.outline : undefined;
   const disagreements = behavior.mode === 'observations' ? Object.keys(behavior.reconciliation ?? {}).length : 0;
   const covered = document.questions.filter(q => q.checks?.length).length;
+  const reviewed = Object.values(item.proof?.verification?.questions ?? {});
   return <div className="studio-completion">
+    {!!reviewed.length && <p>已按考生材料独立解答 {reviewed.length} 问，逐项核对 {reviewed.reduce((n, q) => n + Object.keys(q.marks).length, 0)} 个评分点。</p>}
     {behavior.mode === 'observations' ? <>
       <p>已在固定源码上运行 {behavior.results.checks.length} 条用例，覆盖 {covered} / {document.questions.length} 问。</p>
       {disagreements > 0 && <p>其中 {disagreements} 条最初的独立推演与实测不符，已复跑并核对源码。可在“验证与审核”查看依据。</p>}
@@ -330,7 +332,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
             <li key={i}>{q.title}</li>)}</ol>}
           {editing ? <p>修改后会重新验证，当前版本的入库确认不会沿用。</p> : item.release_enabled === false ? <p>此题型的试考发布暂未开放，可以保留本版和验证结果。</p> : chat && !checking ?
             <p>可继续交流或修改。请核对材料后再开始试考。</p> : <>
-          <p>确认后先隔离试考，用真实评分服务检查示例答卷。通过后将这一版写入私有题库。</p>
+          <p>{item.proof.verification?.contrast ? '将用五份答卷隔离试考，检查评分能否识别等义改写和关键误解。' : '确认后先隔离试考，用真实评分服务检查示例答卷。'}全部通过后将这一版写入私有题库。</p>
           <label className="studio-consent">
             <input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />
             <span>我已核对当前题面、源码、权限和私有评分材料。<small>验证凭据 {short(item.proof.hash)}</small></span>

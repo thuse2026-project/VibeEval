@@ -55,15 +55,29 @@ export type Content = {
   document: Document | null; variants: Variants; preliminary?: Review;
   conversation: { role: string; text: string }[]; original?: { item_key: string; markdown: string };
 };
+export type QuestionEvidence = {
+  independent: { answer: string; gap: string; evidence: Line };
+  verdict: '一致' | '独立解有误' | '需修订'; basis: string;
+  marks: Record<string, { basis: string; items: string[]; refs: string[]; points: number }>;
+  reference: Record<string, string>; sample: Record<string, string>;
+  observations: Record<string, { case: string; position: number; actual: unknown }>;
+};
+export type CallEvidence = { step: number; lines: Record<string, number[]>;
+  arguments: Record<string, { changed: boolean; returned: boolean }> };
 export type Proof = {
   hash: string; image: string; release_hash: string; review: Review; question_version_id?: string;
+  verification?: { models: { solve: string; audit: string }; reused: string[];
+    questions: Record<string, QuestionEvidence>;
+    contrast?: { question: string; anchor: string; before: string; equivalent: string; mistake: string; basis: string } | null };
+  trial_contrast?: { criterion: string; maximum: number } | null;
   citations?: Record<string, { citation: Line; basis: string }>;
   published_at?: number; trials?: { sample: string; answers: number; total: number; objective: number | null;
-    process: number | null; receipt: string; locked: boolean; rule: string; public_tests: number[] }[];
+    process: number | null; receipt: string; locked: boolean; rule: string; public_tests: number[]; scores?: Record<string, number> }[];
   behavior: { mode: 'static'; note: string } |
     { mode: 'controls'; results: { score: number; observations?: Record<string, unknown>; groups: { key: string; passed: boolean; score: number; max: number; name: string }[] }[] } |
     { mode: 'observations'; results: { checks: { key: string; actual: unknown[]; matches: boolean }[] };
       predictions?: Record<string, unknown[]>;
+      execution?: Record<string, CallEvidence[]>;
       initial_expectations?: Record<string, unknown[]>;
       transitions?: Record<string, { step: number; call: string; input: string; parameter: string;
         after_line: [number, string][]; changed_by?: Record<string, string>; return_line: number; returned?: string;
@@ -118,13 +132,16 @@ export const steps: Record<string, string> = {
   controls: '运行基线、部分实现和参考实现', blind: '独立推演源码行为', observe: '执行核验并比对结果',
   repeat: '再次运行有分歧的用例', reconcile: '结合两次实测复核源码',
   reuse_blind: '核对本版已记录的独立推演',
+  execution: '复跑用例，核对执行位置与参数变化',
+  solve: '仅按考生材料独立解题', audit: '逐问核对答案、实测与每个评分点',
+  reuse_solve: '考生材料未变，已核对原独立作答', reuse_audit: '已核对相同材料的逐问审核记录',
   reuse_reconciliation: '复跑结果一致，已核对本版分歧复核记录',
   reuse_preliminary: '已核对本版通过的方案审核记录',
   final: '独立审核交付材料', package: '按原 Skill 打包', approval: '核对确认版本',
   admission: '准备独立试考', trial: '试考作答与封卷', grading: '评分、复核与成绩回查', publication: '写入版本归档',
   done: '已完成', cancelled: '已暂停',
 };
-export const samples: Record<string, string> = { reference: '参考答案', partial: '部分答案', blank: '空卷' };
+export const samples: Record<string, string> = { reference: '参考答案', partial: '部分答案', blank: '空卷', equivalent: '等义改写', mistake: '易错答案' };
 export function stepLabel(step: string) {
   if (step.endsWith('_repair')) return '补充核对 · ' + (steps[step.replace(/(_repair)+$/, '')] || '返回格式');
   return steps[step] || step;
@@ -138,6 +155,10 @@ const errors: Record<string, string> = {
   MODEL_LIMIT: '模型服务限流，稍后可以继续。', MODEL_UNAVAILABLE: '上次模型请求未完成。服务恢复后可按原要求继续。',
   MODEL_QUOTA: '模型服务的可用额度已耗尽。请联系管理员补充额度，再按原要求继续。重复点击无法恢复额度。',
   MODEL_FORBIDDEN: '模型服务拒绝了请求。请联系管理员检查访问权限和调用限制。',
+  MODEL_MISMATCH: '模型服务返回了与本环节不符的模型。请联系管理员核对配置后继续。',
+  CONTRAST: '两次审核对评分边界的判断有分歧。草稿已保存，可以继续核对，或修改给分条件后重新验证。',
+  TRIAL_CONTRAST: '试考未能按预期区分等义表达与关键误解。尚未入库，请核对相关评分点并修订。',
+  TRIAL_FAILED: '试考没有通过，题目未入库。请根据下方说明核对材料或评分结果。',
   MODEL_CONFIGURATION: '命题服务的模型配置不完整，请联系管理员。', NO_COMPLETION: '模型没有完成本轮，可以从已保存的版本继续。',
   INTERRUPTED: '会话中断，平台没有重复发送未确认的请求。可以手动继续。',
   TIMEOUT: '本轮运行超时，草稿已保留。', STALE_APPROVAL: '确认的版本已过期，请重新验证。',

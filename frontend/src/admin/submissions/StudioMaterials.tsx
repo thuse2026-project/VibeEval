@@ -4,6 +4,7 @@ import { renderMarkdown } from '../../shared/markdown';
 import { ApiError } from '../../shared/api';
 import { minute } from './roomModel';
 import { Outline } from './StudioDiscussion';
+import { ContrastReview, ExecutionTrace, FactReview } from './StudioFacts';
 import { confirmedPlan, samples, short, studioRequest, type Content, type Detail, type Line, type Proof, type Review, type Save } from './studioModel';
 
 const tabs = { public: '考生预览', marking: '私有评分', verify: '验证与审核', sources: '源码依据', history: '修订' };
@@ -17,7 +18,10 @@ function useMaterialView(item: Detail) {
   const version = [item.revision, item.digest, item.proof?.hash].join('/');
   const [view, set] = useState<View>(() => {
     const verify = item.proof && (!item.discussions || item.proof.trials || item.stage === 'blocked');
-    const initial: View = { tab: verify ? 'verify' : 'public', second: false, index: 0 };
+    const scopeOnly = item.content.scope && !item.content.proposal && !item.content.document;
+    const unresolved = item.content.document?.questions.findIndex((_, i) =>
+      item.proof?.verification?.questions['q' + (i + 1)]?.verdict === '需修订') ?? -1;
+    const initial: View = { tab: verify ? 'verify' : scopeOnly ? 'sources' : 'public', second: false, index: Math.max(0, unresolved) };
     try {
       const saved = JSON.parse(sessionStorage.getItem(key) || 'null');
       if (saved?.version === version && item.preview && item.content.document &&
@@ -124,10 +128,10 @@ export function ReviewRecord({ title, review }: { title: string; review: Review 
     <h3>{title}<span>{review.verdict}</span></h3>
     <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(review.conclusion, true)} />
     {review.issues.length > 0 && <ul>{review.issues.map((issue, i) => <li key={i} className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(issue, true)} />)}</ul>}
-    <details><summary>已审核 {review.fields.length} 项 · 引用 {review.refs.length} 处源码</summary>
+    {!!review.fields.length && <details><summary>已审核 {review.fields.length} 项 · 引用 {review.refs.length} 处源码</summary>
       <small>{review.fields.map(field => fieldTitles[field] || field).join('、')}</small>
       <small>证据编号 {review.refs.join('、')}</small>
-    </details>
+    </details>}
   </section>;
 }
 
@@ -164,13 +168,14 @@ function UnresolvedChecks({ item }: { item: Detail }) {
   </section>;
 }
 
-function Evidence({ proof, content }: { proof: Proof; content: Content }) {
+function Evidence({ proof, content, index, select }: { proof: Proof; content: Content; index: number; select: (i: number) => void }) {
   const behavior = proof.behavior;
   const checks = content.document?.questions.flatMap((q, i) =>
     q.checks.map(c => ({ ...c, question: i + 1 }))) ?? [];
   const staticQuestions = content.document?.questions.flatMap((q, i) => q.checks.length ? [] : [i + 1]) ?? [];
   return <>
-    <ReviewRecord title="交付前独立复审" review={proof.review} />
+    <ReviewRecord title={proof.review.fields.length ? '交付前独立复审' : '逐项审核未通过'} review={proof.review} />
+    <FactReview proof={proof} content={content} index={index} select={select} />
     {behavior.mode === 'static' ? <div className="studio-problem">{behavior.note}</div>
       : behavior.mode === 'observations' ? <section className="studio-review"><h3>源码行为实测 · {behavior.results.checks.length} 条</h3>
         <p>{behavior.reconciliation && Object.keys(behavior.reconciliation).length
@@ -182,7 +187,7 @@ function Evidence({ proof, content }: { proof: Proof; content: Content }) {
           const correction = behavior.reconciliation?.[c.key];
           const reference = correction ?? proof.citations?.[c.key];
           const trace = behavior.transitions?.[c.key];
-          return <details key={c.key} open><summary>{test && '第 ' + test.question + ' 问 · '}{test?.name ?? c.key}{correction && ' · 有分歧，已复核'}</summary>
+          return <details key={c.key} open={!proof.verification || test?.question === index + 1}><summary>{test && '第 ' + test.question + ' 问 · '}{test?.name ?? c.key}{correction && ' · 有分歧，已复核'}</summary>
             <dl className="studio-results">
               {behavior.initial_expectations?.[c.key] && outputs(behavior.initial_expectations[c.key]) !== outputs(test?.expected) &&
                 <><dt>起草前预判</dt><dd><code>{outputs(behavior.initial_expectations[c.key])}</code></dd></>}
@@ -190,6 +195,7 @@ function Evidence({ proof, content }: { proof: Proof; content: Content }) {
               <dt>独立推演</dt><dd><code>{outputs(behavior.predictions?.[c.key])}</code></dd>
               <dt>固定源码实测</dt><dd><code>{outputs(c.actual)}</code></dd>
             </dl>
+            <ExecutionTrace rows={behavior.execution?.[c.key]} />
             {!!trace?.length && <details className="studio-trace">
               <summary>查看调用过程 · {trace.length} 次</summary>
               <p>平台在独立环境重跑，全部输出与常规实测一致。下方列出首个字符串参数的变化和实际返回位置。</p>
@@ -234,6 +240,7 @@ function Evidence({ proof, content }: { proof: Proof; content: Content }) {
           {r.observations && <details><summary>实测输出</summary><pre>{pretty(r.observations)}</pre></details>}
         </details>)}
       </section>}
+    <ContrastReview proof={proof} />
     {!!proof.trials?.length && <section className="studio-review"><h3>试考回执</h3>
       {proof.trials.map(t => <details key={t.sample}>
         <summary>{samples[t.sample]} · {t.total} 分 · {t.locked ? '已锁定' : '待核实'}</summary>
@@ -253,7 +260,7 @@ function Sources({ item, expire }: { item: Detail; expire: () => void }) {
   const [error, setError] = useState('');
   const scope = item.content.scope!;
   const refs = item.content.document?.sources ?? item.content.proposal?.sources;
-  async function read(ref: Line) {
+  async function read(ref: Pick<Line, 'path' | 'start' | 'end'>) {
     setError('');
     try {
       const data = await studioRequest<{ content: string }>(item.task_id, '/sources/' + scope.id + '/file?path=' + encodeURIComponent(ref.path));
@@ -270,12 +277,19 @@ function Sources({ item, expire }: { item: Detail; expire: () => void }) {
     {error && <div role="alert">{error}</div>}
     {file && <div className="studio-code-view"><div className="studio-row"><code>{file.path}</code>
       <button onClick={() => setFile(undefined)}>收起</button></div>
-      <pre>{file.content.split(/\r?\n/).map((line, i) => i + 1 < file.start - 8 || i + 1 > file.end + 8 ? null :
-        <span key={i} data-hit={i + 1 >= file.start && i + 1 <= file.end}>{String(i + 1).padStart(4)} {line}{'\n'}</span>)}</pre>
+      <pre key={file.path + ':' + file.start}>{file.start === 0 ? file.content.split(/\r?\n/).map((line, i) => String(i + 1).padStart(4) + ' ' + line).join('\n') :
+        file.content.split(/\r?\n/).map((line, i) => i + 1 < file.start - 8 || i + 1 > file.end + 8 ? null :
+          <span key={i} data-hit={i + 1 >= file.start && i + 1 <= file.end}>{String(i + 1).padStart(4)} {line}{'\n'}</span>)}</pre>
     </div>}
+    <details open={!refs}><summary>考生可见的仓库文件 · {scope.files.length}</summary>
+      <div className="studio-scope-files">{scope.files.map(path => <button key={path} className="studio-text"
+        onClick={() => void read({ path, start: 0, end: 0 })}>
+        <code>{path}</code><small>{scope.writable.includes(path) ? '可编辑' : '只读'}</small>
+      </button>)}</div>
+    </details>
     {refs ? Object.entries(refs).map(([id, ref]) => <article key={id}>
       <button className="studio-text" onClick={() => void read(ref)}>{id} · {ref.path} L{ref.start}–{ref.end}</button>
-      <pre>{ref.quote}</pre></article>) : <p>分析后可查看逐条源码引用。</p>}
+      <pre>{ref.quote}</pre></article>) : <p className="studio-note">点击文件可先查看内容。Agent 只会阅读已选的源码，分析后会在这里列出命题依据。</p>}
     {item.content.original && <details><summary>原始题包 · {item.content.original.item_key}</summary><pre>{item.content.original.markdown}</pre></details>}
   </>;
 }
@@ -353,14 +367,15 @@ export default function StudioMaterials({ item, save, disabled, edit, expire, al
   const { tab } = view;
   const data = item.content;
   const plan = !data.document && confirmedPlan(item);
+  const scopeOnly = !data.document && !plan && !!data.scope;
   return <section className="studio-panel studio-materials">
     <header className="studio-row">
-      <h2>题目材料 <small>{data.document ? item.draft_count ? `已出稿 ${item.draft_count} 次` : '当前稿' : '待起草'}</small></h2>
+      <h2>题目材料 <small>{data.document ? item.draft_count ? `已出稿 ${item.draft_count} 次` : '当前稿' : scopeOnly ? '版本已固定' : '待起草'}</small></h2>
       {data.document && !disabled && <button className="studio-text" onClick={edit}><WorkspaceIcon name="edit" />编辑草稿</button>}
     </header>
     <div className="studio-tabs" role="group" aria-label="切换命题材料">
-      {(Object.keys(tabs) as Tab[]).filter(k => data.document || (k !== 'marking' && k !== 'verify')).map(k =>
-        <button key={k} aria-pressed={tab === k} onClick={() => change({ tab: k })}>{plan && k === 'public' ? '命题方案' : tabs[k]}</button>)}
+      {(Object.keys(tabs) as Tab[]).filter(k => data.document || (k !== 'marking' && k !== 'verify' && !(scopeOnly && k === 'public'))).map(k =>
+        <button key={k} aria-pressed={tab === k} onClick={() => change({ tab: k })}>{plan && k === 'public' ? '命题方案' : scopeOnly && k === 'sources' ? '源码范围' : tabs[k]}</button>)}
     </div>
     <div className="studio-panel-body" key={tab}>
       {tab === 'public' && (plan ? <>
@@ -380,7 +395,7 @@ export default function StudioMaterials({ item, save, disabled, edit, expire, al
           <p>确认方案后，按考生实际看到的阶段预览题面。</p></div></>)}
       {tab === 'marking' && (data.document ? <Rubric content={data} index={view.index} /> : <p>草稿生成后，可核对逐问评分项、参考结论和试考作答。</p>)}
       {tab === 'verify' && <>
-        {item.proof && <Evidence proof={item.proof} content={data} />}
+        {item.proof && <Evidence proof={item.proof} content={data} index={view.index} select={index => change({ index, second: true })} />}
         {!item.proof && !!item.disputed_checks?.length && <UnresolvedChecks item={item} />}
         {data.preliminary && <ReviewRecord title="起草前独立复审" review={data.preliminary} />}
         {!item.proof && !item.disputed_checks?.length && <p>当前修订尚未完成交付验证。修改后需要重新验证。</p>}

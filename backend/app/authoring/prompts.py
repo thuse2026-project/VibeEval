@@ -11,7 +11,14 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from app.authoring import alignment, compiler, constraints, sources, transitions
+from app.authoring import (
+    alignment,
+    compiler,
+    constraints,
+    execution,
+    sources,
+    transitions,
+)
 from app.authoring.corrections import DraftParts, Parts, TitlePart, question_parts
 from app.authoring.draft import (
     KIND_NAMES,
@@ -1314,6 +1321,9 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
                 ):
                     key = case["key"]
                     case["measured"] = measured[key]
+                    if key in facts.get("execution", {}):
+                        case["execution"] = facts["execution"][key]
+                        packet["execution_note"] = execution.GUIDE
                     if key in facts.get("transitions", {}):
                         case["transitions"] = facts["transitions"][key]
                         packet["transition_note"] = transitions.INSTRUCTION

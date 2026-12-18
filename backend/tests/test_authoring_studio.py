@@ -1597,6 +1597,7 @@ class StudioTests(unittest.TestCase):
 
         with (
             patch.object(validation.images, "create_image", return_value=image),
+            patch.object(validation.execution, "collect", return_value={}),
             patch.object(
                 validation.verification, "observations", return_value=report
             ) as observe,

@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from app.authoring import compiler, prompts, verification
+from app.authoring import compiler, execution, prompts, verification
 from app.authoring.corrections import Parts
 from app.authoring.draft import Detail, Strict
 from app.exam_flow.types import digest
@@ -136,6 +136,10 @@ def facts(doc, behavior, answers):
     actual = {}
     packet = dict(kind=doc.kind, first=doc.first, questions={})
     if checks:
+        if behavior.get("execution"):
+            if behavior.get("execution_driver") != digest(execution.DRIVER):
+                raise ValueError("补充核验程序已变更")
+            packet["execution_note"] = execution.GUIDE
         actual = {
             c.key: values
             for c, values, _ in verification.measured(checks, behavior["results"])
@@ -168,6 +172,7 @@ def facts(doc, behavior, answers):
                     case=c.key,
                     program=prompts.operations(c),
                     prints=ids,
+                    execution=behavior.get("execution", {}).get(c.key, []),
                     transitions=behavior.get("transitions", {}).get(c.key, []),
                 )
             )

@@ -1,0 +1,98 @@
+import { renderMarkdown } from '../../shared/markdown';
+import type { CallEvidence, Content, Proof, QuestionEvidence } from './studioModel';
+
+function Text({ value }: { value: string }) {
+  return <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(value, true)} />;
+}
+
+function Excerpt({ id, sheet }: { id: string; sheet: QuestionEvidence }) {
+  const observed = sheet.observations[id];
+  const label = observed ? '实测 ' + observed.position : sheet.reference[id] ? '参考答案' : '试考作答';
+  const output = observed?.actual;
+  return <div className="studio-excerpt">
+    <dt>{label}</dt>
+    <dd>{observed ? <code>{JSON.stringify(output && typeof output === 'object' && 'value' in output ? output.value : output)}</code> :
+      <Text value={sheet.reference[id] ?? sheet.sample[id]} />}</dd>
+  </div>;
+}
+
+export function ExecutionTrace({ rows }: { rows?: CallEvidence[] }) {
+  if (!rows?.length) return null;
+  return <details>
+    <summary>查看执行位置与参数变化</summary>
+    <p>复跑输出与实测一致。行号按每个文件首次执行到该行的顺序排列，重复执行的行只列一次。</p>
+    {rows.map(({ step, lines, arguments: args }) => <div className="studio-run-path" key={step}>
+      <strong>步骤 {step}</strong>
+      {Object.entries(lines).map(([path, visits]) => <div key={path}>
+        <small>{path}</small><code>{visits.map(n => 'L' + n).join(' → ')}</code>
+      </div>)}
+      {Object.entries(args).map(([id, arg]) => <p key={id}>第 {id} 个参数{arg.changed ? '的内容发生了变化' : '前后内容相同'}{arg.returned && '，返回的是这个对象本身'}。</p>)}
+    </div>)}
+  </details>;
+}
+
+export function FactReview({ proof, content, index, select }: {
+  proof: Proof; content: Content; index: number; select: (i: number) => void;
+}) {
+  const doc = content.document;
+  const verified = proof.verification;
+  if (!verified || !doc) return null;
+  const key = 'q' + (index + 1);
+  const sheet = verified.questions[key];
+  const part = doc.questions[index];
+  if (!sheet || !part) return null;
+  const { independent, marks, verdict } = sheet;
+  const line = independent.evidence;
+  const count = Object.values(verified.questions).reduce((n, q) => n + Object.keys(q.marks).length, 0);
+  const total = doc.questions.reduce((n, q) => n + q.marks.length, 0);
+  return <section className="studio-review studio-facts" data-verdict={count === total ? '通过' : '需核实'}>
+    <h3>逐问核对<span>已核对 {count} / {total} 个评分点</span></h3>
+    {doc.questions.length > 1 && <div role="group" aria-label="选择核对的小问" className="studio-switch">
+      {doc.questions.map((_, i) => <button key={i} aria-pressed={i === index} onClick={() => select(i)}>
+        第 {i + 1} 问{verified.questions['q' + (i + 1)]?.verdict === '需修订' && ' · 待修订'}
+      </button>)}
+    </div>}
+    <div key={key}>
+      <h4>{part.title}</h4>
+      <strong>{verdict === '一致' ? '独立解与题稿相符' : verdict === '需修订' ? '审核发现需要修订的内容' : '独立解有误，已核对源码'}</strong>
+      <Text value={sheet.basis} />
+      <details>
+        <summary>只看考生材料的独立作答</summary>
+        <Text value={independent.answer} />
+        {independent.gap && <><small>独立解题时发现的疑问</small><Text value={independent.gap} /></>}
+        <small>{line.path} · L{line.start}{line.start !== line.end && '–' + line.end}</small><pre>{line.quote}</pre>
+      </details>
+      {part.marks.map(m => {
+        const related = marks[m.key];
+        if (!related) return null;
+        return <details key={m.key} className="studio-fact">
+          <summary>{m.points} 分 · {m.anchor.split('\x60').map((s, i) => i % 2 ? <code key={i}>{s}</code> : s)}</summary>
+          <Text value={related.basis} />
+          <small>{related.refs.map(ref => doc.sources[ref].path + ' L' + doc.sources[ref].start + '–' + doc.sources[ref].end).join(' · ')}</small>
+          <dl>{related.items.map(id => <Excerpt key={id} id={id} sheet={sheet} />)}</dl>
+        </details>;
+      })}
+    </div>
+    <small>独立解题 {verified.models.solve} · 逐项审核 {verified.models.audit}</small>
+    {!!verified.reused.length && <small>已复用并复核输入完全相同的{verified.reused.map(s => s === 'solve' ? '独立解答' : '逐项审核').join('、')}记录。</small>}
+  </section>;
+}
+
+export function ContrastReview({ proof }: { proof: Proof }) {
+  const pair = proof.verification?.contrast;
+  if (!pair) return null;
+  const target = proof.trial_contrast;
+  const scores = (sample: string) => proof.trials?.find(t => t.sample === sample)?.scores;
+  const result = (sample: string) => target ? scores(sample)?.[target.criterion] : undefined;
+  return <section className="studio-review studio-facts">
+    <h3>评分区分度 · 第 {pair.question.slice(1)} 问</h3>
+    <Text value={pair.anchor} />
+    {target ? <p>目标评分点满分 {target.maximum} 分。原回答得 {result('reference')} 分，等义改写得 {result('equivalent')} 分，易错回答得 {result('mistake')} 分。</p> :
+      <p>试考将只替换一处表述，检查正确的改写能否得分，关键误解能否被识别。</p>}
+    <details><summary>对照三种表述</summary>
+      <dl>{[['原回答', pair.before], ['等义改写', pair.equivalent], ['故意写错', pair.mistake]].map(([label, value]) =>
+        <div className="studio-excerpt" key={label}><dt>{label}</dt><dd><Text value={value} /></dd></div>)}</dl>
+      <Text value={pair.basis} />
+    </details>
+  </section>;
+}

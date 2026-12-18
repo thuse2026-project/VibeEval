@@ -6,6 +6,7 @@ from app.admin.authoring_package import PackageError, question_version_id, read_
 from app.authoring import (
     compiler,
     examples,
+    execution,
     images,
     prompts,
     records,
@@ -335,6 +336,18 @@ def verify_behavior(agent, compiled, files):
             lease.step("explanation")
             lease.save(explanation_conflicts=conflicts, transitions=traces)
             raise Rejected("MATERIALS", "\n".join(conflicts.values())[:1600])
+    lease.step("execution")
+    try:
+        witness = execution.collect(
+            checks,
+            report,
+            files,
+            compiled.spec.image_ref,
+            agent.cfg.docker_url,
+            lease.check,
+        )
+    except ValueError as exc:
+        raise RunError("RUNTIME") from exc
     checkpoint = agent.inputs.checkpoint
     prompt = prompts.predict_prompt(checks, retry=bool(checkpoint.get("cycle")))
     prior = prior_prediction(checks, files, prompt, checkpoint.get("prior_blind"))
@@ -362,6 +375,8 @@ def verify_behavior(agent, compiled, files):
         raise Rejected("DISAGREEMENT", detail[:1600])
     behavior = {
         "mode": "observations",
+        "execution": witness,
+        "execution_driver": digest(execution.DRIVER),
         "results": report,
         "predictions": predictions,
         "blind": receipt,

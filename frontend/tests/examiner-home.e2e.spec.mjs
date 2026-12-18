@@ -430,9 +430,19 @@ test('new studio keeps a certified version during discussion and scopes any acce
   const button = name => page.getByRole('button', { name, exact: true });
   await page.goto('/admin/r2/authoring/' + id + '/studio?item=q1');
   await expect(button('交流')).toHaveAttribute('aria-pressed', 'true');
+  item.proof.verification = {
+    models: { solve: 'reader', audit: 'auditor' }, reused: ['solve'],
+    questions: Object.fromEntries(questions.map((q, i) => ['q' + (i + 1), {
+      independent: { answer: '独立回答' + i, gap: '', evidence: { path: 'shop.py', start: 7, end: 7, quote: 'return text.lower()' } },
+      verdict: '一致', basis: '逐项结论' + i, reference: { r1: q.reference }, sample: { s1: '样例回答' + i },
+      observations: {}, marks: { x: { points: 20, items: ['r1', 's1'], basis: '可核对的返回值', refs: ['s1'] } },
+    }])),
+    contrast: { question: 'q2', anchor: '说明返回值如何得到', before: '取首项', equivalent: '取第一项', mistake: '取最后一项', basis: '检查顺序' },
+  };
   item.proof.behavior = {
     mode: 'observations', results: { checks: [{ key: 'slug', matches: true, actual: [{ value: 'hello_x' }] }] },
     predictions: { slug: [{ value: 'Hello_X' }] },
+    execution: { slug: [{ step: 1, lines: { 'shop.py': [5, 6, 7] }, arguments: {} }] },
     transitions: { slug: [{ step: 1, call: 'shop.format', input: 'Hello-X', parameter: 'text',
       after_line: [[6, 'Hello_X']], changed_by: { 6: "word = word.replace('-', '_')" }, return_line: 7, returned: 'hello_x',
       substitutions: [{ line: 5, pattern: '_+', replacement: '_', changed: false }],
@@ -451,8 +461,22 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(trace).toContainText('Hello_X');
   await expect(trace).toContainText('第 7 行');
   await expect(trace).toContainText('表中第 2 项，共 4 项');
+  await page.getByText('查看执行位置与参数变化', { exact: true }).click();
+  await expect(page.getByText('L5 → L6 → L7')).toBeVisible();
+  await expect(page.getByText('已核对 5 / 5 个评分点')).toBeVisible();
+  await page.getByRole('group', { name: '选择核对的小问' }).getByRole('button', { name: '第 2 问' }).click();
+  await page.getByText('只看考生材料的独立作答', { exact: true }).click();
+  await expect(page.getByText('独立回答1', { exact: true })).toBeVisible();
+  await page.locator('.studio-fact > summary').click();
+  await expect(page.locator('.studio-fact > summary code')).toHaveText('value');
+  await expect(page.getByText('样例回答1', { exact: true })).toBeVisible();
+  await page.getByText('对照三种表述', { exact: true }).click();
+  await expect(page.getByText('取最后一项', { exact: true })).toBeVisible();
   await button('考生预览').click();
   await expect(trace).toHaveCount(0);
+  await expect(page.getByText('取最后一项', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('独立回答1', { exact: true })).toHaveCount(0);
+  await expect(page.locator('.studio-materials')).toContainText('考生的问题1');
   await button('阶段二 · 作答').click();
   await button('第 2 问').click();
   await expect(page.locator('.studio-materials')).toContainText('考生的问题1');
