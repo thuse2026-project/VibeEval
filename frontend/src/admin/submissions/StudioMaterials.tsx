@@ -64,6 +64,7 @@ function Preview({ item, view: { second, index }, change }: { item: Detail } & R
   const names = Object.keys(item.preview ?? {});
   const questions = item.preview?.[names[second ? 1 : 0]];
   const question = questions?.[second ? index : 0];
+  const firstHeading = question?.body.match(/^\s*#{1,6}\s+([^\r\n]+)/)?.[1]?.trim();
   return <>
     <div className="studio-switch" role="group" aria-label="预览考生阶段">
       {phases.map((phase, i) => <button key={phase.title} aria-pressed={second === !!i}
@@ -74,7 +75,8 @@ function Preview({ item, view: { second, index }, change }: { item: Detail } & R
       {questions.map((q, i) => <button key={q.id} aria-pressed={index === i} onClick={() => change({ index: i })}>第 {i + 1} 问</button>)}
     </div>}
     {question && <article className="studio-markdown">
-      <h3>{question.title}</h3><div dangerouslySetInnerHTML={renderMarkdown(question.body, true)} />
+      {firstHeading !== question.title && <h3>{question.title}</h3>}
+      <div dangerouslySetInnerHTML={renderMarkdown(question.body, true)} />
       {second && <div className="studio-answer-blank">{item.kind === 'code_review' ?
         '审阅结论与结构化报告 · 位置、触发条件、实际行为、预期行为和根因' : '在这里填写文字答案 · 每问最多 1500 字符'}</div>}
     </article>}
@@ -140,6 +142,28 @@ function outputs(rows?: unknown[]) {
   }).join(' → ');
 }
 
+function UnresolvedChecks({ item }: { item: Detail }) {
+  const checks = item.content.document?.questions.flatMap((q, i) =>
+    q.checks.map(c => ({ ...c, question: i + 1 }))) ?? [];
+  return <section className="studio-review">
+    <h3>独立复核未通过</h3>
+    <p>草稿预期和两次实测一致，独立推演得出了不同的结果。复核未能解释分歧，当前稿不能入库。</p>
+    {item.disputed_checks?.map(row => {
+      const test = checks.find(c => c.key === row.key);
+      return test && <details key={row.key} open>
+        <summary>第 {test.question} 问 · {test.name}</summary>
+        <dl className="studio-results">
+          <dt>草稿预期</dt><dd><code>{outputs(test.expected)}</code></dd>
+          <dt>独立推演</dt><dd><code>{outputs(row.predicted)}</code></dd>
+          <dt>固定源码实测</dt><dd><code>{outputs(row.actual)}</code></dd>
+          <dt>独立环境复跑</dt><dd><code>{outputs(row.repeated)}</code></dd>
+        </dl>
+        <details><summary>查看用例</summary><pre>{pretty(test.steps)}</pre></details>
+      </details>;
+    })}
+  </section>;
+}
+
 function Evidence({ proof, content }: { proof: Proof; content: Content }) {
   const behavior = proof.behavior;
   const checks = content.document?.questions.flatMap((q, i) =>
@@ -157,6 +181,7 @@ function Evidence({ proof, content }: { proof: Proof; content: Content }) {
           const test = checks.find(row => row.key === c.key);
           const correction = behavior.reconciliation?.[c.key];
           const reference = correction ?? proof.citations?.[c.key];
+          const trace = behavior.transitions?.[c.key];
           return <details key={c.key} open><summary>{test && '第 ' + test.question + ' 问 · '}{test?.name ?? c.key}{correction && ' · 有分歧，已复核'}</summary>
             <dl className="studio-results">
               {behavior.initial_expectations?.[c.key] && outputs(behavior.initial_expectations[c.key]) !== outputs(test?.expected) &&
@@ -165,7 +190,25 @@ function Evidence({ proof, content }: { proof: Proof; content: Content }) {
               <dt>独立推演</dt><dd><code>{outputs(behavior.predictions?.[c.key])}</code></dd>
               <dt>固定源码实测</dt><dd><code>{outputs(c.actual)}</code></dd>
             </dl>
+            {!!trace?.length && <details className="studio-trace">
+              <summary>查看调用过程 · {trace.length} 次</summary>
+              <p>平台在独立环境重跑，全部输出与常规实测一致。下方列出首个字符串参数的变化和实际返回位置。</p>
+              {trace.map(row => <div key={row.step}>
+                <strong>步骤 {row.step} · <code>{row.call}</code></strong>
+                <dl className="studio-results">
+                  <dt>传入 {row.parameter}</dt><dd><code>{JSON.stringify(row.input)}</code></dd>
+                  {row.after_line.map(([line, value], i) => <div className="studio-trace-step" key={i}>
+                    <dt>第 {line} 行后</dt><dd><code>{JSON.stringify(value)}</code></dd>
+                  </div>)}
+                  {row.table_entry && <><dt>匹配的表项</dt><dd>第 {row.table_entry.line} 行
+                    {row.table_entry.position && <> · 表中第 {row.table_entry.position} 项，共 {row.table_entry.total} 项</>}
+                    <br /><code>{row.table_entry.source}</code></dd></>}
+                  <dt>返回位置</dt><dd>第 {row.return_line} 行{row.returned !== undefined && <> · <code>{JSON.stringify(row.returned)}</code></>}</dd>
+                </dl>
+              </div>)}
+            </details>}
             {reference && <>
+              <small>{correction ? '分歧复核说明' : '独立推演依据'}</small>
               <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(reference.basis, true)} />
               <code>{reference.citation.path} · L{reference.citation.start}–{reference.citation.end}</code>
               <details><summary>查看源码和用例</summary><pre>{reference.citation.quote}</pre>
@@ -315,7 +358,7 @@ export default function StudioMaterials({ item, save, disabled, edit, expire, al
     <div className="studio-panel-body" key={tab}>
       {tab === 'public' && (plan ? <>
         {data.decision && <p className="studio-note studio-preline">{item.retain_original_topics
-          ? '已保留原提纲，五问均用固定源码实测。' : '最新要求 · ' + data.decision.text}</p>}
+          ? '已保留原提纲。每一问都将用固定源码实测。' : '最新要求 · ' + data.decision.text}</p>}
         {data.decision?.amend && data.decision.approved_revision === item.revision ? <>
           <p>正在按最新要求调整原提纲。未提到的要求会继续保留。</p>
           <details><summary>查看调整前的方案</summary><Outline plan={plan} all={data.decision?.require_checks} /></details>
@@ -331,8 +374,9 @@ export default function StudioMaterials({ item, save, disabled, edit, expire, al
       {tab === 'marking' && (data.document ? <Rubric content={data} index={view.index} /> : <p>草稿生成后，可核对逐问评分项、参考结论和试考作答。</p>)}
       {tab === 'verify' && <>
         {item.proof && <Evidence proof={item.proof} content={data} />}
+        {!item.proof && !!item.disputed_checks?.length && <UnresolvedChecks item={item} />}
         {data.preliminary && <ReviewRecord title="起草前独立复审" review={data.preliminary} />}
-        {!item.proof && <p>当前修订尚未完成交付验证。修改后需要重新验证。</p>}
+        {!item.proof && !item.disputed_checks?.length && <p>当前修订尚未完成交付验证。修改后需要重新验证。</p>}
       </>}
       {tab === 'sources' && (data.scope ? <Sources item={item} expire={expire} /> : <p>请先选择源码快照。</p>)}
       {tab === 'history' && <History item={item} disabled={disabled} save={save} expire={expire} />}

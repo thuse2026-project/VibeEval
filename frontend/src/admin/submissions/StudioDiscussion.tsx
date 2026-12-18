@@ -99,16 +99,17 @@ export function DiscussionComposer({ item, disabled, run, changed, resume, repai
   item: Detail; disabled: boolean; run: Submit; changed: () => void;
   resume: boolean; repair: boolean; needsAnswer: boolean;
 }) {
-  const [mode, setMode] = useState<Mode>(needsAnswer || resume || repair ? 'draft' : 'discuss');
+  const pausedForEdits = resume && item.job?.status === 'cancelled';
+  const [mode, setMode] = useState<Mode>(needsAnswer || pausedForEdits ? 'draft' : 'discuss');
   const [text, setText] = useState('');
   const [choice, setTarget] = useState('');
   const requested = mode === 'draft' ? requestedQuestion(text) : undefined;
-  const target = choice || requested || String(item.job?.question ?? 'all');
+  const target = choice || requested || String((resume && item.job?.question) || 'all');
   const mismatch = requested && target !== requested;
   const outside = requested && Number(requested) > (item.content.document?.questions.length ?? 0);
   const published = item.stage === 'published';
   const proposal = item.content.proposal;
-  const prompt = mode === 'discuss' ? '例如，为什么这样设计第 3 问？请解释它的参考答案。' :
+  const prompt = mode === 'discuss' ? (repair || resume ? '可以先问问这次为什么停下，或选择“直接修改”补充要求。' : '例如，为什么这样设计第 3 问？请解释它的参考答案。') :
     mode === 'plan' ? '说说你想换成什么考查方向。确认新方案前会保留本稿。' :
     needsAnswer ? '补充你的取舍，确认后继续命题。' : '说明想改动的场景、难度或评分点。也可以只改一问。';
   const send = async () => {

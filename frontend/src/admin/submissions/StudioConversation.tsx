@@ -33,8 +33,11 @@ function LiveProgress({ job, events, cancel, pending, kind }: { job: Run; events
     ? ['draft', 'solutions', 'design_tests', 'examples', 'probe', 'reuse_examples', 'reuse_draft'].includes(phase) ? 1 : 0
     : phase === 'package' ? 4 : phase === 'final' ? 3 : 2;
   const automatic = !!job.repair_cycle;
+  const queued = job.status === 'queued' && (!latest || latest.data.step?.startsWith('auto_'));
+  const headline = queued ? (job.action === 'validate' ? '排队等待验证' : '任务已排队')
+    : automatic ? repairing ? '正在修订与复验' : '正在自动命题' : progressLabel(step, unit);
   return <section className="studio-live">
-    <div className="studio-row"><strong role="status"><i />{automatic ? repairing ? '正在修订与复验' : '正在自动命题' : progressLabel(step, unit)}</strong>
+    <div className="studio-row"><strong role="status"><i />{headline}</strong>
       <button disabled={pending} className="studio-accent" onClick={cancel}><WorkspaceIcon name="stop" />{job.action === 'release' ? '暂停' : job.action === 'discuss' ? '停止回复' : '暂停并修改要求'}</button></div>
     {release && <>
       <p>在独立考场核对材料、阶段权限与评分。全部通过后，当前版本才会进入私有题库。</p>
@@ -52,7 +55,7 @@ function LiveProgress({ job, events, cancel, pending, kind }: { job: Run; events
         <div>{title}{position === i && <small>{phase === 'draft' && repairing ? '同步检查题面、答案和评分' :
           progressLabel(step, unit)} · 第 {job.repair_cycle} / {job.repair_limit} 轮</small>}</div>
       </li>)}</ol>}
-    <small>{job.action === 'discuss' ? '正在查阅本版材料，原稿与验证结果不变。' : '可以离开页面，任务会继续。'}{automatic && '暂停会保留已保存的草稿，已发送的请求可能计费。'}</small>
+    <small>{queued ? '轮到本题时会自动继续，无需重新提交。' : job.action === 'discuss' ? '正在查阅本版材料，原稿与验证结果不变。' : '可以离开页面，任务会继续。'}{automatic && '暂停会保留已保存的草稿，已发送的请求可能计费。'}</small>
     {rows.length > 0 && <details><summary>查看最近步骤</summary>
       {rows.map(row => <p key={row.sequence}>{minute(row.created_at)} {eventLabel(row)}</p>)}
     </details>}
@@ -170,6 +173,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
   const offerChecks = runnable && missing.length > 0 && !message.trim() &&
     resume?.action === 'validate' && !resume.question;
   const checks = failed ? item.validation_issues ?? [] : [];
+  const explanations = failed ? item.explanation_issues ?? [] : [];
   const targets = [...new Set(checks.filter(check => check.revise).map(check => check.question))];
   const retryBlind = checks.length > 0 && !targets.length;
   const repair = !!item.repair_limit && !retryBlind && !!data.document && !!proposed;
@@ -265,7 +269,14 @@ export default function StudioConversation({ item, readOnly, active, events, pen
         {resume.error_code && <details><summary>{inconsistent ? '查看有分歧的复核说明（未采信）' : '查看技术详情'}</summary><small>{resume.error_code}</small>
           {item.feedback && <p className="studio-preline">{item.feedback}</p>}</details>}
       </section>}
-      {!current && failed && !resume && item.job && <div className={checks.length ? 'studio-checks' : 'studio-problem'} role="alert">
+      {!current && failed && !resume && !!explanations.length && <section className="studio-recommend" role="status">
+        <h3>第 {explanations.map(x => x.question).join('、')} 问的解释需要修正</h3>
+        <p>返回值与实测一致，但答案中的说明与源码或执行步骤有冲突。草稿已保留，修订后会重新验证和独立审核。</p>
+        <details><summary>查看逐问依据</summary>
+          <ul>{explanations.map(x => <li key={x.question}>{x.message}</li>)}</ul>
+        </details>
+      </section>}
+      {!current && failed && !resume && !explanations.length && item.job && <div className={checks.length ? 'studio-checks' : 'studio-problem'} role="alert">
         <strong>{item.job.error_code === 'DISAGREEMENT' && checks.length ?
           retryBlind ? '仅独立推演与实测不符' : '第 ' + targets.join('、') + ' 问需要修订' :
           stepLabel(item.job.step) + (item.job.status === 'cancelled' ? ' · 已暂停' : ' · 未完成')}</strong>
@@ -281,7 +292,11 @@ export default function StudioConversation({ item, readOnly, active, events, pen
         {checks.map((check, i) => <p key={i} data-revise={check.revise}>{check.message}</p>)}
       </div>}
       {!current && !resume && notes.length > 0 && <div className="studio-recommend">
-        <strong>{needsAnswer ? '请确认以下问题' : '需要核对的内容'}</strong><ul>{notes.map((s, i) => <li key={i}>{s}</li>)}</ul>
+        {chat && repair && !needsAnswer ? <>
+          <strong>审核发现 {notes.length} 处需要核对</strong>
+          <p>草稿已保留。可让 Agent 按原要求修订，也可以先交流，再决定怎么改。</p>
+          <details><summary>查看审核意见</summary><ul>{notes.map((s, i) => <li key={i}>{s}</li>)}</ul></details>
+        </> : <><strong>{needsAnswer ? '请确认以下问题' : '需要核对的内容'}</strong><ul>{notes.map((s, i) => <li key={i}>{s}</li>)}</ul></>}
         {canCompose && repair && item.stage === 'blocked' &&
           <button className="studio-text" disabled={busy || !!message.trim()}
             onClick={() => void run({ action: 'validate' })}>保留草稿重新验证</button>}

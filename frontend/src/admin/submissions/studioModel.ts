@@ -65,6 +65,9 @@ export type Proof = {
     { mode: 'observations'; results: { checks: { key: string; actual: unknown[]; matches: boolean }[] };
       predictions?: Record<string, unknown[]>;
       initial_expectations?: Record<string, unknown[]>;
+      transitions?: Record<string, { step: number; call: string; input: string; parameter: string;
+        after_line: [number, string][]; return_line: number; returned?: string;
+        table_entry?: { line: number; source: string; position?: number; total?: number } }[]>;
       reconciliation?: Record<string, { citation: Line; basis: string }> };
 };
 export type Detail = Item & {
@@ -74,6 +77,8 @@ export type Detail = Item & {
   repair_limit?: number;
   content: Content; sequence: number; release_enabled?: boolean; feedback?: string; job: Run | null; proof?: Proof;
   validation_issues?: { question: number; revise: boolean; message: string }[];
+  disputed_checks?: { key: string; predicted: unknown[]; actual: unknown[]; repeated: unknown[] }[];
+  explanation_issues?: { question: number; message: string }[];
   preview?: Record<string, { title: string; body: string; id: string }[]>;
   history: { revision: number; reason: string; created_at: number; digest: string }[];
 };
@@ -104,6 +109,7 @@ export const steps: Record<string, string> = {
   reuse_adjustment: '已核对当前执行方案', reuse_examples: '已核对并复跑本版用例',
   reuse_draft: '已复跑用例，恢复上次起草的材料',
   permissions: '核对评分依据与考生权限',
+  explanation: '核对答案中的源码引用和中间步骤',
   auto_draft: '按验证反馈修订', auto_validate: '重新验证修订稿',
   queued: '排队中', start: '准备隔离环境', resume: '恢复已记录的进度', plan: '阅读源码，整理方案',
   clarify: '核实方案疑点', preliminary: '独立审核命题方案', draft: '起草题面和评分细则', snapshot: '核对源码，构建工作区',

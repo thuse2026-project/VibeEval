@@ -357,6 +357,12 @@
 .studio-results dd { margin:0; overflow-wrap:anywhere; }
 .studio-results dd:last-child code { color:var(--accent); font-weight:600; }
 .studio-results code { white-space:pre-wrap; }
+.studio-trace { overflow-wrap:anywhere; }
+.studio-trace > p { color:var(--muted); font-size:var(--text-13); }
+.studio-trace > div { padding-top:10px; }
+.studio-trace > div + div { border-top:1px solid var(--hairline); }
+.studio-trace .studio-results { margin-block:5px 10px; grid-template-columns:minmax(85px, 25%) minmax(0,1fr); }
+.studio-trace-step { display:contents; }
 @media(min-width:861px) {
   .studio[data-workbench=true] .studio-workspace { grid-template-columns:minmax(0,1.03fr) minmax(0,.97fr); }
   .studio[data-workbench=true] .studio-discussion textarea { min-height:calc(4lh + 26px); }

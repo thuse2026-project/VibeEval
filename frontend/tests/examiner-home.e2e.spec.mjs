@@ -163,10 +163,13 @@ test('automatic authoring offers a checkpoint or changed instructions after a pa
       usage: { requests: 0, input: 0, cached: 0, output: 0 }, active: null, sequence: 0 } });
     if (path.endsWith('/sources')) return route.fulfill({ json: { sources: [] } });
     return route.fulfill({ json: { ...item, history: [], automatic: true, job: paused ? job : null,
+      disputed_checks: job.error_code === 'UNRESOLVED_CHECK' ?
+        [{ key: 'q2', predicted: [{ value: 9 }], actual: [{ value: 7 }], repeated: [{ value: 7 }] }] : [],
       content: { goal: '分析', conversation: [], decision: paused ? { text: '采用当前建议' } : null,
         proposal: { id: 'plan', phases: [], title: '工单队列', suggestion: '按优先级出队',
           summary: '队列行为', question: '是否包含空队列？' },
-        document: job.action === 'validate' ? { questions: [{ title: '问一', checks: [] }, { title: '问二', checks: [{}] }] } : null,
+        document: job.action === 'validate' ? { questions: [{ title: '问一', checks: [] },
+          { title: '问二', checks: [{ key: 'q2', name: '队列长度', expected: [{ value: 7 }] }] }] } : null,
         scope: { repository: 'demo', version: '12345678', files: ['queue.py'], writable: [] } } } });
   });
   await page.goto('/admin/r2/authoring/' + id + '/studio?item=q1');
@@ -223,6 +226,10 @@ test('automatic authoring offers a checkpoint or changed instructions after a pa
   await page.reload();
   await expect(page.getByRole('heading', { name: '独立复核未通过，草稿已保留' })).toBeVisible();
   await expect(page.getByText('查看有分歧的复核说明（未采信）')).toBeVisible();
+  await page.getByRole('button', { name: '验证与审核' }).click();
+  await expect(page.getByText('第 2 问 · 队列长度')).toBeVisible();
+  await expect(page.locator('.studio-results dd')).toHaveText(['7', '9', '7', '7']);
+  await expect(page.getByText(/复核未能解释分歧/)).toBeVisible();
   await expect(page.getByRole('button', { name: '确认试考并入库' })).toHaveCount(0);
   expect(posts).toHaveLength(5);
 });
@@ -423,6 +430,26 @@ test('new studio keeps a certified version during discussion and scopes any acce
   const button = name => page.getByRole('button', { name, exact: true });
   await page.goto('/admin/r2/authoring/' + id + '/studio?item=q1');
   await expect(button('交流')).toHaveAttribute('aria-pressed', 'true');
+  item.proof.behavior = {
+    mode: 'observations', results: { checks: [{ key: 'slug', matches: true, actual: [{ value: 'hello_x' }] }] },
+    predictions: { slug: [{ value: 'Hello_X' }] },
+    transitions: { slug: [{ step: 1, call: 'shop.format', input: 'Hello-X', parameter: 'text',
+      after_line: [[6, 'Hello_X']], return_line: 7, returned: 'hello_x',
+      table_entry: { line: 4, source: "('-', '_')", position: 2, total: 4 } }] },
+    reconciliation: { slug: { basis: '最后整体转小写', citation: { path: 'shop.py', start: 5, end: 9, quote: 'return text.lower()' } } },
+  };
+  questions[0].checks = [{ key: 'slug', name: '转换', expected: [{ value: 'hello_x' }], steps: [] }];
+  await page.reload();
+  await button('验证与审核').click();
+  const trace = page.locator('.studio-trace');
+  await expect(trace.locator('summary')).toHaveText('查看调用过程 · 1 次');
+  await trace.locator('summary').click();
+  await expect(trace).toContainText('第 6 行后');
+  await expect(trace).toContainText('Hello_X');
+  await expect(trace).toContainText('第 7 行');
+  await expect(trace).toContainText('表中第 2 项，共 4 项');
+  await button('考生预览').click();
+  await expect(trace).toHaveCount(0);
   await button('阶段二 · 作答').click();
   await button('第 2 问').click();
   await expect(page.locator('.studio-materials')).toContainText('考生的问题1');
@@ -481,6 +508,25 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect.poll(() => posts.length).toBe(4);
   expect(posts[3]).toMatchObject({ action: 'plan', revision: 8 });
   expect(posts[3]).not.toHaveProperty('confirm');
+  item.stage = 'draft';
+  item.status = 'draft';
+  delete item.proof;
+  item.repair_limit = 3;
+  item.job = { id: 'failed', action: 'validate', status: 'failed', revision: 8,
+    step: 'explanation', error_code: 'MATERIALS' };
+  item.explanation_issues = [{ question: 2, message: '第 2 问参考答案中的返回值和中间态写反' }];
+  discussions.length = 0;
+  await page.reload();
+  await expect(button('交流')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('heading', { name: '第 2 问的解释需要修正' })).toBeVisible();
+  await expect(page.getByText('原因编号 MATERIALS')).toHaveCount(0);
+  await expect(button('按原要求修订并复验')).toBeVisible();
+  await page.getByText('查看逐问依据').click();
+  await expect(page.getByText(/返回值和中间态写反/)).toBeVisible();
+  active = { id: 'job-validating', status: 'queued', action: 'validate', step: 'queued',
+    revision: 8, item_key: 'q1', repair_cycle: 2, repair_limit: 3 };
+  await page.reload();
+  await expect(page.locator('.studio-live').getByRole('status')).toContainText('排队等待验证');
   active = { id: 'job-release', status: 'running', action: 'release', step: 'grading', revision: 8,
     item_key: 'q1', progress: { sample: 'partial' } };
   await page.reload();
