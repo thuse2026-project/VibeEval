@@ -992,6 +992,7 @@ def resumable(job):
                         "RUNTIME",
                         "NO_COMPLETION",
                         "PROPOSAL_FORMAT",
+                        "CONTRAST",
                         "WORKER",
                     )
                 )

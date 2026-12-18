@@ -246,6 +246,7 @@ class Lease:
                     "MODEL_QUOTA",
                     "MODEL_FORBIDDEN",
                     "MODEL_CONFIGURATION",
+                    "MODEL_MISMATCH",
                     "INTERRUPTED",
                     "TIMEOUT",
                 )
@@ -261,10 +262,15 @@ class Lease:
                 draft.session = {}
             if (
                 job.action == "release"
-                and job.step == "approval"
-                and code == "MATERIALS"
                 and draft.status == "review"
-                and not job.checkpoint.get("trial_started")
+                and (
+                    (
+                        job.step == "approval"
+                        and code == "MATERIALS"
+                        and not job.checkpoint.get("trial_started")
+                    )
+                    or code == "TRIAL_CONTRAST"
+                )
             ):
                 # Retain the old proof for history, never for another click.
                 # A new validation and an explicit approval are required.

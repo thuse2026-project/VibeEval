@@ -11,6 +11,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from examples import r2_marking_worker
+from examples.exam_flow import build_stage_app
+from examples.r2_exam import Questions
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
@@ -18,7 +21,13 @@ from sqlalchemy.orm import sessionmaker
 
 from app.admin.accounts import hash_password
 from app.admin.paper_binding import resolve_bound_versions
-from app.authoring.certificate import TrialPermit, binding_hash
+from app.authoring.certificate import (
+    ADMISSION,
+    TEXT_SAMPLES,
+    TrialPermit,
+    binding_hash,
+    distinguished,
+)
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import RunError
 from app.db.models import PaperVersionBinding
@@ -28,9 +37,6 @@ from app.grading.four_worker import strings
 from app.grading.python_scenarios import PROFILE, PUBLIC_PATH
 from app.llm.config import load_settings
 from app.submissions.storage import SnapshotStore
-from examples import r2_marking_worker
-from examples.exam_flow import build_stage_app
-from examples.r2_exam import Questions
 
 HEADERS = {"X-VibeEval-Request": "1"}
 API = "/api/v2/"
@@ -111,7 +117,17 @@ def admit(admin, client, version):
     return sid
 
 
-def sample_answers(doc, questions, sample):
+def sample_answers(doc, questions, sample, contrast=None):
+    if sample in ("equivalent", "mistake"):
+        ensure(not doc.coding and contrast and contrast.get(sample), "评分对照材料")
+        answers = sample_answers(doc, questions, "reference")
+        key = contrast["answer_id"]
+        ensure(key in answers, "对照题号")
+        if key == "findings":
+            answers[key]["reports"] = contrast[sample]
+        else:
+            answers[key] = contrast[sample]
+        return answers
     if doc.kind == "code_review":
         findings = [q.model_dump() for q in doc.questions[0].findings]
         ensure(findings, "审阅报告样例")
@@ -138,13 +154,14 @@ def sample_answers(doc, questions, sample):
 
 
 class CandidatePath:
-    def __init__(self, lease, client, compiled, files, changes, sample):
+    def __init__(self, lease, client, compiled, files, changes, sample, contrast=None):
         self.lease = lease
         self.client = client
         self.compiled = compiled
         self.files = files
         self.changes = changes
         self.sample = sample
+        self.contrast = contrast
         self.probes = []
 
     def get(self, endpoint, **params):
@@ -339,7 +356,7 @@ class CandidatePath:
                 "阶段结束后禁止编辑",
             )
         answers = sample_answers(
-            self.compiled.draft, self.compiled.phases[b.key], self.sample
+            self.compiled.draft, self.compiled.phases[b.key], self.sample, self.contrast
         )
         if "findings" in answers:
             bad = {"conclusion": "found", "reports": [{"location": "only"}]}
@@ -398,12 +415,14 @@ def text_scores(compiled, answers, materials, suggestion, sample):
         scores[mark["key"]] = score
     total = sum(scores.values())
     ensure(set(scores) == set(rules), "评分项覆盖")
-    if sample == "reference":
+    if sample in ("reference", "equivalent"):
         ensure(80 <= total <= 100, "参考答案得分区间")
     elif sample == "partial":
         ensure(0 < total < 100, "部分答案得分区间")
-    else:
+    elif sample == "blank":
         ensure(total == 0, "空卷得分")
+    else:
+        ensure(sample == "mistake", "试考类型")
     return scores
 
 
@@ -527,6 +546,7 @@ def grade(lease, app, admin, sid, receipt, version, compiled, answers, changes, 
         suggestion_hash=digest(result["suggestion"]),
         attempts=result.get("attempts", []),
         answers=sum(scores.values()),
+        scores=scores,
         objective=objective,
         process=process,
         total=total,
@@ -549,7 +569,7 @@ def retire(resources, sid, version):
         row.sandbox_id, row.status = None, "frozen"
 
 
-def run(lease, compiled, manifest, fingerprint, files, changes):
+def run(lease, compiled, manifest, fingerprint, files, changes, contrast=None):
     username = "trial_" + uuid4().hex[:20]
     secret = secrets.token_urlsafe(32)
     root = Path(
@@ -585,11 +605,8 @@ def run(lease, compiled, manifest, fingerprint, files, changes):
                 ),
                 "试考身份",
             )
-            samples = (
-                ["reference"]
-                if compiled.draft.coding
-                else ["reference", "partial", "blank"]
-            )
+            ensure(bool(contrast) != compiled.draft.coding, "当前版本的试考清单")
+            samples = ["reference"] if compiled.draft.coding else list(TEXT_SAMPLES)
             for sample in samples:
                 lease.step("trial", sample=sample)
                 client = TestClient(app, headers=HEADERS)
@@ -597,7 +614,7 @@ def run(lease, compiled, manifest, fingerprint, files, changes):
                 try:
                     sid = admit(admin, client, version)
                     exam = CandidatePath(
-                        lease, client, compiled, files, changes, sample
+                        lease, client, compiled, files, changes, sample, contrast
                     )
                     receipt, answers = exam.exercise()
                     lease.step("grading", sample=sample)
@@ -620,12 +637,28 @@ def run(lease, compiled, manifest, fingerprint, files, changes):
                     client.close()
                     if sid:
                         retire(app.state.stage_resources, sid, version)
-        if len(trials) == 3:
+        discrimination = None
+        if contrast:
             ensure(
                 trials[0]["total"] > trials[1]["total"] > trials[2]["total"],
                 "三份试卷的得分区分度",
             )
+            discrimination = dict(
+                criterion=contrast["criterion"],
+                maximum=contrast["maximum"],
+                digest=digest(contrast),
+            )
+            if not distinguished(trials, discrimination):
+                lease.save(contrast_failure=discrimination)
+                raise Rejected(
+                    "TRIAL_CONTRAST",
+                    "试考中等义答案和易错答案未能按预期区分。请调整评分点 "
+                    + contrast["criterion"]
+                    + " 的判分条件后重新验证。",
+                )
         return seal, dict(
+            protocol=ADMISSION,
+            contrast=discrimination,
             version=version,
             worker=compiled.release["worker"],
             release_hash=digest(compiled.release),

@@ -64,7 +64,7 @@ def reconstruct(lease, material, raw, evidence):
             "当前材料未通过最新检查，请修订并重新验证后再确认入库。\n"
             + "\n".join(errors)[:1500],
         )
-    gate.verify(material, doc, evidence)
+    contrast = gate.verify(material, doc, evidence)
     candidate = validation.compile_version(doc, material, files, public["image"])
     with ZipFile(BytesIO(raw)) as z:
         packaged = json.loads(z.read("materials/vibeeval-release.json"))
@@ -73,7 +73,7 @@ def reconstruct(lease, material, raw, evidence):
         or digest(packaged) != public["release_hash"]
     ):
         raise RunError("CHECKPOINT_MISMATCH")
-    return manifest, fingerprint, candidate, files
+    return manifest, fingerprint, candidate, files, contrast
 
 
 def release(lease, cfg, material):
@@ -85,7 +85,7 @@ def release(lease, cfg, material):
         evidence = reviewed.evidence
         evidence_hash = reviewed.evidence_hash
         raw = reviewed.package
-    manifest, fingerprint, candidate, files = reconstruct(
+    manifest, fingerprint, candidate, files, contrast = reconstruct(
         lease, material, raw, evidence
     )
     if cfg.sandbox.images.get(candidate.spec.image_ref).id != candidate.spec.image_ref:
@@ -104,12 +104,19 @@ def release(lease, cfg, material):
             fingerprint,
             files,
             material.data["variants"].get("reference", {}),
+            contrast,
         )
         result = dict(seal=seal, receipt=receipt, proof=evidence_hash)
         lease.save(trial_result=result)
     if (
         result["proof"] != evidence_hash
         or result["receipt"]["release_hash"] != evidence["public"]["release_hash"]
+        or result["receipt"].get("protocol") != certificate.ADMISSION
+        or (
+            contrast
+            and (result["receipt"].get("contrast") or {}).get("digest")
+            != digest(contrast)
+        )
     ):
         raise RunError("CHECKPOINT_MISMATCH")
     lease.step("publication")
@@ -135,6 +142,7 @@ def promote(lease, cfg, candidate, manifest, fingerprint, evidence_hash, result)
         receipt = result["receipt"]
         if (
             checked.evidence_hash != evidence_hash
+            or receipt.get("protocol") != certificate.ADMISSION
             or compiler.sha(checked.package) != public["checksum"]
             or manifest.task_id != draft.task_id
             or manifest.item_key != draft.item_key
@@ -158,7 +166,12 @@ def promote(lease, cfg, candidate, manifest, fingerprint, evidence_hash, result)
             raise RunError("TRIAL_MISMATCH")
         now = int(time.time())
         record = dict(
-            public={**public, "trials": receipt["trials"], "published_at": now},
+            public={
+                **public,
+                "trials": receipt["trials"],
+                "trial_contrast": receipt.get("contrast"),
+                "published_at": now,
+            },
             validation_hash=evidence_hash,
             binding_hash=seal,
             receipt=receipt,

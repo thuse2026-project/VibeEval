@@ -7,6 +7,34 @@ from sqlalchemy import select
 from app.db.models import AuthoringProof, AuthoringRelease, AuthoringRun
 from app.exam_flow.types import digest
 
+ADMISSION = "evidence-trial-1"
+TEXT_SAMPLES = ("reference", "partial", "blank", "equivalent", "mistake")
+
+
+def distinguished(trials, contrast):
+    """A whole-paper score difference cannot substitute for the selected criterion."""
+    try:
+        if (
+            not contrast["digest"]
+            or tuple(t["sample"] for t in trials) != TEXT_SAMPLES
+            or len({t["answers_hash"] for t in trials}) != len(TEXT_SAMPLES)
+        ):
+            return False
+        target = contrast["criterion"]
+        maximum = contrast["maximum"]
+        ref, part, empty, positive, negative = trials
+        scores = [t["scores"][target] for t in trials]
+        return (
+            all(type(s) in (float, int) and 0 <= s <= maximum for s in scores)
+            and 80 <= ref["total"] <= 100
+            and 80 <= positive["total"] <= 100
+            and ref["total"] > part["total"] > empty["total"] == 0
+            and scores[0] == scores[3] == maximum > scores[4]
+            and scores[2] == 0
+        )
+    except (KeyError, ValueError, TypeError, IndexError):
+        return False
+
 
 def binding_hash(row):
     return digest(
@@ -42,6 +70,15 @@ def compatible(archive, receipt):
     ):
         return False
     expected = ["reference"] if coding else ["reference", "partial", "blank"]
+    # Historical, already published releases retain their signed trial set.
+    # New approvals require ADMISSION at promotion, never implicitly downgrade.
+    if "protocol" in receipt:
+        if receipt["protocol"] != ADMISSION:
+            return False
+        if not coding:
+            expected = list(TEXT_SAMPLES)
+            if not distinguished(trials, receipt.get("contrast")):
+                return False
     return (
         [t.get("sample") for t in trials if isinstance(t, dict)] == expected
         and len(trials) == len(expected)

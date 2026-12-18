@@ -6,7 +6,16 @@ import unittest
 
 from test_authoring_compiler import FILES, example
 
-from app.authoring import agent, evidence, facts, prompts, revisions
+from app.authoring import (
+    agent,
+    certificate,
+    compiler,
+    evidence,
+    facts,
+    prompts,
+    revisions,
+    trial,
+)
 from app.authoring.draft import Draft
 from app.authoring.opencode import MODEL, RunError
 from app.exam_flow.types import digest
@@ -105,6 +114,60 @@ def material(kind="repository_understanding"):
 
 
 class QuestionEvidenceTest(unittest.TestCase):
+    def test_minimal_pairs_change_only_one_graded_answer(self):
+        for kind in ("repository_understanding", "code_review"):
+            doc, _, _, grid, review = material(kind)
+            audit = facts.assessments(doc, grid, review)
+            challenge = facts.contrast(doc, audit)
+            second = compiler.profile(kind)[1][0]
+            public = compiler.public(doc)[second]
+            variants = [
+                trial.sample_answers(doc, public, s, challenge)
+                for s in certificate.TEXT_SAMPLES
+            ]
+            self.assertEqual(len({digest(v) for v in variants}), 5)
+            for answer in variants[-2:]:
+                self.assertEqual(
+                    [k for k, v in answer.items() if variants[0][k] != v],
+                    [challenge["answer_id"]],
+                )
+            if kind == "code_review":
+                correct = variants[0]["findings"]["reports"][0]
+                mistake = variants[-1]["findings"]["reports"][0]
+                self.assertEqual(
+                    [k for k, v in correct.items() if v != mistake[k]], ["cause"]
+                )
+
+    def test_trial_requires_discrimination_on_chosen_mark_not_total(self):
+        trials = [
+            dict(
+                sample=label,
+                total=score,
+                answers_hash=label,
+                scores={"q3.reason": points},
+            )
+            for label, score, points in zip(
+                certificate.TEXT_SAMPLES,
+                [100, 20, 0, 99, 96],
+                [4, 0, 0, 4, 0],
+                strict=True,
+            )
+        ]
+        check = dict(criterion="q3.reason", maximum=4, digest="test")
+        self.assertTrue(certificate.distinguished(trials, check))
+        for i, change in [
+            (4, dict(scores={"q3.reason": 4})),
+            (3, dict(scores={"q3.reason": 1})),
+            (4, dict(answers_hash="equivalent")),
+            (3, dict(total=75)),
+            (2, dict(total=1)),
+        ]:
+            rows = copy.deepcopy(trials)
+            rows[i].update(change)
+            self.assertFalse(certificate.distinguished(rows, check))
+        self.assertFalse(certificate.distinguished(trials[:3], check))
+        self.assertFalse(certificate.distinguished(trials, None))
+
     def test_public_solve_is_blind_and_auditor_does_not_receive_guesses(self):
         doc, _, answers, grid, _ = material()
         public = facts.solve_prompt(doc)
