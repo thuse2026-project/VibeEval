@@ -74,6 +74,7 @@ def inputs(lease):
                     and prior.action == "draft"
                     and records.resumable(prior)
                     and prior.checkpoint.get("question") == checkpoint.get("question")
+                    and prior.checkpoint.get("questions") == checkpoint.get("questions")
                 ):
                     break
                 turns = prior.checkpoint.get("turns", {})
@@ -112,10 +113,12 @@ def inputs(lease):
         session = {} if checkpoint.get("cycle") else deepcopy(draft.session)
         if lease.action == "draft" and data.get("document"):
             target = checkpoint.get("question")
+            targets = checkpoint.get("questions")
             issues = [
                 issue
                 for issue in records.validation_issues(db, draft, data)
-                if not target or issue["question"] == target
+                if (not target or issue["question"] == target)
+                and (not targets or issue["question"] in targets)
             ]
             if issues:
                 # The accepted brief, decision, document and recent messages are
@@ -125,7 +128,13 @@ def inputs(lease):
                 checkpoint["feedback_for_revision"] = {
                     "stage": "observe",
                     "issues": [issue["message"] for issue in issues],
-                    "observed": verification.repair_values(issues, target),
+                    "observed": {
+                        key: values
+                        for number in (targets or [target])
+                        for key, values in verification.repair_values(
+                            issues, number
+                        ).items()
+                    },
                 }
         return Inputs(data, files, reference, session, checkpoint)
 

@@ -589,6 +589,7 @@ def enqueue(db, owner, task, key, body):
             k: previous.checkpoint.get(k)
             for k in (
                 "question",
+                "questions",
                 "limit_question",
                 "cycle",
                 "auto_repair",
@@ -783,7 +784,7 @@ def resumable(job):
     )
 
 
-def follow_up(db, draft, job, action, *, question=None, feedback=None):
+def follow_up(db, draft, job, action, *, question=None, questions=None, feedback=None):
     """Called under the same task lock as the terminal event. Never impersonate an examiner."""
     assert job.status not in ACTIVE and action in ("draft", "validate")
     if not job.checkpoint.get("auto_repair"):
@@ -792,7 +793,7 @@ def follow_up(db, draft, job, action, *, question=None, feedback=None):
     if not 1 <= cycle <= MAX_REPAIRS:
         return
     scope = job.checkpoint.get("limit_question")
-    if action == "draft" and scope and question != scope:
+    if action == "draft" and scope and (question != scope or questions):
         return
     checkpoint = dict(
         auto_repair=True,
@@ -801,6 +802,7 @@ def follow_up(db, draft, job, action, *, question=None, feedback=None):
         cycle=cycle,
         parent=job.id,
         question=question,
+        questions=questions,
         feedback_for_revision=feedback,
     )
     child = _schedule(
@@ -836,9 +838,11 @@ def repair_validation(db, draft, job):
         issues = validation_issues(db, draft, get_snapshot(db, draft))
         if not issues:
             return
-        target = next((v["question"] for v in issues if v["revise"]), None)
-        if target:
-            follow_up(db, draft, job, "draft", question=target)
+        targets = sorted({v["question"] for v in issues if v["revise"]})
+        if len(targets) == 1:
+            follow_up(db, draft, job, "draft", question=targets[0])
+        elif targets:
+            follow_up(db, draft, job, "draft", questions=targets)
     elif job.error_code in CORRECTABLE:
         reason = job.checkpoint.get("feedback")
         if reason and sources.safe_material(reason):
@@ -891,6 +895,7 @@ def job_info(row):
         action=row.action,
         can_resume=resumable(row),
         question=row.checkpoint.get("question"),
+        questions=row.checkpoint.get("questions"),
         repair_cycle=row.checkpoint.get("cycle", 0),
         repair_limit=MAX_REPAIRS,
         status=row.status,
@@ -975,13 +980,31 @@ def validation_issues(db, draft, snapshot):
     original = get_snapshot(db, draft, base.revision)
     if any(digest(original[k]) != digest(snapshot[k]) for k in ("document", "scope")):
         return []
-    from app.authoring.verification import revision_issues
+    from app.authoring.verification import measured, revision_issues
 
     try:
+        doc = Draft.model_validate(snapshot["document"])
+        early = run.checkpoint.get("before_blind") is True
+        if early:
+            cases = [c for q in doc.questions for c in q.checks]
+            wrong = {
+                c.key: actual
+                for c, actual, ok in measured(cases, run.checkpoint.get("observations"))
+                if not ok
+            }
+            repeat = [c for c in cases if c.key in wrong]
+            if not wrong or digest(wrong) != digest(
+                {
+                    c.key: actual
+                    for c, actual, _ in measured(repeat, run.checkpoint.get("repeat"))
+                }
+            ):
+                return []
         return revision_issues(
-            Draft.model_validate(snapshot["document"]),
+            doc,
             run.checkpoint.get("observations"),
             run.checkpoint.get("predictions"),
+            before_blind=early,
         )
     except ValueError:
         # Incomplete legacy evidence is never a basis for suggesting a correction.

@@ -1,6 +1,7 @@
 """Evidence the authoring and review models cannot write themselves."""
 
 import json
+import re
 
 from app.authoring import sources
 from app.authoring.images import files_hash, validate_files
@@ -9,47 +10,57 @@ from app.grading import datasette
 from app.grading import python_scenarios as scenarios
 
 
-def observations(checks, files, image, docker_url):
-    """Run a closed set of source claims, without entering the scoring path."""
+class InvalidCheck(ValueError):
+    """The proposed setup is invalid. A failed sandbox is a different event."""
+
+
+def observations(checks, files, image, docker_url, *, guard=lambda: None):
+    """Give each independent example a fresh filesystem and interpreter."""
     validate_files(files, ())
     if not checks or len(checks) > 20 or len({c.key for c in checks}) != len(checks):
         raise ValueError("需要 1 至 20 条不同的验证")
     for check in checks:
         check.check_modules(files)
 
-    def run(channel):
-        rows = []
-        for c in checks:
-            steps = [step.model_dump() for step in c.steps]
-            result = channel.call("observe", "claim", steps=steps)
-            if (
-                not isinstance(result, dict)
-                or set(result) != {"observations"}
-                or len(scenarios.encode(result)) > 32768
-            ):
-                raise ValueError("没有得到完整观测")
-            rows.append(
-                dict(
-                    key=c.key,
-                    plan=digest(c.model_dump()),
-                    actual=result["observations"],
-                    matches=scenarios.encode(result)
-                    == scenarios.encode({"observations": c.expected}),
-                )
+    rows = []
+    for case in checks:
+        guard()
+        steps = [step.model_dump() for step in case.steps]
+        result = datasette.evaluate(
+            [dict(path=k, content=v) for k, v in files.items()],
+            {"baseline": files, "writable": []},
+            image,
+            docker_url,
+            runner=lambda channel: channel.call("observe", "claim", steps=steps),
+            worker=scenarios.DRIVER,
+        )
+        if isinstance(result, dict) and set(result) == {"setup_error"}:
+            name = result["setup_error"]
+            if not isinstance(name, str) or not re.fullmatch(scenarios.NAME, name):
+                name = "未知错误"
+            raise InvalidCheck(
+                f"检查 {case.key} 未能完成准备（{name}）。请核对模块、对象来源、参数、可序列化的返回值及 store 步骤。"
             )
-        return {"status": "completed", "checks": rows}
+        if (
+            not isinstance(result, dict)
+            or set(result) != {"observations"}
+            or len(scenarios.encode(result)) > 32768
+            or not sources.safe_material(result)
+        ):
+            raise ValueError("没有得到完整、安全的观测")
+        rows.append(
+            dict(
+                key=case.key,
+                plan=digest(case.model_dump()),
+                actual=result["observations"],
+                matches=scenarios.encode(result)
+                == scenarios.encode({"observations": case.expected}),
+            )
+        )
+    return {"status": "completed", "checks": rows}
 
-    return datasette.evaluate(
-        [dict(path=k, content=v) for k, v in files.items()],
-        {"baseline": files, "writable": []},
-        image,
-        docker_url,
-        runner=run,
-        worker=scenarios.DRIVER,
-    )
 
-
-def _conflicts(checks, report, predictions):
+def measured(checks, report):
     keys = [c.key for c in checks]
     if (
         not isinstance(report, dict)
@@ -57,10 +68,8 @@ def _conflicts(checks, report, predictions):
         or not isinstance(report.get("checks"), list)
         or any(not isinstance(row, dict) for row in report["checks"])
         or [row.get("key") for row in report["checks"]] != keys
-        or not isinstance(predictions, dict)
-        or set(predictions) != set(keys)
     ):
-        raise ValueError("实测记录或独立推演不完整")
+        raise ValueError("实测记录不完整")
     for check, row in zip(checks, report["checks"], strict=True):
         actual = row.get("actual")
         expected_matches = scenarios.encode(actual) == scenarios.encode(check.expected)
@@ -68,13 +77,36 @@ def _conflicts(checks, report, predictions):
             row.get("plan") != digest(check.model_dump())
             or not isinstance(actual, list)
             or len(actual) != len(check.expected)
+            or any(
+                not isinstance(v, dict)
+                or (
+                    set(v) != {"value"}
+                    and not (
+                        set(v) == {"raised"}
+                        and isinstance(v["raised"], str)
+                        and re.fullmatch(scenarios.NAME, v["raised"])
+                    )
+                )
+                for v in actual
+            )
             or row.get("matches") is not expected_matches
         ):
             raise ValueError("检查与实测记录不匹配，请重新验证 " + check.key)
-        blind_matches = scenarios.encode(actual) == scenarios.encode(
-            predictions[check.key]
+        yield check, actual, expected_matches
+
+
+def _conflicts(checks, report, predictions, *, before_blind=False):
+    if not before_blind and (
+        not isinstance(predictions, dict) or set(predictions) != {c.key for c in checks}
+    ):
+        raise ValueError("实测记录或独立推演不完整")
+    for check, actual, expected_matches in measured(checks, report):
+        blind_matches = (
+            None
+            if before_blind
+            else scenarios.encode(actual) == scenarios.encode(predictions[check.key])
         )
-        if not expected_matches or not blind_matches:
+        if not expected_matches or blind_matches is False:
             yield check, actual, expected_matches, blind_matches
 
 
@@ -93,12 +125,14 @@ def _display(value):
     return text if len(text) <= 120 else text[:117] + "…"
 
 
-def revision_issues(doc, report, predictions):
+def revision_issues(doc, report, predictions, *, before_blind=False):
     """Explain a failed check without presenting a blind guess as a repair target."""
     numbers = {case.key: i for i, q in enumerate(doc.questions, 1) for case in q.checks}
     checks = [case for q in doc.questions for case in q.checks]
     issues = []
-    for case, actual, matched, blind_ok in _conflicts(checks, report, predictions):
+    for case, actual, matched, blind_ok in _conflicts(
+        checks, report, predictions, before_blind=before_blind
+    ):
         number = numbers[case.key]
         title = f"第 {number} 问 · {case.name}"
         if matched:
@@ -116,7 +150,7 @@ def revision_issues(doc, report, predictions):
             message = title + "：请修订草稿。" + "。".join(changes[:4])
             if len(changes) > 4:
                 message += f"。另有 {len(changes) - 4} 项不同"
-            if not blind_ok:
+            if blind_ok is False:
                 message += "。独立推演也与实测不符"
         issues.append(
             dict(

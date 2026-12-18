@@ -169,6 +169,7 @@ def compose(agent):
             status = "blocked"
         else:
             question = subject.checkpoint.get("question")
+            targets = subject.checkpoint.get("questions")
             controls = None
             tests = None
             issues = subject.checkpoint.get("revision_issues", [])
@@ -200,22 +201,29 @@ def compose(agent):
                 )
 
             def prepare(row):
-                document, variants = prompts.material(
-                    data,
-                    subject.files,
-                    subject.reference,
-                    question,
-                    row,
-                    controls=controls,
-                    observed=verification.repair_values(issues, question),
-                )
+                if targets:
+                    document, variants = prompts.measured_patches(
+                        data, subject.files, targets, row, issues
+                    )
+                else:
+                    document, variants = prompts.material(
+                        data,
+                        subject.files,
+                        subject.reference,
+                        question,
+                        row,
+                        controls=controls,
+                        observed=verification.repair_values(issues, question),
+                    )
                 verification.require_correction(document, issues, question)
                 return document, variants
 
             result, receipt = agent.ask(
                 "draft",
                 "author",
-                prompts.draft_prompt(data, question, notes, tests=tests),
+                prompts.draft_prompt(
+                    data, question, notes, tests=tests, targets=targets
+                ),
                 prepare,
                 lambda row: cited(row[0]["sources"]),
             )

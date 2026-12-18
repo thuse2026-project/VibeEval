@@ -73,27 +73,41 @@ def compile_version(doc, material, files, image):
     )
 
 
-def reconcile(agent, compiled, files, issues, behavior):
-    """Resolve prediction errors without granting any permission to edit."""
+def repeat_checks(agent, compiled, files, issues, report):
     lease = agent.lease
     lease.step("repeat")
     keys = {issue["key"] for issue in issues}
     cases = [c for q in compiled.draft.questions for c in q.checks if c.key in keys]
-    measured = {
-        r["key"]: r["actual"] for r in behavior["results"]["checks"] if r["key"] in keys
-    }
-    repeat = verification.observations(
-        cases, files, compiled.spec.image_ref, agent.cfg.docker_url
-    )
-    lease.save(repeat=repeat)
+    measured = {r["key"]: r["actual"] for r in report["checks"] if r["key"] in keys}
     try:
-        verification.compare_independent(cases, repeat, measured)
+        repeat = verification.observations(
+            cases,
+            files,
+            compiled.spec.image_ref,
+            agent.cfg.docker_url,
+            guard=lease.check,
+        )
+        lease.save(repeat=repeat)
+        repeated = {
+            c.key: actual for c, actual, _ in verification.measured(cases, repeat)
+        }
+        if scenarios.encode(repeated) != scenarios.encode(measured):
+            raise ValueError("different observation")
     except ValueError:
         raise Rejected(
             "UNSTABLE_CHECK", "两次实测结果不一致或不完整，请核对用例及其运行条件。"
         ) from None
     if not sources.safe_material(measured):
         raise RunError("UNSAFE_OUTPUT")
+    return cases, measured, repeat
+
+
+def reconcile(agent, compiled, files, issues, behavior):
+    """Resolve prediction errors without granting any permission to edit."""
+    lease = agent.lease
+    cases, measured, repeat = repeat_checks(
+        agent, compiled, files, issues, behavior["results"]
+    )
     findings, receipt = agent.ask(
         "reconcile",
         "reconcile",
@@ -181,6 +195,28 @@ def verify_behavior(agent, compiled, files):
             "mode": "static",
             "note": "本题没有可执行检查，仅核对源码引文与独立评审。请人工逐项核实静态结论。",
         }
+    # Execute first. A demonstrably wrong answer needs a correction, not
+    # a paid prediction about the discarded draft. The reader gets only
+    # anonymous operations in a separate session, never this measurement.
+    lease.step("observe")
+    try:
+        report = verification.observations(
+            checks,
+            files,
+            compiled.spec.image_ref,
+            agent.cfg.docker_url,
+            guard=lease.check,
+        )
+        wrong = verification.revision_issues(doc, report, None, before_blind=True)
+    except verification.InvalidCheck as exc:
+        raise Rejected("MATERIALS", str(exc)) from None
+    except ValueError:
+        raise RunError("RUNTIME") from None
+    lease.save(observations=report)
+    if wrong:
+        repeat_checks(agent, compiled, files, wrong, report)
+        lease.save(before_blind=True)
+        raise Rejected("DISAGREEMENT", "\n".join(v["message"] for v in wrong)[:1600])
     checkpoint = agent.inputs.checkpoint
     prompt = prompts.predict_prompt(checks, retry=bool(checkpoint.get("cycle")))
     prior = prior_prediction(checks, files, prompt, checkpoint.get("prior_blind"))
@@ -198,11 +234,7 @@ def verify_behavior(agent, compiled, files):
         k: {"citation": v["citation"], "basis": v["basis"]}
         for k, v in assessment.items()
     }
-    lease.step("observe")
-    report = verification.observations(
-        checks, files, compiled.spec.image_ref, agent.cfg.docker_url
-    )
-    lease.save(observations=report, predictions=predictions, blind=receipt)
+    lease.save(predictions=predictions, blind=receipt)
     try:
         issues = verification.revision_issues(doc, report, predictions)
     except ValueError as exc:

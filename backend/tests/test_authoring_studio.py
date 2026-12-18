@@ -1118,8 +1118,8 @@ class StudioTests(unittest.TestCase):
             validation.verify_behavior(blind, compiled, FILES)
         self.assertEqual(rejected.exception.code, "DISAGREEMENT")
         self.assertIn("预期 9，实测 2", rejected.exception.feedback)
-        self.assertNotIn("检查返回值", blind.ask.call_args.args[2])
-        self.assertNotIn("wrong", blind.ask.call_args.args[2])
+        blind.ask.assert_not_called()
+        self.assertNotIn("独立推演", rejected.exception.feedback)
         # Jobs saved before structured feedback only have this human-readable note.
         lease.fail("DISAGREEMENT", "旧版非结构化描述", repair=True)
         self.assertIsNone(jobs.claim(self.factory))
@@ -1308,6 +1308,9 @@ class StudioTests(unittest.TestCase):
             self.assertEqual(step, role)
             receipt = {"session_hash": role}
             if step == "blind":
+                self.assertNotIn("检查返回值", prompt)
+                self.assertNotIn("wrong", prompt)
+                self.assertNotIn("measured", prompt)
                 if conflict:
                     result["wrong"]["outputs"] = [{"value": 8}]
                 return result, receipt
@@ -1491,6 +1494,66 @@ class StudioTests(unittest.TestCase):
             [{"value": 3}],
         )
         next_job.fail("MODEL_UNAVAILABLE", repair=True)
+        self.assertIsNone(jobs.claim(self.factory))
+
+    def test_parallel_mismatches_remain_one_scoped_revision_across_resume(self):
+        self.compose_initial(self.confirm_plan())
+        first = jobs.claim(self.factory)
+        with first.transaction() as (db, job, draft):
+            data = records.get_snapshot(db, draft)
+            q = data["document"]["questions"]
+            second = q[1]["checks"][0]
+            other = {
+                **second,
+                "key": "also_wrong",
+                "steps": [{**second["steps"][0], "args": [5]}],
+            }
+            q[3]["checks"] = [other]
+            first.complete(db, job)
+            records.save_revision(db, draft, data, "draft", "draft", write_key=key())
+            records.follow_up(db, draft, job, "validate")
+        check = jobs.claim(self.factory)
+        report = dict(
+            status="completed",
+            checks=[
+                dict(
+                    key=c["key"], plan=digest(c), actual=[dict(value=v)], matches=False
+                )
+                for c, v in [(second, 2), (other, 6)]
+            ],
+        )
+        check.save(observations=report, repeat=report, before_blind=True)
+        check.fail("DISAGREEMENT", "两问有冲突", repair=True)
+        child = jobs.claim(self.factory)
+        self.assertEqual(agent.inputs(child).checkpoint["questions"], [2, 4])
+        child.fail("TIMEOUT")
+        self.client.post(
+            self.q + "/runs",
+            json=dict(
+                action="draft",
+                request_key=key(),
+                revision=child.revision,
+                resume_id=child.id,
+            ),
+        ).raise_for_status()
+        resumed = jobs.claim(self.factory)
+        checkpoint = agent.inputs(resumed).checkpoint
+        self.assertEqual(checkpoint["questions"], [2, 4])
+        self.assertEqual(
+            checkpoint["feedback_for_revision"]["observed"],
+            {"wrong": [{"value": 2}], "also_wrong": [{"value": 6}]},
+        )
+        self.assertEqual(checkpoint["cycle"], 2)
+        resumed.fail("BUDGET")
+
+    def test_multiple_mismatches_never_expand_single_question_consent(self):
+        _, lease, _ = self.start_repairs()
+        with patch.object(
+            records,
+            "validation_issues",
+            return_value=[{"question": i, "revise": True} for i in [2, 4]],
+        ):
+            lease.fail("DISAGREEMENT", "修订超出授权", repair=True)
         self.assertIsNone(jobs.claim(self.factory))
 
     def test_expiry_cancellation_quota_and_sealed_identity(self):

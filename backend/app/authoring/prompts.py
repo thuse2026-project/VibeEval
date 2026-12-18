@@ -359,6 +359,53 @@ def material(data, files, reference, question, result, *, controls=None, observe
     return doc.model_dump(mode="json"), variants
 
 
+def measured_patches(data, files, targets, row, issues):
+    """Make one atomic revision, preserving all questions outside the mismatch set."""
+    from app.authoring import verification
+
+    expected = {issue["question"] for issue in issues if issue["revise"]}
+    if (
+        set(targets) != expected
+        or not expected
+        or data["kind"] != "repository_understanding"
+        or set(row) != {f"q{i}" for i in expected}
+    ):
+        raise ValueError("只提交全部有实测冲突的小问，按 q 加题号分别给出修订")
+    original = data["document"]
+    doc = deepcopy(original)
+    errors = {}
+    for i in targets:
+        key = f"q{i}"
+        patch = row[key]
+        if (
+            not isinstance(patch, dict)
+            or not {"reference", "sample", "marks"} <= patch.keys()
+            or set(patch)
+            - {"reference", "sample", "marks", "checks", "body", "use_observed"}
+        ):
+            errors[key] = (
+                "每问均须提供完整的 reference、sample、marks 及修正的 checks 或 use_observed"
+            )
+            continue
+        try:
+            candidate, _ = material(
+                data,
+                files,
+                {},
+                i,
+                patch,
+                observed=verification.repair_values(issues, i),
+            )
+            verification.require_correction(candidate, issues, i)
+            doc["questions"][i - 1] = candidate["questions"][i - 1]
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            errors[key] = contract_error(exc)
+    if errors:
+        raise Parts(errors, {key: (key,) for key in errors})
+    # Reject collisions even when each edit would be valid on its own.
+    return Draft.model_validate(doc).model_dump(mode="json"), data["variants"]
+
+
 def required_checks(data):
     decision = data.get("decision") or {}
     if data["kind"] == "repository_understanding" and decision.get("require_checks"):
@@ -581,11 +628,13 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
     )
 
 
-SCENARIO = """每条检查写成 {"key":"小写英文或下划线","name":"简洁名称","steps":[{"target":"模块名.构造器","args":[],"store":"x"},{"target":"$x.方法名","args":[1],"expect":{"value":2}}]}。每一步二选一：store 为唯一的英文变量名（中间对象，不检查），或 expect 为 {"value":实际返回的JSON值} 或 {"raised":"异常类名"}（观测结果，不赋值）。每个用例至少一步带 expect，最后一步应有 expect。不得另写 expected 数组。可以有 args 数组与 kwargs 对象，用 {"$ref":"x"} 引用已保存对象，{"$symbol":"模块.类名"} 传入类。只能调仓库内 Python 模块的函数或构造器、已存实例的公开方法（$实例.方法，恰好一个点，不允许多级属性、下划线开头、链式表达式或访问类属性）、len、list、tuple、dict、getitem(值,下标)、type_name(值) 返回 Python 类型短名、hashable(值) 返回布尔。无其他操作。"""
+SCENARIO = """每条检查写成 {"key":"小写英文或下划线","name":"简洁名称","steps":[{"target":"模块名.构造器","args":[],"store":"x"},{"target":"$x.方法名","args":[1],"expect":{"value":2}}]}。每一步二选一：store 为唯一的英文变量名（中间对象，不检查），或 expect 为 {"value":实际返回的JSON值} 或 {"raised":"异常类名"}（观测结果，不赋值）。每个用例至少一步带 expect，最后一步应有 expect。不得另写 expected 数组。可以有 args 数组与 kwargs 对象，用 {"$ref":"x"} 引用已保存对象，{"$symbol":"模块.类名"} 传入类。只能调仓库内 Python 模块的函数或构造器、已存实例的公开方法（$实例.方法，恰好一个点，不允许多级属性、下划线开头、链式表达式或访问类属性）、len、list、tuple、dict、getitem(值,下标)、setitem(对象,下标,值)、delitem(对象,下标)、type_name(值) 返回 Python 类型短名、hashable(值) 返回布尔。无其他操作。"""
 
 
 MAPPING_CALLS = (
-    "检查步骤禁止调用 __setitem__、__getitem__ 等特殊方法。对映射先核对源码，"
+    "禁止直接调用 __setitem__、__getitem__、__delitem__ 等特殊方法。"
+    '对 x[key]=value 使用 {"target":"setitem","args":[{"$ref":"x"},"A",1],"expect":{"value":null}}，'
+    "对 del x[key] 使用 delitem 与两个参数。成功时观测 null；遇到异常写 raised。"
     '仅当公开 update 与单次写入语义相符时，可逐次使用 {"target":"$x.update","args":[{"A":1}],"expect":{"value":null}}，'
     '这里假设已确认返回 None。读取用 {"target":"getitem","args":[{"$ref":"x"},"A"],"expect":{"value":1}}。'
     "每条准备数据的调用也必须有 store 或 expect。不要合并会影响顺序的操作。"
@@ -595,7 +644,14 @@ MAPPING_CALLS = (
 def check_calls(case, files):
     """Flag mistakes in proposals without importing or executing a repository."""
     case.check_modules(files)
-    fixed_arity = {"len": 1, "getitem": 2, "type_name": 1, "hashable": 1}
+    fixed_arity = {
+        "len": 1,
+        "getitem": 2,
+        "setitem": 3,
+        "delitem": 2,
+        "type_name": 1,
+        "hashable": 1,
+    }
     constructors = {"dict", "list", "tuple"}
     for s in case.steps:
         module, _, name = s.target.rpartition(".")
@@ -644,7 +700,9 @@ def convert_calls(check):
         return
     outputs = []
     for index, step in enumerate(check["steps"], 1):
-        if str(step.get("target", "")).endswith((".__setitem__", ".__getitem__")):
+        if str(step.get("target", "")).endswith(
+            (".__setitem__", ".__getitem__", ".__delitem__")
+        ):
             raise ValueError(
                 f"第 {index} 步调用了特殊方法，请检查所有用例。" + MAPPING_CALLS
             )
@@ -720,7 +778,7 @@ def code_edits(data, files, reference, row):
     )
 
 
-def draft_prompt(data, question, notes=None, *, tests=None):
+def draft_prompt(data, question, notes=None, *, tests=None, targets=None):
     kind = data["kind"]
     coding = kind in ("bug_fix", "feature_extension")
     packet = context(data)
@@ -758,7 +816,16 @@ def draft_prompt(data, question, notes=None, *, tests=None):
                 "重读数据的写入和读取路径。不得用旧答案、对话里的推测或一般惯例替代实测。"
                 "如果仅独立推演有误，保留已经与实测相符的答案和检查。不要向考生泄露核验结果。"
             )
-    if question:
+    if targets:
+        schema = (
+            "本轮只修订下列有实测冲突的小问，其他部分由平台保留。只返回一个对象，键必须恰好是 "
+            + json_text([f"q{n}" for n in targets])
+            + "，每个值为对应小问要替换的字段组成的对象。沿用 previous.sources 证据编号。"
+            "只能修正本问的 reference、sample、marks、必要的 body 和 checks。"
+            "针对 feedback.observed 中有实测的检查，核实源码原因后，保持调用不变可用 use_observed:true，"
+            "由平台逐条填入相应的实测，无需写 checks。每问仍须提交完整的 reference、sample 与 marks。"
+        )
+    elif question:
         schema = f"仅修订第 {question} 小问。本轮覆盖整题起草格式。只返回需要变更的字段组成的 JSON 对象，例如只改题干则只返回 body，其余字段由平台原样保留。不要重复输出无需变更的试考答案、检查或评分项。只使用 previous.sources 中已有证据。"
         if notes and notes.get("observed"):
             schema += (
@@ -819,6 +886,10 @@ def operations(case, label=None):
         expr = call + "(" + ", ".join(args) + ")"
         if call == "getitem" and len(args) == 2:
             expr = f"{args[0]}[{args[1]}]"
+        elif call == "setitem" and len(args) == 3:
+            expr = f"operator.setitem({', '.join(args)})"
+        elif call == "delitem" and len(args) == 2:
+            expr = f"operator.delitem({', '.join(args)})"
         elif call == "type_name" and len(args) == 1:
             expr = f"type({args[0]}).__name__"
         elif call == "hashable" and len(args) == 1:

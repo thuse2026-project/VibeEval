@@ -149,3 +149,195 @@ class ResponseTests(unittest.TestCase):
                     FILES,
                     {**self.rows, "case2": {**entry(2), "outputs": [invalid]}},
                 )
+
+
+class EvidenceTests(unittest.TestCase):
+    def setUp(self):
+        from test_authoring_compiler import FILES as SOURCE
+        from test_authoring_compiler import example
+
+        from app.authoring.draft import Draft
+
+        self.files = SOURCE
+        raw = example()
+        for i, q in enumerate(raw["questions"], 1):
+            q["sample"] = f"计算得到 {i}"
+            q["checks"] = [
+                dict(
+                    key=f"v{i}",
+                    name="测试",
+                    steps=[dict(target="maths.inc", args=[i])],
+                    expected=[dict(value=i if i in (2, 4) else i + 1)],
+                )
+            ]
+        self.doc = Draft.model_validate(raw)
+        self.report = {
+            "status": "completed",
+            "checks": [
+                dict(
+                    key=q.checks[0].key,
+                    plan=digest(q.checks[0].model_dump()),
+                    actual=[dict(value=i + 1)],
+                    matches=i not in (2, 4),
+                )
+                for i, q in enumerate(self.doc.questions, 1)
+            ],
+        }
+        self.repeat = dict(status="completed", checks=self.report["checks"][1::2])
+        self.data = {
+            "kind": self.doc.kind,
+            "decision": {"require_checks": True},
+            "document": self.doc.model_dump(mode="json"),
+            "variants": {},
+        }
+
+    def test_reject_before_paying_for_blind_read_and_recheck_every_mismatch(self):
+        from unittest.mock import patch
+
+        from app.authoring import validation
+
+        reader = Mock()
+        with (
+            patch.object(
+                validation.verification,
+                "observations",
+                side_effect=[self.report, self.repeat],
+            ) as observe,
+            self.assertRaises(Rejected) as result,
+        ):
+            validation.verify_behavior(reader, Mock(draft=self.doc), self.files)
+        self.assertEqual(result.exception.code, "DISAGREEMENT")
+        self.assertIn("第 2 问", result.exception.feedback)
+        self.assertIn("第 4 问", result.exception.feedback)
+        self.assertNotIn("独立推演", result.exception.feedback)
+        reader.ask.assert_not_called()
+        self.assertEqual([c.key for c in observe.call_args.args[0]], ["v2", "v4"])
+        reader.lease.save.assert_any_call(before_blind=True)
+        changed = deepcopy(self.repeat)
+        changed["checks"][0]["actual"] = [dict(value=0)]
+        with (
+            patch.object(
+                validation.verification,
+                "observations",
+                side_effect=[self.report, changed],
+            ),
+            self.assertRaises(Rejected) as result,
+        ):
+            validation.verify_behavior(reader, Mock(draft=self.doc), self.files)
+        self.assertEqual(result.exception.code, "UNSTABLE_CHECK")
+        reader.ask.assert_not_called()
+
+    def test_disjoint_repairs_preserve_every_other_question(self):
+        from app.authoring import verification
+
+        issues = verification.revision_issues(
+            self.doc, self.report, None, before_blind=True
+        )
+        self.assertEqual([i["question"] for i in issues], [2, 4])
+        updates = {
+            f"q{i}": dict(
+                reference=f"加一得 {i+1}",
+                sample=f"我算出 {i+1}",
+                marks=self.data["document"]["questions"][i - 1]["marks"],
+                use_observed=True,
+            )
+            for i in (2, 4)
+        }
+
+        def apply(changes):
+            return prompts.measured_patches(
+                self.data, self.files, [2, 4], deepcopy(changes), issues
+            )[0]
+
+        for wrong in (
+            {"q2": updates["q2"]},
+            {**updates, "q3": updates["q2"]},
+            {**updates, "q4": {}},
+            {**updates, "q4": {**updates["q4"], "title": "旁改"}},
+        ):
+            with self.assertRaises(ValueError):
+                apply(wrong)
+        result = apply(updates)
+        for i, q in enumerate(result["questions"], 1):
+            if i in (2, 4):
+                self.assertEqual(q["checks"][0]["expected"], [{"value": i + 1}])
+            else:
+                self.assertEqual(q, self.data["document"]["questions"][i - 1])
+        self.assertEqual(self.data["document"], self.doc.model_dump(mode="json"))
+        with self.assertRaises(ValueError):
+            verification.compare_independent(
+                [q.checks[0] for q in self.doc.questions], self.report, None
+            )
+
+    def test_setup_and_encoding_failures_are_not_application_exceptions(self):
+        from app.grading import python_scenarios as scenarios
+
+        namespace = {}
+        exec(scenarios.OBSERVE, namespace)
+        observe = namespace["observe"]
+        ref = {"$ref": "d"}
+        self.assertEqual(
+            observe(
+                [
+                    dict(target="dict", store="d"),
+                    dict(target="setitem", args=[ref, "x", 3]),
+                    dict(target="getitem", args=[ref, "x"]),
+                    dict(target="delitem", args=[ref, "x"]),
+                    dict(target="getitem", args=[ref, "x"]),
+                    dict(target="len", args=[ref]),
+                ]
+            ),
+            {
+                "observations": [
+                    {"value": None},
+                    {"value": 3},
+                    {"value": None},
+                    {"raised": "KeyError"},
+                    {"value": 0},
+                ]
+            },
+        )
+        self.assertEqual(
+            observe([dict(target="missing_module.work")]),
+            {"setup_error": "ModuleNotFoundError"},
+        )
+        self.assertEqual(
+            observe([dict(target="dict", store="d"), dict(target="$d.keys")]),
+            {"setup_error": "UnserializableValue"},
+        )
+
+    def test_each_observation_has_a_separate_guest_and_a_checked_response(self):
+        from unittest.mock import patch
+
+        from app.authoring import verification
+
+        checks = [q.checks[0] for q in self.doc.questions]
+
+        def run(*args, runner, **kwargs):
+            ch = Mock()
+            ch.call.return_value = {"observations": [{"value": 3}]}
+            return runner(ch)
+
+        with patch.object(verification.datasette, "evaluate", side_effect=run) as fake:
+            report = verification.observations(checks, self.files, "image", "url")
+            self.assertEqual(len(report["checks"]), 5)
+            self.assertEqual(fake.call_count, 5)
+        with (
+            patch.object(
+                verification.datasette,
+                "evaluate",
+                return_value={"setup_error": "KeyError"},
+            ),
+            self.assertRaises(verification.InvalidCheck),
+        ):
+            verification.observations(checks, self.files, "image", "url")
+        with (
+            patch.object(
+                verification.datasette,
+                "evaluate",
+                return_value={"status": "infrastructure_failed"},
+            ),
+            self.assertRaises(ValueError) as failed,
+        ):
+            verification.observations(checks, self.files, "image", "url")
+        self.assertNotIsInstance(failed.exception, verification.InvalidCheck)

@@ -17,7 +17,7 @@ from app.stage_resources.types import safe_path
 PROFILE = "python_calls_v1"
 PUBLIC_PATH = "tests/test_public.py"
 NAME = r"[A-Za-z][A-Za-z0-9_]{0,63}"
-TARGET = rf"^(?:{NAME}(?:\.{NAME})+|\${NAME}\.{NAME}|len|list|tuple|dict|getitem|type_name|hashable)$"
+TARGET = rf"^(?:{NAME}(?:\.{NAME})+|\${NAME}\.{NAME}|len|list|tuple|dict|getitem|setitem|delitem|type_name|hashable)$"
 
 _PRELUDE = r"""
 import importlib
@@ -59,7 +59,8 @@ _BODY = r"""        parent,attr=name.rsplit(".",1)
                 return lookup(x["$symbol"])
             return {k:resolve(v) for k,v in x.items()}
         return x
-    for step in steps:
+"""
+_LEGACY_LOOP = r"""    for step in steps:
         try:
             obj=lookup(step["target"])(*resolve(step.get("args",[])),**resolve(step.get("kwargs",{})))
             if step.get("store"):
@@ -76,8 +77,45 @@ _BODY = r"""        parent,attr=name.rsplit(".",1)
 _MAPPING = r"""        if name=="dict":
             return dict
 """
-OBSERVE = _PRELUDE + _MAPPING + _EXTENDED + _BODY
-_PREVIOUS = (_PRELUDE + _EXTENDED + _BODY, _PRELUDE + _BASIC + _BODY)
+_ITEMS = r"""        if name=="setitem":
+            def assign(obj,key,value):
+                obj[key]=value
+            return assign
+        if name=="delitem":
+            def remove(obj,key):
+                del obj[key]
+            return remove
+"""
+# A lookup, argument or JSON conversion failure is not an exception thrown
+# by the call being tested. Do not let an oracle "expect" a driver error.
+_LOOP = r"""    for step in steps:
+        try:
+            target=lookup(step["target"])
+            args=resolve(step.get("args",[]))
+            kwargs=resolve(step.get("kwargs",{}))
+        except Exception as e:
+            return {"setup_error":type(e).__name__}
+        try:
+            obj=target(*args,**kwargs)
+        except Exception as e:
+            if step.get("store"):
+                return {"setup_error":type(e).__name__}
+            result.append({"raised":type(e).__name__})
+            continue
+        if step.get("store"):
+            values[step["store"]]=obj
+            continue
+        try:
+            result.append({"value":json.loads(json.dumps(obj,allow_nan=False))})
+        except Exception:
+            return {"setup_error":"UnserializableValue"}
+    return {"observations":result}
+"""
+OBSERVE = _PRELUDE + _ITEMS + _MAPPING + _EXTENDED + _BODY + _LOOP
+_PREVIOUS = tuple(
+    _PRELUDE + lookup + _BODY + _LEGACY_LOOP
+    for lookup in (_MAPPING + _EXTENDED, _EXTENDED, _BASIC)
+)
 _PROTOCOL = r"""
 import contextlib,sys
 sys.path.insert(0,"/workspace")
@@ -130,7 +168,17 @@ def validate_refs(item, names, modules):
 def check_target(target, names, modules):
     if not isinstance(target, str) or not re.fullmatch(TARGET, target):
         raise ValueError("invalid callable")
-    if target in ("len", "list", "tuple", "dict", "getitem", "type_name", "hashable"):
+    if target in (
+        "len",
+        "list",
+        "tuple",
+        "dict",
+        "getitem",
+        "setitem",
+        "delitem",
+        "type_name",
+        "hashable",
+    ):
         return
     module = target.rsplit(".", 1)[0]
     if module.startswith("$"):
