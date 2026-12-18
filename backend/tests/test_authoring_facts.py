@@ -117,6 +117,35 @@ def material(kind="repository_understanding"):
 
 
 class QuestionEvidenceTest(unittest.TestCase):
+    def test_model_meter_keeps_unknown_and_unreported_calls_out_of_confirmed_usage(
+        self,
+    ):
+        calls = [
+            dict(
+                model=MODEL,
+                actual=dict(
+                    prompt_tokens=51, completion_tokens=2, prompt_cache_hit_tokens=10
+                ),
+            ),
+            dict(
+                model="deepseek-v4-pro",
+                actual=dict(prompt_tokens=80, completion_tokens=3),
+            ),
+            dict(model="deepseek-v4-pro", prompt_tokens=9000, completion_tokens=8192),
+            dict(
+                model="private-old-alias",
+                actual=dict(prompt_tokens=23, completion_tokens=4),
+            ),
+        ]
+        rows = records.model_usage(calls)
+        self.assertEqual(len(rows), 3)
+        self.assertNotIn("private-old-alias", str(rows))
+        totals = records.usage(calls)
+        for key in totals:
+            self.assertEqual(sum(row[key] for row in rows), totals[key])
+        self.assertEqual(totals["output"], 9)
+        self.assertEqual(totals["uncertain"], 1)
+
     def test_advice_separates_measured_results_from_predictions_and_private_trial_controls(
         self,
     ):

@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from app.admin.authoring import owned_task
 from app.authoring import constraints, preflight, sources
 from app.authoring.draft import KIND_NAMES, Draft, Strict, apply_coding_rules
+from app.authoring.opencode import MODELS
 from app.authoring.skill import skill_digest
 from app.db.models import (
     AuthoringDraft,
@@ -1151,6 +1152,14 @@ def usage(calls):
     )
 
 
+def model_usage(calls):
+    by_model = {}
+    for call in calls:
+        name = MODELS.get(call.get("model"), "未记录型号")
+        by_model.setdefault(name, []).append(call)
+    return [dict(name=name, **usage(rows)) for name, rows in sorted(by_model.items())]
+
+
 def job_info(row):
     return dict(
         id=row.id,
@@ -1425,6 +1434,7 @@ def job_task(db, owner, task):
             continue
         if job.item_key not in recent or job.status in ACTIVE:
             recent[job.item_key] = job
+    calls = [call for j in jobs for call in j.calls]
     return dict(
         id=task,
         read_only=not enabled(),
@@ -1433,5 +1443,6 @@ def job_task(db, owner, task):
             for d in sorted(drafts, key=lambda row: int(row.item_key[1:]))
         ],
         active=next((job_info(j) for j in jobs if j.status in ACTIVE), None),
-        usage=usage([call for j in jobs for call in j.calls]),
+        usage=usage(calls),
+        model_usage=model_usage(calls),
     )

@@ -422,7 +422,10 @@ test('new studio keeps a certified version during discussion and scopes any acce
       return route.fulfill({ status: 409, json: { detail: '模拟其他页面已经改稿' } });
     }
     if (path.endsWith('/studio')) return route.fulfill({ json: { id, items: [item],
-      usage: { requests: 5, input: 400, cached: 10, output: 250 }, active, sequence: 0 } });
+      usage: { requests: 5, input: 400, cached: 10, output: 250 }, active, sequence: 0,
+      model_usage: [{ name: 'DeepSeek Flash', requests: 3, input: 220, output: 110 },
+        { name: 'DeepSeek Pro', requests: 2, input: 180, output: 140, uncertain: 1 }],
+    } });
     if (path.endsWith('/sources')) return route.fulfill({ json: { sources: [] } });
     if (path.endsWith('/drafts/q1')) return route.fulfill({ json: item });
     return route.fulfill({ status: 404, json: {} });
@@ -430,6 +433,12 @@ test('new studio keeps a certified version during discussion and scopes any acce
   const button = name => page.getByRole('button', { name, exact: true });
   await page.goto('/admin/r2/authoring/' + id + '/studio?item=q1');
   await expect(button('交流')).toHaveAttribute('aria-pressed', 'true');
+  const meter = page.locator('.studio-meter');
+  await meter.locator('summary').click();
+  await expect(meter).toContainText('DeepSeek Pro · 2 次');
+  await expect(meter).toContainText('1 次用量待核对');
+  await expect(meter).toContainText('共输入 400 · 输出 250');
+  await meter.locator('summary').click();
   item.proof.verification = {
     models: { solve: 'reader', audit: 'auditor' }, reused: ['solve'],
     questions: Object.fromEntries(questions.map((q, i) => ['q' + (i + 1), {

@@ -75,6 +75,8 @@
 .studio-meter { padding:14px 0; border-top:1px solid var(--hairline); font-size:var(--text-13); }
 .studio-meter summary { color:var(--muted); font-weight:400; }
 .studio-meter small { display:block; margin-top:8px; }
+.studio-meter[open] { max-width:100%; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.studio-model-usage { display:grid; gap:2px; margin:10px 0; }
 .examiner-frame .studio-setup > .studio-row:first-child h2 { font-size:calc(20px + var(--font-adjust)); margin-bottom:4px; }
 .studio-setup p,.studio-setup > footer > span { color:var(--muted); }
 .studio label.studio-brief { margin-top:20px; gap:10px; font-size:var(--text-16); font-weight:650; }

@@ -2193,7 +2193,7 @@ class StudioTests(unittest.TestCase):
             ).status_code,
             409,
         )
-        lease.reserve(100, 20)
+        lease.reserve(100, 20, model="deepseek-v4-pro")
         with self.assertRaisesRegex(RunError, "BUDGET"):
             lease.reserve(1, 1)
         self.assertEqual(
@@ -2223,6 +2223,19 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(
             self.client.get(self.t + "/studio").json()["usage"],
             dict(requests=1, uncertain=0, input=15, output=6, cached=7),
+        )
+        self.assertEqual(
+            self.client.get(self.t + "/studio").json()["model_usage"],
+            [
+                dict(
+                    name="DeepSeek Pro",
+                    requests=1,
+                    uncertain=0,
+                    input=15,
+                    output=6,
+                    cached=7,
+                )
+            ],
         )
 
     def test_concurrent_authors_and_idempotency(self):

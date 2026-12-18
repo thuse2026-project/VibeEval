@@ -23,7 +23,7 @@ export type Item = {
   task_id: string; item_key: string; kind: string; title: string; revision: number;
   digest: string; status: string; stage: string; updated_at: number; online: boolean;
 };
-export type Task = { id: string; read_only?: boolean; items: Item[]; usage: Usage; active: Run | null; sequence: number };
+export type Task = { id: string; read_only?: boolean; items: Item[]; usage: Usage; model_usage?: (Usage & { name: string })[]; active: Run | null; sequence: number };
 export type Line = { path: string; start: number; end: number; quote: string };
 export type Review = { verdict: string; fields: string[]; refs: string[]; issues: string[]; conclusion: string };
 export type Proposal = {

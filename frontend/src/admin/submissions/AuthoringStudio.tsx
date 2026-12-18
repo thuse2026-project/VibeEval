@@ -234,11 +234,15 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
         </div>}
         {usage && <details className="studio-meter">
           <summary>任务用量 · {usage.requests} 次</summary>
-          <p>输入 {usage.input.toLocaleString()} tokens</p>
-          <p>缓存命中 {usage.cached.toLocaleString()}</p>
-          <p>输出 {usage.output.toLocaleString()} tokens</p>
-          {!!usage.uncertain && <p>{usage.uncertain} 次用量待核对</p>}
-          <small>仅统计在线命题的模型请求。试考评分另计。</small>
+          {task?.model_usage?.map(row => <div className="studio-model-usage" key={row.name}>
+            <strong>{row.name} · {row.requests} 次</strong>
+            <span>输入 {row.input.toLocaleString()} · 输出 {row.output.toLocaleString()}</span>
+            {!!row.uncertain && <span>{row.uncertain} 次用量待核对</span>}
+          </div>)}
+          <p>共输入 {usage.input.toLocaleString()} · 输出 {usage.output.toLocaleString()} tokens</p>
+          <p>其中缓存命中 {usage.cached.toLocaleString()}</p>
+          {!task?.model_usage?.length && !!usage.uncertain && <p>{usage.uncertain} 次用量待核对</p>}
+          <small>仅统计在线命题的模型请求。试考和考试评分另计。</small>
         </details>}
       </aside>}
       <div className="studio-main">
