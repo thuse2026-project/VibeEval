@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from app.authoring import compiler, sources
+from app.authoring import compiler, constraints, sources
 from app.authoring.corrections import Parts, question_parts
 from app.authoring.draft import (
     KIND_NAMES,
@@ -507,6 +507,7 @@ def required_checks(data):
 
 
 def require_coverage(data, doc):
+    constraints.check_document(data, doc)
     required_numbers = required_checks(data)
     if required_numbers:
         missing = [
@@ -588,7 +589,7 @@ def context(data):
             **decision,
             "priority": "suggestion 是已同意的实施建议，必须服从考官原话 text 的数量、值和范围，绝不放宽。逐项以 text 为准。",
         }
-    return dict(
+    result = dict(
         goal=data["goal"],
         kind=data["kind"],
         scope={
@@ -600,6 +601,36 @@ def context(data):
         proposal=active_plan(data),
         decision=decision,
         examiner_decisions=requirements(data),
+    )
+    if (
+        (decision or {}).get("amend")
+        and decision.get("question")
+        and decision.get("text")
+    ):
+        number = decision["question"]
+        result["exact_requirements"] = dict(
+            question=number,
+            original=decision["text"],
+            **constraints.for_question(data, number),
+        )
+    return result
+
+
+def scoped_adjustment(data):
+    """Use the actual instruction for a focused edit, with no generative restatement."""
+    decision = data["decision"]
+    target = decision.get("question")
+    if not target or not decision.get("amend") or not decision.get("text"):
+        return None
+    plan = active_plan(data)
+    if not plan.get("outline") or len(decision["text"]) > 1600:
+        return None
+    outline = list(plan["outline"])
+    outline[target - 1] = decision["text"]
+    return dict(
+        summary=plan["summary"],
+        suggestion=f"仅按最新的考官要求修订第 {target} 问，其他问题、评分、用例及第一阶段材料均保持原样。",
+        outline=outline,
     )
 
 
@@ -835,6 +866,12 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
         + "考官决定按时间排序，decision 是当前要求，明确的变更优先于旧方案。若有 existing_draft，它是本次修订的旧稿；已要求修正的旧问题不构成无法开始修订的理由。交付复审中若仅某个小问有问题，请标明第几问，使用阿拉伯数字。需要考官取舍时选需考官决定。"
         + "确认时补充的要求覆盖旧方案中的冲突内容，沿用、接受等简短回复不撤销之前的具体决定。考官已批准方案中的默认取舍，未指定的技术细节由作者依源码完善。不要重复征询已确定的条件。仅相互冲突且无法同时满足的目标、需要超出授权边界的取舍交给考官。事实疑点、格式与内容错误应选需核实，指明可执行的修订。"
         + "先对照 platform_rules 和最后的考官指示判断，源码能决定的结果与示例参数都不交由考官选择。只审当前方案，不能以新指示替代了旧建议为由要求再次确认。"
+        + (
+            "先逐项比对 exact_requirements.original 的具体数量、输入、排除项和评分要求与实际交付内容，"
+            "在 conclusion 中简述对照结果。与考官原话不符即需核实，不因实现可运行或满足转述建议而放行。"
+            if delivery and "exact_requirements" in packet
+            else ""
+        )
         + "独立推演，不采信作者自述通过。给出可复查的理由。只审核已有数据，禁止代签。字段编号为 "
         + json_text(keys)
         + ("，须覆盖全部。" if delivery else "，至少覆盖 C1、C2、C4。")

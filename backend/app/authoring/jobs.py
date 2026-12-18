@@ -191,6 +191,11 @@ class Lease:
     def step(self, name, **data):
         with self.transaction() as (db, job, _):
             job.step = name
+            # Refreshed pages start at the next event cursor. Retain the
+            # current unit of work, without any prompt or tool payload.
+            current = {k: data[k] for k in ("sample", "sample_index") if k in data}
+            if current or job.checkpoint.get("progress"):
+                job.checkpoint = {**job.checkpoint, "progress": current}
             self.record(db, job, "progress", dict(step=name, **data))
 
     def save(self, **changes):

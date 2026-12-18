@@ -4,7 +4,7 @@ import unittest
 from copy import deepcopy
 from unittest.mock import Mock, patch
 
-from app.authoring import agent, examples, prompts, verification
+from app.authoring import agent, constraints, examples, prompts, verification
 from app.authoring.corrections import Parts
 from app.authoring.opencode import RunError
 from app.exam_flow.types import digest
@@ -146,6 +146,91 @@ class PreparedTests(unittest.TestCase):
         self.assertIn("/job/repository/notice.txt", manifest)
         self.assertIn("/job/repository/items.py", manifest)
         self.assertNotIn("notice.txt", prompts.read_manifest(self.data))
+
+    def test_disappearing_contrast_is_returned_to_the_designer_before_drafting(self):
+        row = deepcopy(self.row)
+        row["q2"] = dict(
+            name="对照",
+            lines=[
+                "items.item({'key': 8}) == 8",
+                "items.item({'key': 8}) == 7",
+            ],
+        )
+        first = [dict(value=4)]
+        same = [dict(value=8), dict(value=8)]
+        with self.assertRaisesRegex(Parts, "预判不同，实测却相同") as exc:
+            self.prepare(row, [first, same, same])
+        self.assertEqual(exc.exception.paths, {"q2": ("q2",)})
+        rejected = self.agent.lease.save.call_args.kwargs["disproved_example"]
+        self.assertEqual(rejected["actual"], rejected["repeat"])
+        self.assertEqual(rejected["cases"][0]["expected"][1], dict(value=7))
+        row["q2"]["lines"][1] = "items.item({'key': 7}) == 7"
+        fixed = self.prepare(row, [first, [dict(value=8), dict(value=7)]])
+        self.assertEqual(fixed["repeat"], {})
+
+    def test_scoped_edit_keeps_verbatim_limits_and_rejects_a_different_input(self):
+        plan = self.data["proposal"]
+        plan.update(summary="目标", suggestion="原建议")
+        message = "只改这一问，用四条订单组成的列表。结论 6 分，原因 14 分。"
+        self.data["decision"].update(
+            amend=True, question=2, text=message, suggestion="三四条"
+        )
+        self.assertEqual(
+            prompts.scoped_adjustment(self.data)["outline"],
+            ["甲", message, "丙", "丁", "戊"],
+        )
+        rules = prompts.context(self.data)["exact_requirements"]
+        self.assertEqual(rules["mark_points"], [6, 14])
+        self.assertEqual(rules["input_list_length"], 4)
+        self.assertEqual(rules["original"], message)
+
+        def parse(values):
+            return examples.cases(
+                self.data,
+                self.agent.inputs.files,
+                2,
+                dict(
+                    name="查询",
+                    lines=[
+                        f"data = {{'key': {values}}}",
+                        "result = items.item(data)",
+                        f"result == {values}",
+                    ],
+                ),
+            )
+
+        with self.assertRaisesRegex(ValueError, "长度为 4"):
+            parse([5, 6, 7])
+        cases = parse([5, 6, 7, 8])
+        self.assertEqual(list(constraints.input_sizes(cases)), [4])
+        edited = Mock(
+            checks=cases,
+            marks=[Mock(points=14), Mock(points=6)],
+            body="```python\ninput = [5,6]\n```",
+        )
+        doc = Mock(questions=[Mock(), edited])
+        with self.assertRaisesRegex(ValueError, "题面示例"):
+            constraints.check_document(self.data, doc)
+        edited.body = "```python\ninput = [5,6,7,8]\n```"
+        constraints.check_document(self.data, doc)
+        edited.marks = [Mock(points=10), Mock(points=10)]
+        with self.assertRaisesRegex(ValueError, "评分点"):
+            constraints.check_document(self.data, doc)
+
+    def test_ambiguous_numbers_are_left_to_independent_review(self):
+        self.assertIsNone(prompts.scoped_adjustment(self.data))
+        for text in [
+            "给一个列表用来读第 2 项",
+            "至少两个对象组成的数组",
+            "两个或三个值组成的列表",
+            "长度为2的列表，长度为3的列表",
+            "阅读五分钟，得分 20 分",
+        ]:
+            self.data["decision"].update(amend=True, question=2, text=text)
+            self.assertEqual(constraints.for_question(self.data, 2), {}, text)
+        self.assertEqual(constraints.lengths("长度为 12 的数组"), {12})
+        self.assertEqual(constraints.lengths("列表中只有两行"), {2})
+        self.assertEqual(list(constraints.code_sizes("```py\n# no lists\n[```")), [])
 
     def test_human_constraints_replace_old_question_suggestions(self):
         self.data["conversation"] = [

@@ -989,6 +989,11 @@ def job_info(row):
         repair_limit=MAX_REPAIRS,
         status=row.status,
         step=row.step,
+        progress={
+            k: v
+            for k, v in row.checkpoint.get("progress", {}).items()
+            if k in ("sample", "sample_index") and isinstance(v, str)
+        },
         error_code=row.error_code,
         usage=usage(row.calls),
         created_at=row.created_at,

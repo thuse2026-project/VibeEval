@@ -126,14 +126,19 @@ def compose(agent):
         pre = data["proposal"]
         decision = data["decision"]
         if decision.get("amend") and (subject.checkpoint.get("cycle") or 1) == 1:
-            adjustment, receipt = agent.ask(
-                "adjustment",
-                "planner",
-                prompts.adjustment_prompt(data),
-                lambda row: prompts.adjustment(data, row),
-                lambda row: cited(pre["sources"]),
-            )
-            data.update(adjustment=adjustment, adjustment_receipt=receipt)
+            adjustment = prompts.scoped_adjustment(data)
+            if adjustment:
+                data.pop("adjustment_receipt", None)
+            else:
+                adjustment, receipt = agent.ask(
+                    "adjustment",
+                    "planner",
+                    prompts.adjustment_prompt(data),
+                    lambda row: prompts.adjustment(data, row),
+                    lambda row: cited(pre["sources"]),
+                )
+                data["adjustment_receipt"] = receipt
+            data["adjustment"] = adjustment
 
         def assess(step, prompt):
             return agent.ask(

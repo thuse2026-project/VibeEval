@@ -885,6 +885,18 @@ class StudioTests(unittest.TestCase):
         current.fail("BUDGET")
         self.assertIsNone(jobs.claim(self.factory))
 
+    def test_progress_survives_refresh_and_drops_previous_sample_on_phase_change(self):
+        lease = self.confirm_plan()
+        lease.step("probe", sample_index="q2_case1")
+        snapshot = self.client.get(self.q).json()["job"]
+        self.assertEqual(snapshot["progress"], {"sample_index": "q2_case1"})
+        lease.step("grading", sample="partial")
+        snapshot = self.client.get(self.q).json()["job"]
+        self.assertEqual(snapshot["progress"], {"sample": "partial"})
+        lease.step("publication")
+        self.assertEqual(self.client.get(self.q).json()["job"]["progress"], {})
+        lease.fail("INTERRUPTED")
+
     def test_explicit_pause_changes_request_and_fences_old_attempt(self):
         initial = self.confirm_plan()
         old = agent.inputs(initial).data
