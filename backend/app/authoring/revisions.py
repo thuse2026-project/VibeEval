@@ -27,7 +27,15 @@ def review_targets(document, feedback, question=None):
     """Group prior review findings without widening a scoped edit."""
     count = len(document["questions"])
     targets = {}
-    for issue in feedback.get("issues", []):
+    # Issued by the platform from verified, question-local IDs. Quoted
+    # statements may mention another question, and never expand edit scope.
+    if feedback.get("targets"):
+        targets = {
+            key: list(reasons)
+            for key, reasons in feedback["targets"].items()
+            if not question or key == f"q{question}"
+        }
+    for issue in () if targets else feedback.get("issues", []):
         numbers = re.findall(r"第\s*([1-5])\s*问", issue)
         for number in numbers:
             if int(number) <= count and (not question or int(number) == question):

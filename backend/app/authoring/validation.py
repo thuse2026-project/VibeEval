@@ -14,6 +14,9 @@ from app.authoring import (
     transitions,
     verification,
 )
+from app.authoring import (
+    evidence as gate,
+)
 from app.authoring.agent import require_tools
 from app.authoring.draft import Draft
 from app.authoring.jobs import Rejected
@@ -428,35 +431,14 @@ def validate(agent):
         phases=prompts.timing(doc.kind),
         source_citations=citations,
     )
-    review, receipt = agent.ask(
-        "final",
-        "final",
-        prompts.review_prompt(data, "final", packet),
-        lambda row: prompts.review(row, doc.kind, doc.sources, "final", data=data),
-        lambda row: {doc.sources[key].path for key in row["refs"]},
-    )
-    sessions = [
-        data["author_receipt"]["session_hash"],
-        data["preliminary"]["receipt"]["session_hash"],
-        *([prepared["receipt"]["session_hash"]] if prepared else []),
-        *(
-            behavior[k]["session_hash"]
-            for k in ("blind", "reconciliation_receipt")
-            if k in behavior
-        ),
-        receipt["session_hash"],
-    ]
-    if (
-        len(set(sessions)) != len(sessions)
-        or data["plan_receipt"]["session_hash"] in sessions[1:]
-    ):
-        raise RunError("REVIEW_REQUIRED")
+    checks, table, review, receipt = gate.inspect(agent, doc, behavior, packet)
     public = dict(
         **packet,
         review=review,
         release_hash=digest(compiled.release),
         image=image,
-        reviewer=receipt["session_hash"],
+        verification=table,
+        reviewer=(receipt or checks["audit"]["receipt"])["session_hash"],
         revision=lease.revision,
     )
     raw = None
@@ -471,6 +453,7 @@ def validate(agent):
         summary = "\n\n".join(
             [
                 "起草前独立审核通过。" + data["preliminary"]["conclusion"],
+                "独立解题与逐项核验记录 " + checks["grid_hash"],
                 "交付前独立审核通过。" + review["conclusion"],
                 "验证方式 " + behavior["mode"] + " · 回执摘要 " + digest(packet),
                 "候选版本摘要 " + digest(compiled.release),
@@ -489,6 +472,7 @@ def validate(agent):
             fingerprint=fingerprint,
         )
     evidence = dict(
+        checks=checks,
         public=public,
         review_receipt=receipt,
         behavior=behavior,
@@ -496,6 +480,8 @@ def validate(agent):
         preliminary=digest(data["preliminary"]),
         decision=digest(data["decision"]),
     )
+    if raw:
+        gate.verify(subject, doc, evidence)
     with lease.transaction() as (db, job, draft):
         proof(db, lease, "validation", evidence, raw)
         draft.status = "review" if raw else "blocked"

@@ -11,6 +11,7 @@ from app.admin import authoring
 from app.admin.authoring_package import question_version_id, read_package
 from app.admin.paper_binding import PaperBindingError
 from app.authoring import certificate, compiler, prompts, records, trial, validation
+from app.authoring import evidence as gate
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import RunError
 from app.db.models import AuthoringItem, AuthoringRelease, PaperVersionBinding
@@ -63,6 +64,7 @@ def reconstruct(lease, material, raw, evidence):
             "当前材料未通过最新检查，请修订并重新验证后再确认入库。\n"
             + "\n".join(errors)[:1500],
         )
+    gate.verify(material, doc, evidence)
     candidate = validation.compile_version(doc, material, files, public["image"])
     with ZipFile(BytesIO(raw)) as z:
         packaged = json.loads(z.read("materials/vibeeval-release.json"))

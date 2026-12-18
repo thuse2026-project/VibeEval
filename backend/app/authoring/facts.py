@@ -1,0 +1,427 @@
+"""Independent answers and a closed evidence set for each grading decision.
+
+IDs are issued by the platform, local to one question, and resolved against
+the immutable draft. Models may explain links or reject a claim. They cannot
+supply execution results, approve another version or sign their own review.
+"""
+
+import re
+from copy import deepcopy
+from typing import Literal
+
+from pydantic import Field
+
+from app.authoring import compiler, prompts, verification
+from app.authoring.corrections import Parts
+from app.authoring.draft import Detail, Strict
+from app.exam_flow.types import digest
+
+PROTOCOL = "question-evidence-1"
+
+
+class Solution(Strict):
+    answer: Detail
+    evidence: prompts.Quote
+    gap: str = Field(default="", max_length=600)
+
+
+class Link(Strict):
+    items: list[str] = Field(min_length=1, max_length=256)
+    basis: str = Field(min_length=5, max_length=600)
+
+
+class Assessment(Strict):
+    verdict: Literal["一致", "独立解有误", "需修订"]
+    basis: str = Field(min_length=8, max_length=900)
+    marks: dict[str, Link] = Field(default_factory=dict)
+    issues: dict[str, Detail] = Field(default_factory=dict)
+
+
+class Contrast(Strict):
+    question: str
+    mark: str
+    sample: str
+    before: str = Field(min_length=2, max_length=600)
+    equivalent: str = Field(min_length=2, max_length=600)
+    mistake: str = Field(min_length=2, max_length=600)
+    basis: str = Field(min_length=8, max_length=600)
+
+
+def solve_prompt(doc):
+    public = compiler.public(doc)
+    (_, _, _, _), (answer, _, _, _) = compiler.profile(doc.kind)
+    # No author input, test calls, marking identifiers, execution or prior turns.
+    packet = dict(
+        kind=doc.kind,
+        stages=public,
+        numbers=[f"q{i}" for i in range(1, len(public[answer]) + 1)],
+    )
+    if doc.coding:
+        from app.grading.python_scenarios import public_script
+
+        packet["public_test"] = public_script(doc.tests)
+    return (
+        prompts.header("独立解题者，只能看到考试公开材料")
+        + """
+请当作第一次拿到题的考生，只按公开材料和真实源码独立解答。逐问给出具体结果和决定结果的条件、重要中间状态及理由，不推测命题者意图。只写题目要求的内容，不增添未经证实的细节。
+题目确有歧义时 gap 写缺失条件及不同解读，否则留空。审阅题按位置、触发、实际、预期、根因写出报告。编程题依据公开任务提出实现与反例，再独立回答冻结问答，不假称做过实验。
+按作答区顺序返回一个对象，键恰好为 numbers 中的编号。每个值形如 {"answer":"简明完整回答","evidence":{"path":"相对路径","line":1},"gap":""}。line 指决定结论的关键实现行。每问 answer 建议不超过 360 字。
+"""
+        + prompts.json_text(packet)
+    )
+
+
+def numbered(doc):
+    return {f"q{i}": q for i, q in enumerate(doc.questions, 1)}
+
+
+def _sections(row, expected, read):
+    if not isinstance(row, dict) or set(row) - set(expected):
+        raise ValueError("顶层只允许 " + "、".join(expected))
+    out = {}
+    errors = {}
+    for key in expected:
+        try:
+            if key not in row:
+                raise ValueError("缺少本问")
+            out[key] = read(key, row[key])
+        except ValueError as exc:
+            errors[key] = prompts.contract_error(exc)
+    if errors:
+        raise Parts(errors, {key: (key,) for key in errors})
+    return out
+
+
+def solutions(doc, files, row):
+    def read(key, value):
+        item = Solution.model_validate(value)
+        source = item.evidence.locate(files)
+        return dict(answer=item.answer, evidence=source.model_dump(), gap=item.gap)
+
+    return _sections(row, numbered(doc), read)
+
+
+def solution_files(answers):
+    return {s["evidence"]["path"] for s in answers.values()}
+
+
+def fragments(text, prefix):
+    # Keep punctuation with the original statement. No inference about truth,
+    # rule names or language syntax. Quoted spans still refer to the full draft.
+    parts = [v.strip() for v in re.split(r"(?<=。)|\n+", text) if v.strip()]
+    return {f"{prefix}{i}": s for i, s in enumerate(parts, 1)}
+
+
+def sample_parts(q):
+    if q.findings:
+        return {
+            f"s{i}": dict(report=index, field=field, text=value)
+            for i, (index, field, value) in enumerate(
+                (
+                    (j, k, v)
+                    for j, report in enumerate(q.findings)
+                    for k, v in report.model_dump().items()
+                ),
+                1,
+            )
+        }
+    return {
+        key: dict(text=text) for key, text in fragments(q.sample or "", "s").items()
+    }
+
+
+def facts(doc, behavior, answers):
+    """Rebuild all reviewable facts from one document and its own actuals."""
+    checks = [c for q in doc.questions for c in q.checks]
+    actual = {}
+    packet = dict(kind=doc.kind, first=doc.first, questions={})
+    if checks:
+        actual = {
+            c.key: values
+            for c, values, _ in verification.measured(checks, behavior["results"])
+        }
+        if any(not row["matches"] for row in behavior["results"]["checks"]):
+            raise ValueError("草稿预期与固定源码实测不符")
+    if doc.coding:
+        controls = [
+            dict(
+                key=c.key,
+                program=prompts.operations(c),
+                expected=c.expected,
+                public=c.public,
+            )
+            for c in doc.tests.criteria
+        ]
+        prompts.control_matrix(controls, {"behavior": behavior})
+        packet["controls"] = controls
+    for key, q in numbered(doc).items():
+        observations = {}
+        calls = []
+        for c in q.checks:
+            ids = []
+            for i, v in enumerate(actual[c.key], 1):
+                oid = f"o{len(observations)+1}"
+                observations[oid] = dict(case=c.key, position=i, actual=v)
+                ids.append(oid)
+            calls.append(
+                dict(
+                    case=c.key,
+                    program=prompts.operations(c),
+                    prints=ids,
+                    transitions=behavior.get("transitions", {}).get(c.key, []),
+                )
+            )
+        reference = fragments(q.reference, "r")
+        sample = sample_parts(q)
+        packet["questions"][key] = dict(
+            required_items=[*reference, *sample, *observations],
+            title=q.title,
+            body=q.body,
+            independent=answers[key],
+            calls=calls,
+            observations=observations,
+            reference=reference,
+            sample=sample,
+            marks={
+                f"m{i}": dict(
+                    anchor=m.anchor,
+                    points=m.points,
+                    refs=m.refs,
+                    evidence_required=m.evidence_required,
+                )
+                for i, m in enumerate(q.marks, 1)
+            },
+            sources={s: doc.sources[s].model_dump() for m in q.marks for s in m.refs},
+        )
+    return packet
+
+
+def audit_files(packet):
+    paths = {
+        s["path"] for q in packet["questions"].values() for s in q["sources"].values()
+    }
+    return paths | {
+        q["independent"]["evidence"]["path"] for q in packet["questions"].values()
+    }
+
+
+def audit_prompt(packet):
+    probe = (
+        ""
+        if "controls" in packet
+        else """
+所有小问均无问题时，还须在顶层给一个 probe。挑一个最容易出现结果对但关键因果错的独立给分点，定位一个关联的 s 编号和其中唯一出现的原文短语。只替换这个短语，一种改写等义正确，另一种是可信却明确违反该给分点的误解。保留其它证据和正确的输出值，切勿改变题面、列出分数或标明对错。纯结果题可让错误版本改错一个关键事实。审阅报告只能改一个报告字段。
+格式为 {"question":"q1","mark":"m1","sample":"s1","before":"样例的连续原文","equivalent":"同义替换文本","mistake":"错误替换文本","basis":"两者应按哪个条件区分"}。只交替换部分，不复述整份答卷。若任一题退回则不需要 probe。
+"""
+    )
+    return (
+        prompts.header("独立技术审查者，逐项对照固定源码、实测与考生独立解")
+        + """
+每问是一个独立集合，按 questions 下的 q 编号审核。先根据源码和调用核实题干与实际运行是否相同，再逐条反证 reference 中的 r、sample 中的 s、marks 中的 m。独立解也可能错，不能作为真值。
+o 是平台实际运行的输出，按 calls.prints 顺序对应。输出相同不证明理由正确，特别核对分支条件、读写对象、调用顺序、额外断言和未运行的假设。缺少证据的反事实或过度概括应删除或补证。transitions 只作辅助。编程题 controls 给出基线、部分实现和参考实现。没有 o 时必须直接核实源码或对照实现，禁止声称已实测。
+若缺少关键输入、依据、检查、可接受的等价解，或原文与事实冲突，选择需修订。对 gap 逐项核对，只有独立解读错时可选择独立解有误并说明原因。独立解不同但等效时选一致。仅阻断影响正确性、可答性或可评分性的问题，不强加新考点。
+每问返回 {"verdict":"一致","basis":"源码依据并对照独立解","marks":{"m1":{"items":["r1","r2","r3","s1","o1"],"basis":"支持该得分点的具体源码事实"}},"issues":{}}。marks 键必须完整，各项至少关联一个 r 和一个 s，各项 items 合集必须等于本问 required_items，不能漏掉任何一句。等价解释、部分分说明也要核实后关联相应评分点。不必重复粘贴原文。不能引用其他小问。basis 一句简明事实。
+退回时格式为 {"verdict":"需修订","basis":"与独立解对照的事实","issues":{"r1":"所引源码行、条件或实测为何否定此句及需修改处"}}。issues 键为有问题的 r、s、o、m 编号，或 first、title、body、controls。不能把独立解或旧版本的错误当作本稿错误。退回时可省略 marks。
+"""
+        + probe
+        + """
+顶层直接返回 q1、q2 等编号组成的单一 JSON 对象，不要重复输入材料，禁止解释前缀、思考过程和代码围栏。
+"""
+        + prompts.json_text(packet)
+    )
+
+
+def review_targets(q):
+    return {
+        "body": q["body"],
+        "title": q["title"],
+        **q["reference"],
+        **{k: v["text"] for k, v in q["sample"].items()},
+        **{k: v["anchor"] for k, v in q["marks"].items()},
+        **{k: prompts.json_text(v) for k, v in q["observations"].items()},
+    }
+
+
+def check_question(sheet, value, coding):
+    assessed = Assessment.model_validate(value)
+    if assessed.verdict == "需修订" or assessed.issues:
+        allowed = set(review_targets(sheet)) | {"first"}
+        if coding:
+            allowed.add("controls")
+        if not assessed.issues or set(assessed.issues) - allowed:
+            raise ValueError("退回时请列出具体的本问问题编号和依据，保持退回结论")
+        # A negative finding is never silently lost to a contradictory label.
+        assessed.verdict = "需修订"
+        assessed.marks = {}
+        return assessed.model_dump()
+    seen = set()
+    required = (
+        set(sheet["reference"]) | set(sheet["sample"]) | set(sheet["observations"])
+    )
+    if set(assessed.marks) != set(sheet["marks"]):
+        raise ValueError("按本问全部评分编号逐项核查：" + "、".join(sheet["marks"]))
+    for mid, link in assessed.marks.items():
+        items = set(link.items)
+        if not items <= required or len(items) != len(link.items):
+            raise ValueError(f"{mid} 含重复或不存在的材料编号，请按本问原编号引用")
+        if not items.intersection(sheet["reference"]) or not items.intersection(
+            sheet["sample"]
+        ):
+            raise ValueError(mid + " 缺少对应参考结论 r 或样例 s，材料不支持时请退回")
+        seen.update(items)
+    if seen != required:
+        raise ValueError(
+            "尚未审核 "
+            + "、".join(sorted(required - seen))
+            + "，请核实后关联，有遗漏或错误就退回"
+        )
+    return assessed.model_dump()
+
+
+def contrast(doc, audit):
+    """Build the two private submissions. Exactly one source span can vary."""
+    probe = Contrast.model_validate(audit.get("probe"))
+    q = numbered(doc).get(probe.question)
+    if not q or doc.coding:
+        raise ValueError("选择一个真实文字题编号")
+    link = audit[probe.question]["marks"].get(probe.mark)
+    part = sample_parts(q).get(probe.sample)
+    if not link or not part or probe.sample not in link["items"]:
+        raise ValueError("所选 m 和 s 编号必须属于同一问且有直接给分关系")
+    mark = q.marks[int(probe.mark[1:]) - 1]
+    answer = q.sample if not q.findings else [f.model_dump() for f in q.findings]
+    parent = answer if not q.findings else answer[part["report"]][part["field"]]
+    if part["text"].count(probe.before) != 1 or parent.count(probe.before) != 1:
+        raise ValueError("before 必须逐字引用所选 s 片段中唯一的原文")
+    variants = {}
+    for label in ("equivalent", "mistake"):
+        replacement = getattr(probe, label)
+        changed = parent.replace(probe.before, replacement)
+        if q.findings:
+            edited = deepcopy(answer)
+            edited[part["report"]][part["field"]] = changed
+            variants[label] = edited
+        else:
+            variants[label] = changed
+        type(q).model_validate(
+            {
+                **q.model_dump(),
+                ("findings" if q.findings else "sample"): variants[label],
+            }
+        )
+    if (
+        len(
+            {
+                re.sub(r"\s+", "", s)
+                for s in [probe.before, probe.equivalent, probe.mistake]
+            }
+        )
+        != 3
+    ):
+        raise ValueError("必须给出两个不同且均有实际变化的替换文本")
+    key = "findings" if q.findings else probe.question
+    return dict(
+        answer_id=key, criterion=key + "." + mark.key, maximum=mark.points, **variants
+    )
+
+
+def assessments(doc, packet, row):
+    questions = packet["questions"]
+    graded = _sections(
+        {k: v for k, v in row.items() if k != "probe"},
+        questions,
+        lambda k, v: check_question(questions[k], v, doc.coding),
+    )
+    if any(a["issues"] for a in graded.values()):
+        return graded
+    if doc.coding:
+        if "probe" in row:
+            raise ValueError("编程题使用客观对照实现，不填写 probe")
+        return graded
+    try:
+        graded["probe"] = Contrast.model_validate(row.get("probe")).model_dump()
+        contrast(doc, graded)
+    except ValueError as exc:
+        raise Parts(
+            {"probe": prompts.contract_error(exc)}, {"probe": ("probe",)}
+        ) from None
+    return graded
+
+
+def objections(packet, audit):
+    blocked = {}
+    for key, sheet in packet["questions"].items():
+        fields = {
+            **review_targets(sheet),
+            "first": packet["first"],
+            "controls": "客观对照测试",
+        }
+        issues = audit[key]["issues"]
+        if issues:
+            blocked[key] = [
+                f"第 {key[1:]} 问 {label}「{fields[label][:240]}」{why[:880]}"
+                for label, why in issues.items()
+            ]
+    return blocked
+
+
+def pair(packet, audit):
+    """The last reviewer sees both substitutions but not the auditor's labels."""
+    if not audit.get("probe"):
+        return None, None
+    p = audit["probe"]
+    q = packet["questions"][p["question"]]
+    order = sorted([p["equivalent"], p["mistake"]], key=digest)
+    options = dict(zip(("A", "B"), order, strict=True))
+    correct = next(k for k, v in options.items() if v == p["equivalent"])
+    return (
+        dict(
+            question=p["question"],
+            mark=q["marks"][p["mark"]]["anchor"],
+            sample=q["sample"][p["sample"]]["text"],
+            before=p["before"],
+            options=options,
+        ),
+        correct,
+    )
+
+
+class Choice(Strict):
+    equivalent: Literal["A", "B", "无法区分"]
+    basis: str = Field(min_length=5, max_length=600)
+
+
+def final_review(row, doc, data, expected):
+    row = dict(row)
+    choice = row.pop("contrast", None)
+    if not expected and choice is not None:
+        raise ValueError("未提交对照材料")
+    review = prompts.review(row, doc.kind, doc.sources, "final", data=data)
+    if expected and review["verdict"] == "通过":
+        review["contrast"] = Choice.model_validate(choice).model_dump()
+    return review
+
+
+def summarize(doc, packet, answers, audit):
+    summary = {}
+    for key, q in numbered(doc).items():
+        sheet = packet["questions"][key]
+        assessment = audit[key]
+        marks = {}
+        for i, mark in enumerate(q.marks, 1):
+            mid = f"m{i}"
+            if mid in assessment["marks"]:
+                marks[mark.key] = dict(
+                    **assessment["marks"][mid], refs=mark.refs, points=mark.points
+                )
+        summary[key] = dict(
+            independent=answers[key],
+            verdict=assessment["verdict"],
+            basis=assessment["basis"],
+            marks=marks,
+            issues=assessment["issues"],
+            reference=sheet["reference"],
+            sample={k: v["text"] for k, v in sheet["sample"].items()},
+            observations=sheet["observations"],
+        )
+    return summary

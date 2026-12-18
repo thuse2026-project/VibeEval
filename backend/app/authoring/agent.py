@@ -169,6 +169,28 @@ def inputs(lease):
                 parent = prior.checkpoint.get("resumed_from")
                 if not parent:
                     break
+        if lease.action == "validate":
+            previous = db.scalar(
+                records.recent_runs(lease.task)
+                .where(
+                    AuthoringRun.creator == lease.owner,
+                    AuthoringRun.item_key == lease.item,
+                    AuthoringRun.action == "validate",
+                    AuthoringRun.status.in_(("failed", "paused", "done")),
+                    AuthoringRun.checkpoint["solve_read"].is_not(None),
+                )
+                .limit(1)
+            )
+            if previous:
+                # Validation reconstructs and compares the exact prompts, model,
+                # source, skill, read receipts and typed outputs before reuse.
+                cached = previous.checkpoint
+                checkpoint["prior_evidence"] = {
+                    "job": previous.id,
+                    "solve": cached["solve_read"],
+                }
+                if cached.get("audit_read") and previous.error_code != "CONTRAST":
+                    checkpoint["prior_evidence"]["audit"] = cached["audit_read"]
         if lease.action == "validate" and "blind" not in checkpoint.get("turns", {}):
             previous = db.scalar(
                 records.recent_runs(lease.task)
@@ -219,7 +241,7 @@ def inputs(lease):
                     checkpoint.get("resumed_from") == previous.id
                     and previous.revision == lease.revision
                     and previous.digest == lease.digest
-                    and previous.step.startswith("final")
+                    and previous.step.startswith(("solve", "audit", "final"))
                     and previous.checkpoint.get("reconciliation_receipt")
                     and records.resumable(previous)
                 ):
@@ -396,6 +418,26 @@ def recovered_draft(prior, prompt, validate, references):
         return None
 
 
+def result_frame(request):
+    return "VIBEVAL_RESULT_" + request[:16]
+
+
+def framed_object(raw, marker):
+    """Accept a unique, explicit result boundary, never search for a JSON suffix."""
+    if marker not in raw:
+        return raw
+    prefix, _, payload = raw.partition(marker)
+    if (
+        marker in payload
+        or not payload.startswith(("\n", "\r\n"))
+        or (prefix and not prefix.endswith("\n"))
+        or "{" in prefix
+        or "}" in prefix
+    ):
+        return raw  # The ordinary strict parser rejects ambiguous envelopes.
+    return payload.strip()
+
+
 class Agent:
     def __init__(self, lease, settings, material):
         self.lease = lease
@@ -441,6 +483,13 @@ class Agent:
         recover = bool(trace.get("session"))
         lease.step(step, recover=recover, resume=bool(session), model=model)
         key = digest([lease.id, step])
+        frame = result_frame(request) if role == "audit" else None
+        if frame:
+            prompt += (
+                "\n最终交付格式：先单独写一行 "
+                + frame
+                + " ，下一行直接开始唯一 JSON 对象。不要输出其他文字。"
+            )
 
         def note(row):
             if row["event"] == "session":
@@ -480,7 +529,7 @@ class Agent:
             raise RunError("UNSAFE_OUTPUT")
         self.sessions[role] = dict(scope=scope, session=answer.session, model=model)
         trace.update(
-            result=answer.text,
+            result=framed_object(answer.text, frame) if frame else answer.text,
             tools=[
                 list(t) for a, b in answer.tools if (t := tool_name(a, b, self.files))
             ],
@@ -584,7 +633,8 @@ class Agent:
                     trace["result"],
                     reconciliation=step == "reconcile",
                     drafting=step == "draft" and not parts and not read_only,
-                    reviewing=step in ("preliminary", "clarify", "final"),
+                    reviewing=step
+                    in ("preliminary", "clarify", "solve", "audit", "final"),
                     question_titles=(
                         [
                             q["title"]

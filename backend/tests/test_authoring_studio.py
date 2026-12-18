@@ -1441,7 +1441,7 @@ class StudioTests(unittest.TestCase):
 
     def complete_check(self, lease, case, verdict, issues, *, conflict=None):
         image = "sha256:" + "b" * 64
-        cfg = Mock()
+        cfg = Mock(audit_model="deepseek-v4-pro")
         cfg.sandbox.images.get.return_value.id = image
         reviewer = agent.Agent(lease, cfg, agent.inputs(lease))
         result = dict(wrong=dict(outputs=case["expected"], citation={}, basis="加一"))
@@ -1467,6 +1467,70 @@ class StudioTests(unittest.TestCase):
         def ask(step, role, prompt, validate, references):
             self.assertEqual(step, role)
             receipt = {"session_hash": role}
+
+            def sealed(result):
+                tools = [
+                    ("skill", opencode.NAME),
+                    ("read", "source.json"),
+                    ("read", "repository/src/math.py"),
+                    *[
+                        ("read", ".agents/skills/" + opencode.NAME + "/" + p)
+                        for p in agent.KIT_FILES[1:4]
+                    ],
+                ]
+                parsed = validate(result)
+                agent.require_tools(tools, references(parsed))
+                receipt.update(
+                    input_hash=digest(prompt),
+                    output_hash=digest(parsed),
+                    model=reviewer.model_for(role),
+                    tools=tools,
+                )
+                return parsed, receipt
+
+            if step == "solve":
+                for term in (
+                    "评分依据",
+                    "增加到",
+                    "wrong",
+                    "measured",
+                    "expected",
+                    "anchor",
+                    "src.math.increment",
+                ):
+                    self.assertNotIn(term, prompt)
+                return sealed(
+                    {
+                        f"q{i}": dict(
+                            answer=f"返回 {i}。",
+                            evidence=dict(path="src/math.py", line=2),
+                        )
+                        for i in range(1, 6)
+                    }
+                )
+            if step == "audit":
+                packet = json.loads(prompt.splitlines()[-1])
+                reply = {}
+                for k, q in packet["questions"].items():
+                    items = [*q["reference"], *q["sample"], *q["observations"]]
+                    reply[k] = dict(
+                        verdict="一致",
+                        basis="源码调用与返回的数值均一致",
+                        marks={
+                            m: dict(items=items, basis="返回值为输入值加一")
+                            for m in q["marks"]
+                        },
+                    )
+                reply["probe"] = dict(
+                    question="q2",
+                    mark="m1",
+                    sample="s1",
+                    before=packet["questions"]["q2"]["sample"]["s1"]["text"],
+                    equivalent="原值加一得二",
+                    mistake="原值乘以二得二",
+                    basis="区分加一与乘二的规则",
+                )
+                return sealed(reply)
             if step == "blind":
                 self.assertNotIn("检查返回值", prompt)
                 self.assertNotIn("wrong", prompt)
@@ -1508,12 +1572,28 @@ class StudioTests(unittest.TestCase):
                 self.assertEqual(references(parsed), {"src/math.py"})
                 return parsed, receipt
             self.assertEqual(step, "final")
+            if verdict == "需考官决定":
+                review["choice"] = dict(
+                    reason="关键取舍",
+                    quote=reviewer.inputs.data["goal"],
+                    consequence="两种范围会改变考查内容，需选择。",
+                )
+            if verdict == "通过":
+                options = json.loads(prompt.splitlines()[-1])["evidence"]["pair"][
+                    "options"
+                ]
+                review["contrast"] = dict(
+                    equivalent=next(
+                        k for k, v in options.items() if v == "原值加一得二"
+                    ),
+                    basis="源码只做加法",
+                )
             if conflict:
                 self.assertIn("初次推演未按实际参数", prompt)
                 self.assertIn('"measured":[{"value":2}]', prompt)
                 self.assertNotIn('"predictions"', prompt)
                 self.assertNotIn('{"value":8}', prompt)
-            return review, receipt
+            return sealed(review)
 
         with (
             patch.object(validation.images, "create_image", return_value=image),
