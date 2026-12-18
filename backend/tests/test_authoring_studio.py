@@ -62,7 +62,14 @@ class RelayTests(unittest.TestCase):
             model=opencode.MODEL, api_key="test", base_url="https://example.invalid"
         )
         payload = dict(model=opencode.MODEL, messages=[], stream=True)
-        for status, attempts in ((503, 2), (429, 1), (500, 1)):
+        for status, attempts, code in (
+            (503, 2, "MODEL_UNAVAILABLE"),
+            (429, 1, "MODEL_LIMIT"),
+            (401, 1, "MODEL_CONFIGURATION"),
+            (402, 1, "MODEL_QUOTA"),
+            (403, 1, "MODEL_FORBIDDEN"),
+            (500, 1, "MODEL_UNAVAILABLE"),
+        ):
             with (
                 self.subTest(status=status),
                 patch.object(opencode.httpx, "Client") as client,
@@ -71,8 +78,9 @@ class RelayTests(unittest.TestCase):
                 stream = client.return_value.__enter__.return_value.stream
                 stream.return_value.__enter__.return_value.status_code = status
                 channel, reserve = Mock(), Mock()
-                with self.assertRaises(RunError):
+                with self.assertRaises(RunError) as caught:
                     opencode.relay(settings, channel, payload, Mock(), reserve)
+                self.assertEqual(caught.exception.code, code)
                 self.assertEqual(stream.call_count, attempts)
                 self.assertEqual(reserve.call_count, attempts)
                 self.assertEqual(channel.check.call_count, attempts - 1)
@@ -777,6 +785,74 @@ class StudioTests(unittest.TestCase):
         body = dict(action="draft", revision=4, request_key=key(), resume_id=new.id)
         self.client.post(self.q + "/runs", json=body).raise_for_status()
         self.assertEqual(jobs.claim(self.factory).revision, 4)
+
+    def test_resume_rechecks_only_completed_matching_preliminary_evidence(self):
+        initial = self.confirm_plan()
+        data = agent.inputs(initial).data
+        brief = prompts.review_prompt(data, "preliminary")
+        review = dict(
+            verdict="通过",
+            conclusion="已核实",
+            issues=[],
+            refs=["src"],
+            fields=["C1", "C2", "C4"],
+        )
+        tools = [
+            ["skill", opencode.NAME],
+            ["read", "source.json"],
+            ["read", "repository/src/math.py"],
+        ]
+        tools.extend(
+            ["read", f".agents/skills/{opencode.NAME}/{p}"]
+            for p in agent.KIT_FILES[1:4]
+        )
+        trace = dict(
+            request=digest(brief),
+            result=json.dumps(review, ensure_ascii=False),
+            scope="scope",
+            session="old",
+            tools=tools,
+        )
+        initial.save(turns=dict(preliminary=trace, draft={"session": "unfinished"}))
+        initial.fail("MODEL_UNAVAILABLE")
+
+        def resume(previous):
+            self.client.post(
+                self.q + "/runs",
+                json=dict(
+                    action="draft", revision=3, resume_id=previous.id, request_key=key()
+                ),
+            ).raise_for_status()
+            return jobs.claim(self.factory)
+
+        retry = resume(initial)
+        retry.save(turns=dict(preliminary={"session": "interrupted"}))
+        retry.fail("MODEL_QUOTA")
+        self.assertEqual(self.client.get(self.q).json()["job"]["status"], "paused")
+        current = resume(retry)
+        writer = agent.Agent(current, Mock(), agent.inputs(current))
+        with patch.object(
+            writer, "turn", side_effect=AssertionError("new request")
+        ) as turn:
+            result, receipt = writer.ask(
+                "preliminary",
+                "preliminary",
+                brief,
+                lambda v: prompts.review(
+                    v, data["kind"], data["proposal"]["sources"], "preliminary"
+                ),
+                lambda v: {"src/math.py"},
+            )
+            self.assertEqual(result["verdict"], "通过")
+            self.assertEqual(receipt["session_hash"], digest(["scope", "old"]))
+            self.assertFalse(writer.sessions)
+            turn.assert_not_called()
+            with self.assertRaisesRegex(AssertionError, "new request"):
+                writer.ask("preliminary", "preliminary", brief + "修改", lambda v: v)
+            writer.inputs.checkpoint["prior_preliminary"]["tools"] = []
+            with self.assertRaisesRegex(AssertionError, "new request"):
+                writer.ask("preliminary", "preliminary", brief, lambda v: v)
+        current.fail("BUDGET")
 
     def test_initial_decision_required_stops_chain(self):
         lease = self.confirm_plan()

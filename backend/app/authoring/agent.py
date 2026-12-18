@@ -57,6 +57,37 @@ def inputs(lease):
                 raise RunError("SOURCE_DIGEST")
             reference = sources.selected(other, scope["writable"])
         checkpoint = deepcopy(job.checkpoint)
+        if lease.action == "draft" and checkpoint.get("resumed_from"):
+            # Stay within this explicit resume chain, including failed retries
+            # that never made it past the first model request.
+            parent = checkpoint["resumed_from"]
+            for _ in range(12):
+                prior = db.get(AuthoringRun, parent)
+                if not (
+                    prior
+                    and prior.creator == lease.owner
+                    and prior.task_id == lease.task
+                    and prior.item_key == lease.item
+                    and prior.revision == lease.revision
+                    and prior.digest == lease.digest
+                    and prior.action == "draft"
+                    and records.resumable(prior)
+                    and prior.checkpoint.get("question") == checkpoint.get("question")
+                ):
+                    break
+                turns = prior.checkpoint.get("turns", {})
+                trace = turns.get("preliminary", {})
+                if trace.get("result"):
+                    if (
+                        "draft" in turns
+                        and "preliminary_repair" not in turns
+                        and "clarify" not in turns
+                    ):
+                        checkpoint["prior_preliminary"] = trace
+                    break
+                parent = prior.checkpoint.get("resumed_from")
+                if not parent:
+                    break
         if lease.action == "validate" and "blind" not in checkpoint.get("turns", {}):
             previous = db.scalar(
                 records.recent_runs(lease.task)
@@ -238,6 +269,27 @@ class Agent:
         return trace
 
     def ask(self, step, role, prompt, validate, references=lambda value: ()):
+        def checked(trace, tools):
+            result = validate(prompts.parse(trace["result"]))
+            require_tools(tools, references(result))
+            return result, dict(
+                input_hash=digest(prompt),
+                output_hash=digest(result),
+                session_hash=digest([trace["scope"], trace["session"]]),
+                tools=tools,
+            )
+
+        if step == role == "preliminary":
+            prior = self.inputs.checkpoint.get("prior_preliminary")
+            if prior and prior.get("request") == digest(prompt):
+                try:
+                    result, receipt = checked(prior, prior["tools"])
+                except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+                    pass
+                else:
+                    if result["verdict"] == "通过":
+                        self.lease.step("reuse_preliminary")
+                        return result, receipt
         note = ""
         tools = []
         attempts = (
@@ -261,14 +313,7 @@ class Agent:
             )
             tools.extend(trace["tools"])
             try:
-                result = validate(prompts.parse(trace["result"]))
-                require_tools(tools, references(result))
-                return result, dict(
-                    input_hash=digest(prompt),
-                    output_hash=digest(result),
-                    session_hash=digest([trace["scope"], trace["session"]]),
-                    tools=tools,
-                )
+                return checked(trace, tools)
             except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
                 note = repair_note(exc)
         raise Rejected("PROPOSAL_FORMAT", note)

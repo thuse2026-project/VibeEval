@@ -231,7 +231,16 @@ class Lease:
             job.error_code = code
             job.status = (
                 "paused"
-                if code in ("BUDGET", "MODEL_LIMIT", "INTERRUPTED", "TIMEOUT")
+                if code
+                in (
+                    "BUDGET",
+                    "MODEL_LIMIT",
+                    "MODEL_QUOTA",
+                    "MODEL_FORBIDDEN",
+                    "MODEL_CONFIGURATION",
+                    "INTERRUPTED",
+                    "TIMEOUT",
+                )
                 else "failed"
             )
             if code == "MODEL_LIMIT":

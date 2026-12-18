@@ -314,11 +314,13 @@ def relay(settings, channel, payload, usage, reserve, *, retry=True):
                 channel.check()
                 return relay(settings, channel, payload, usage, reserve, retry=False)
             if response.status_code != 200:
-                raise RunError(
-                    "MODEL_LIMIT"
-                    if response.status_code == 429
-                    else "MODEL_UNAVAILABLE"
-                )
+                codes = {
+                    401: "MODEL_CONFIGURATION",
+                    402: "MODEL_QUOTA",
+                    403: "MODEL_FORBIDDEN",
+                    429: "MODEL_LIMIT",
+                }
+                raise RunError(codes.get(response.status_code, "MODEL_UNAVAILABLE"))
             channel.send(status=200, mime="text/event-stream")
             total = 0
             meter = None
