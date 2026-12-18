@@ -3,6 +3,7 @@ import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { renderMarkdown } from '../../shared/markdown';
 import { ApiError } from '../../shared/api';
 import { minute } from './roomModel';
+import { Outline } from './StudioDiscussion';
 import { samples, short, studioRequest, type Content, type Detail, type Line, type Proof, type Review, type Save } from './studioModel';
 
 const tabs = { public: '考生预览', marking: '私有评分', verify: '验证与审核', sources: '源码依据', history: '修订' };
@@ -74,10 +75,10 @@ function Rubric({ content }: { content: Content }) {
     </details>}
     {doc.questions.map((q, i) => <details key={i} open={i === 0}>
       <summary>{i + 1}. {q.title} · {q.marks.reduce((s, m) => s + m.points, 0)} 分</summary>
-      <p className="studio-preline">{q.reference}</p>
+      <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(q.reference, true)} />
       {q.marks.map(m => <div className="studio-mark" key={m.key}>
-        <strong>{m.points} 分</strong><div>{m.anchor}
-          <small>{m.refs.map(r => doc.sources[r].path + ' L' + doc.sources[r].start).join(' · ')}{m.evidence_required && ' · 需要作答证据'}</small></div>
+        <strong>{m.points} 分</strong><div><div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(m.anchor, true)} />
+          <small>{m.refs.map(r => doc.sources[r].path + ' L' + doc.sources[r].start + '–' + doc.sources[r].end).join(' · ')}{m.evidence_required && ' · 需要作答证据'}</small></div>
       </div>)}
       {(q.sample || q.findings) && <details><summary>试考作答</summary><pre>{q.sample || pretty(q.findings)}</pre></details>}
       {q.checks.length > 0 && <details><summary>可执行行为检查</summary><pre>{pretty(q.checks)}</pre></details>}
@@ -93,31 +94,53 @@ function Rubric({ content }: { content: Content }) {
 export function ReviewRecord({ title, review }: { title: string; review: Review }) {
   return <section className="studio-review" data-verdict={review.verdict}>
     <h3>{title}<span>{review.verdict}</span></h3>
-    <p>{review.conclusion}</p>
-    {review.issues.length > 0 && <ul>{review.issues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>}
+    <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(review.conclusion, true)} />
+    {review.issues.length > 0 && <ul>{review.issues.map((issue, i) => <li key={i} className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(issue, true)} />)}</ul>}
     <small>已审核 {review.fields.join('、')} · 证据 {review.refs.join('、')}</small>
   </section>;
 }
 
-function Evidence({ proof }: { proof: Proof }) {
+function outputs(rows?: unknown[]) {
+  if (!rows) return '无记录';
+  return rows.map(value => {
+    if (value && typeof value === 'object') {
+      if ('raised' in value) return '抛出 ' + String(value.raised);
+      if ('value' in value) return JSON.stringify(value.value);
+    }
+    return JSON.stringify(value);
+  }).join(' → ');
+}
+
+function Evidence({ proof, content }: { proof: Proof; content: Content }) {
   const behavior = proof.behavior;
+  const checks = content.document?.questions.flatMap((q, i) =>
+    q.checks.map(c => ({ ...c, question: i + 1 }))) ?? [];
   return <>
     <ReviewRecord title="交付前独立复审" review={proof.review} />
     {behavior.mode === 'static' ? <div className="studio-problem">{behavior.note}</div>
-      : behavior.mode === 'observations' ? <section className="studio-review"><h3>源码行为实测</h3>
+      : behavior.mode === 'observations' ? <section className="studio-review"><h3>源码行为实测 · {behavior.results.checks.length} 条</h3>
         <p>{behavior.reconciliation
           ? '所有用例的实测结果都与草稿一致。初次推演有分歧的用例已再次运行，并逐项复核源码。'
           : '独立推演、实测和题目的预期逐项一致。'}</p>
         {behavior.results.checks.map(c => {
+          const test = checks.find(row => row.key === c.key);
           const correction = behavior.reconciliation?.[c.key];
           const reference = correction ?? proof.citations?.[c.key];
-          return <details key={c.key} open><summary>{correction && '已复核 · '}{c.key}</summary>
+          return <details key={c.key} open><summary>{test && '第 ' + test.question + ' 问 · '}{test?.name ?? c.key}{correction && ' · 有分歧，已复核'}</summary>
+            <dl className="studio-results">
+              {behavior.initial_expectations?.[c.key] && outputs(behavior.initial_expectations[c.key]) !== outputs(test?.expected) &&
+                <><dt>起草前预判</dt><dd><code>{outputs(behavior.initial_expectations[c.key])}</code></dd></>}
+              <dt>草稿预期</dt><dd><code>{outputs(test?.expected)}</code></dd>
+              <dt>独立推演</dt><dd><code>{outputs(behavior.predictions?.[c.key])}</code></dd>
+              <dt>固定源码实测</dt><dd><code>{outputs(c.actual)}</code></dd>
+            </dl>
             {reference && <>
-              <p>{reference.basis}</p>
+              <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(reference.basis, true)} />
               <code>{reference.citation.path} · L{reference.citation.start}–{reference.citation.end}</code>
-              <pre>{reference.citation.quote}</pre>
+              <details><summary>查看源码和用例</summary><pre>{reference.citation.quote}</pre>
+                <pre>{pretty(test?.steps)}</pre></details>
             </>}
-            <small>{correction ? '两次实测输出一致' : '实际输出'}</small><pre>{pretty(c.actual)}</pre>
+            {correction && <small>两次实测输出一致</small>}
             {correction && <details><summary>查看初次推演的分歧</summary>
               <p>{proof.citations?.[c.key]?.basis}</p>
               <pre>{pretty(behavior.predictions?.[c.key])}</pre>
@@ -176,6 +199,37 @@ function Sources({ item, expire }: { item: Detail; expire: () => void }) {
   </>;
 }
 
+function Changes({ from, to }: { from: Content; to: Content }) {
+  const older = from.document;
+  const newer = to.document;
+  if (!older || !newer) return <p>{older || newer ? '所选版本与当前版中，只有一版已生成题目。' : '两个版本均未起草。'}</p>;
+  const fields = [
+    ['title', '标题'], ['body', '题干'], ['reference', '参考答案'], ['sample', '试考回答'],
+    ['findings', '审阅发现'], ['marks', '评分点'], ['checks', '验证用例'],
+  ] as const;
+  const changed = newer.questions.flatMap((q, i) => {
+    const before = older.questions[i];
+    const updated = fields.filter(([key]) => pretty(q[key]) !== pretty(before?.[key]));
+    return updated.length ? [{ i, q, before, updated }] : [];
+  });
+  return <section className="studio-diff">
+    {older.first !== newer.first && <p>第一阶段考生材料有改动。</p>}
+    {older.questions.length !== newer.questions.length && <p>小问数量从 {older.questions.length} 改为 {newer.questions.length}。</p>}
+    {changed.map(({ i, q, before, updated }) => <details key={i} open={changed.length === 1}>
+      <summary>第 {i + 1} 问 · {updated.map(([, label]) => label).join('、')}</summary>
+      {updated.map(([field, label]) => <div key={field}>
+        <strong>{label}</strong>
+        {[before?.[field], q[field]].map((value, j) => <div key={j}>
+          <small>{j ? '当前版' : '所选版本'}</small>
+          {typeof value === 'string' ? <p className="studio-preline">{value}</p> : <pre>{pretty(value ?? '无')}</pre>}
+        </div>)}
+      </div>)}
+    </details>)}
+    {!changed.length && older.questions.length === newer.questions.length && <p>各问题干、参考答案、评分与用例相同。</p>}
+    {changed.length > 0 && changed.length < newer.questions.length && <p>其余 {newer.questions.length - changed.length} 问未更改。</p>}
+  </section>;
+}
+
 function History({ item, disabled, save, expire }: { item: Detail; disabled: boolean; save: Save; expire: () => void }) {
   const [version, setVersion] = useState<{ revision: number; content: Content }>();
   const [error, setError] = useState('');
@@ -189,17 +243,19 @@ function History({ item, disabled, save, expire }: { item: Detail; disabled: boo
   }
   const rows = version && ([
     ['考查目标', 'goal'], ['题型', 'kind'], ['源码范围', 'scope'], ['方案', 'proposal'],
-    ['考官决定', 'decision'], ['题面与评分', 'document'], ['对照实现', 'variants'], ['对话', 'conversation'],
+    ['考官决定', 'decision'], ['执行方案', 'adjustment'], ['题面与评分', 'document'], ['对照实现', 'variants'], ['对话', 'conversation'],
   ] as const).filter(([, k]) => pretty(version.content[k]) !== pretty(item.content[k]));
   return <>
     {error && <div role="alert">{error}</div>}
     {version && <section className="studio-compare">
       <div className="studio-row"><h3>第 {version.revision} 版与当前版</h3><button onClick={() => setVersion(undefined)}>收起</button></div>
-      {rows?.length ? rows.map(([title, k]) => <details key={k}><summary>{title} 有变化</summary>
+      {version.content.decision?.text && <p>当时的要求 · {version.content.decision.text}</p>}
+      <Changes from={version.content} to={item.content} />
+      {rows?.length ? <details><summary>查看完整字段变化</summary>{rows.map(([title, k]) => <details key={k}><summary>{title} 有变化</summary>
         <small>第 {version.revision} 版</small><pre>{pretty(version.content[k])}</pre>
-        <small>当前版</small><pre>{pretty(item.content[k])}</pre></details>) : <p>关键材料相同。</p>}
+        <small>当前版</small><pre>{pretty(item.content[k])}</pre></details>)}</details> : <p>关键材料相同。</p>}
       {!disabled && <button className="studio-accent" onClick={() => {
-        if (window.confirm('将选中版本恢复为新修订，保留当前版历史并重新验证。继续吗？')) void save({ restore: version.revision });
+        if (window.confirm('恢复为新修订并保留当前版历史。若所选草稿已有通过的方案审核，系统会重新验证。继续吗？')) void save({ restore: version.revision });
       }}>恢复为新修订</button>}
     </section>}
     {item.history.map(h => <div className="studio-row studio-version" key={h.revision}>
@@ -212,32 +268,36 @@ function History({ item, disabled, save, expire }: { item: Detail; disabled: boo
 type Props = { item: Detail; save: Save; disabled: boolean; edit: () => void; expire: () => void };
 
 export default function StudioMaterials({ item, save, disabled, edit, expire }: Props) {
-  const [tab, setTab] = useState<Tab>(item.proof ? 'verify' : 'public');
+  const [tab, setTab] = useState<Tab>(item.proof && (!item.discussions || item.proof.trials || item.stage === 'blocked') ? 'verify' : 'public');
   const data = item.content;
-  const plan = !data.document && data.proposal;
+  const plan = !data.document && data.proposal && { ...data.proposal, ...data.adjustment };
   return <section className="studio-panel studio-materials">
     <header className="studio-row">
       <h2>题目材料 <small>{data.document ? item.draft_count ? `已出稿 ${item.draft_count} 次` : '当前稿' : '待起草'}</small></h2>
       {data.document && !disabled && <button className="studio-text" onClick={edit}><WorkspaceIcon name="edit" />编辑草稿</button>}
     </header>
     <div className="studio-tabs" role="group" aria-label="切换命题材料">
-      {(Object.keys(tabs) as Tab[]).filter(k => !plan || (k !== 'marking' && k !== 'verify')).map(k =>
+      {(Object.keys(tabs) as Tab[]).filter(k => data.document || (k !== 'marking' && k !== 'verify')).map(k =>
         <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>{plan && k === 'public' ? '命题方案' : tabs[k]}</button>)}
     </div>
     <div className="studio-panel-body" key={tab}>
       {tab === 'public' && (plan ? <>
-        <Visibility content={data} />
+        {data.decision && <p className="studio-note studio-preline">最新要求 · {data.decision.text}</p>}
+        {data.decision?.amend && data.decision.approved_revision === item.revision ? <>
+          <p>正在按最新要求调整原提纲。未提到的要求会继续保留。</p>
+          <details><summary>查看调整前的方案</summary><Outline plan={plan} all={data.decision?.require_checks} /></details>
+        </> : <><Outline plan={plan} all={data.decision?.require_checks} />
         <article className="studio-markdown">
           <h3>建议考点与取舍</h3>
           <div dangerouslySetInnerHTML={renderMarkdown(plan.suggestion || plan.summary || '', true)} />
-        </article>
-        {data.decision && <p className="studio-note studio-preline">最新要求 · {data.decision.text}</p>}
+        </article></>}
+        <Visibility content={data} />
       </> : item.preview ? <Preview item={item} /> : <>
         <div className="studio-empty-materials"><WorkspaceIcon name="book" /><h3>等待起草</h3>
           <p>确认方案后，按考生实际看到的阶段预览题面。</p></div></>)}
       {tab === 'marking' && (data.document ? <Rubric content={data} /> : <p>草稿生成后，可核对逐问评分项、参考结论和试考作答。</p>)}
       {tab === 'verify' && <>
-        {item.proof && <Evidence proof={item.proof} />}
+        {item.proof && <Evidence proof={item.proof} content={data} />}
         {data.preliminary && <ReviewRecord title="起草前独立复审" review={data.preliminary} />}
         {!item.proof && <p>当前修订尚未完成交付验证。修改后需要重新验证。</p>}
       </>}

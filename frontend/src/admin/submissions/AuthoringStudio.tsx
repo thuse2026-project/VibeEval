@@ -150,7 +150,7 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
   async function queue(row: Detail, action: Action) {
     const route = '/drafts/' + row.item_key;
     const endpoint = action.resume_id ? '/runs' : action.action === 'draft' ? '/decisions/' + action.decision_id + '/answer' :
-      action.action === 'plan' ? '/runs' : '/' + action.action;
+      action.action === 'plan' || action.action === 'discuss' ? '/runs' : '/' + action.action;
     const result = await mutate<Run>(route + endpoint, { ...action, revision: row.revision });
     setTask(prev => prev ? { ...prev, active: result } : prev);
     setEvents([]);
@@ -174,7 +174,12 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
   });
   const save = (change: Change) => operate(async () => {
     if (!item) return;
-    await mutate<Detail>('/drafts/' + item.item_key, { ...change, revision: item.revision }, 'PATCH');
+    const saved = await mutate<Detail>('/drafts/' + item.item_key, { ...change, revision: item.revision }, 'PATCH');
+    if (saved.discussions && (change.document || change.variants || change.restore) &&
+        saved.content.document && saved.content.preliminary?.verdict === '通过') {
+      try { await queue(saved, { action: 'validate' }); }
+      catch (e) { report(e); }
+    }
     await refresh();
   });
   const cancel = (job: Run) => {
@@ -189,7 +194,8 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
   const disabled = task?.read_only || pending || !!active || !item || ['published', 'local'].includes(item.stage);
   const usage = task?.usage;
   const showList = !!task?.items.length || !!usage?.requests;
-  return <div className="studio">
+  const modern = !setup && item?.discussions !== undefined;
+  return <div className="studio" data-workbench={modern}>
     <header className="studio-heading studio-row">
       <div><a href={'/admin/r2/authoring' + back} className="studio-crumb">← 命题任务</a>
         <h1>在线命题 <small>#{taskId.slice(-8)}</small></h1></div>
@@ -205,10 +211,14 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
     {!task && !error && <p role="status">正在读取命题任务…</p>}
     {task && <div className="studio-layout">
       {showList && <aside className="studio-side studio-panel">
-        <header className="studio-row"><h2>本次任务 <small>{task.items.length}</small></h2>
+        <header className="studio-row">{modern ? <select aria-label="切换本次任务的题目" disabled={pending || task.items.length === 1}
+          value={item?.item_key} onChange={e => select(e.target.value)}>
+          {task.items.map(row => <option key={row.item_key} value={row.item_key}>
+            {row.item_key.toUpperCase()} · {row.title}</option>)}
+        </select> : <h2>本次任务 <small>{task.items.length}</small></h2>}
           <button className="studio-text" aria-label="添加题目" disabled={pending || !!active || setup || task.read_only} onClick={() => select('new')}><WorkspaceIcon name="add" />添加</button>
         </header>
-        <div className="studio-list">
+        {!modern && <div className="studio-list">
           {task.items.map(row => <button key={row.item_key} aria-current={item?.item_key === row.item_key && !setup ? 'step' : undefined}
             disabled={pending} onClick={() => select(row.item_key)}>
             <span className="studio-row"><b>{row.item_key.toUpperCase()}</b>
@@ -216,7 +226,7 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
             <strong>{row.title}</strong><small>{questionKinds[row.kind] ?? '待推荐'}</small>
           </button>)}
           {setup && <div className="studio-add-placeholder"><WorkspaceIcon name="edit" />{sourcing ? '重新确认范围' : original ? '补齐题目' : '待添加题目'}</div>}
-        </div>
+        </div>}
         {usage && <details className="studio-meter">
           <summary>任务用量 · {usage.requests} 次</summary>
           <p>输入 {usage.input.toLocaleString()} tokens</p>
@@ -239,16 +249,17 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
           cancel={task.items.length ? () => select(item?.item_key ?? task.items[0].item_key) : undefined} />
         : item ? <>
           <div className="studio-item-title studio-row">
-            <div><h2>{item.title}</h2>
-              <small>{questionKinds[item.kind] ?? '待推荐题型'}{item.content.scope &&
+            <div>{!modern && <h2>{item.title}</h2>}
+              <small>{modern && '第 ' + item.revision + ' 版 · '}{questionKinds[item.kind] ?? '待推荐题型'}{item.content.scope &&
                 ' · ' + item.content.scope.repository + ' @ ' + short(item.content.scope.version)}</small></div>
-            <span className="studio-state" data-stage={item.status}>{labels[item.status] ?? item.status}</span>
+            <span className="studio-state" data-stage={item.status}>{active?.item_key === item.item_key && active.action === 'discuss' ? '正在回复' :
+              active?.item_key === item.item_key && active.action === 'plan' ? '分析中' : labels[item.status] ?? item.status}</span>
           </div>
           <div className="studio-workspace" key={item.item_key + ':' + item.revision}>
-            <StudioConversation item={item} readOnly={!!task.read_only} active={task.active} pending={pending} events={events} save={save} run={perform}
+            <StudioConversation key={'talk:' + (item.proof?.hash ?? item.digest)} item={item} readOnly={!!task.read_only} active={task.active} pending={pending} events={events} save={save} run={perform}
               cancel={cancel} local={path + back} returnTo={returnTo} revise={() => setSourcing(true)}
               download={() => void operate(() => download(taskId, item.item_key))} />
-            <StudioMaterials item={item} key={item.proof?.hash || item.digest} disabled={disabled} save={save}
+            <StudioMaterials item={item} key={'materials:' + (item.proof?.hash ?? item.digest)} disabled={disabled} save={save}
               expire={onExpired} edit={() => { setError(''); setEditing(true); }} />
           </div>
           {editing && <StudioEditor detail={item} pending={pending} save={save} error={error}

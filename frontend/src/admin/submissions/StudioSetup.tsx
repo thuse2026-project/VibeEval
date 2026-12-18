@@ -13,10 +13,10 @@ const kinds = [
 ];
 const hints: Record<string, string> = {
   auto: '希望考生展示哪种能力？可以先说一个模块或使用场景。',
-  repository_understanding: '想看考生能否跟踪哪条调用路径、解释什么行为？说明提示到哪一层，以及希望排除的范围。',
-  code_review: '写出正确行为、审阅范围和已知问题，或请 Agent 先找出有依据的候选问题。',
-  feature_extension: '谁需要什么功能？描述输入、预期结果、异常情况，以及不能改变的行为。',
-  bug_fix: '写出缺陷版本的复现步骤、实际与预期、应保留的行为及封顶依据。可另选只供核验的修复版本。',
+  repository_understanding: '例如，想考查新人能否读懂请求是怎样被处理的。还没想好具体问题也可以。',
+  code_review: '希望考生重点检查哪类问题？可以让 Agent 先读源码，找出值得审阅的行为。',
+  feature_extension: '用一句话说清谁需要什么功能。具体接口、边界情况和用例可以稍后讨论。',
+  bug_fix: '描述一个已知现象或提供复现线索。修复版本可另选，仅供平台核验。',
 };
 const tabs = { github: 'GitHub', upload: '上传源码 ZIP', saved: '已有快照' };
 type Mode = keyof typeof tabs;
@@ -91,7 +91,9 @@ export default function StudioSetup({ task, detail, original, sources, pending, 
   const limit = fixed ? 199 : 200;
   const writablePath = (p: string) => p.endsWith('.py') && !p.startsWith('tests/');
   const filtered = (source?.files ?? []).filter(p => p.toLowerCase().includes(filter.toLowerCase()));
-  const recommended = filtered.filter(p => writablePath(p) && !p.split('/').some(n => /^(tests?|examples?|docs?|scripts)$/i.test(n)));
+  const recommended = filtered.filter(p => writablePath(p) &&
+    !p.split('/').some(n => /^(tests?|examples?|docs?|scripts|benchmarks?|fixtures?|samples?)$/i.test(n)) &&
+    !/^(setup|conftest|tests?|test_.+|.+_tests?|manage)\.py$/i.test(p.split('/').at(-1) ?? ''));
   const alternatives = sources.filter(s => s.repository === source?.repository && s.version !== source?.version);
   const missingFix = kind === 'bug_fix' && !!fix.trim() && !reference;
   const needsWritable = fixed && selected.some(writablePath) && !writable.length;
@@ -173,7 +175,7 @@ export default function StudioSetup({ task, detail, original, sources, pending, 
     <div className="studio-row">
       <div><h2>{detail ? '调整命题范围' : original ? '补齐考试材料' : '添加题目'}</h2>
         <p>{original ? '从已上传的原题生成新题号，保留原件。' :
-          detail ? '修改范围会保留历史版本，重新进行方案确认和验证。' : '先描述考点，再选择这道题使用的仓库和文件。'}</p>
+          detail ? '修改范围会保留历史版本，重新进行方案确认和验证。' : '从一个想法开始。选好源码后，Agent 会阅读仓库，和你一起确定考点。'}</p>
       </div>
       {cancel && <button type="button" disabled={busy} onClick={cancel}>取消</button>}
     </div>
@@ -250,9 +252,13 @@ export default function StudioSetup({ task, detail, original, sources, pending, 
         <button disabled={busy || !filtered.length} onClick={() => select([...new Set([...selected, ...filtered])])}>
           选择当前列表 ({filtered.length})</button>
         {!!recommended.length && <button disabled={busy} onClick={() => select([...new Set([...selected, ...recommended])])}>
-          选择 Python 源码 ({recommended.length})</button>}
+          选择主要 Python 文件 ({recommended.length})</button>}
         <button disabled={busy || !selected.length} onClick={() => select([])}>清空</button>
       </div>
+      {!!selected.length && <details className="studio-selected"><summary>查看已选的 {selected.length} 个文件</summary>
+        <div>{selected.map(path => <button key={path} disabled={busy} aria-label={'移除 ' + path}
+          onClick={() => select(selected.filter(p => p !== path))}><code>{path}</code> ×</button>)}</div>
+      </details>}
       <div className="studio-paths">{filtered.length ? filtered.map(path =>
         <div key={path} className="studio-path">
           <label><input type="checkbox" disabled={busy} checked={selected.includes(path)} onChange={e => select(e.target.checked ? [...selected, path] : selected.filter(v => v !== path))} />

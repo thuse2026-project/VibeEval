@@ -295,3 +295,94 @@ test('examiner navigation and long labels fit all themes and narrow screens', as
     }
   }
 });
+
+test('new studio keeps a certified version during discussion and scopes any accepted change', async ({ page }) => {
+  await setup(page);
+  const id = 'author_' + '7'.repeat(32);
+  const replyId = 'job_' + '9'.repeat(32);
+  const posts = [];
+  const discussions = [];
+  const phase = { capabilities: [], minutes: 15 };
+  const review = { verdict: '通过', fields: ['C1'], refs: ['s1'], issues: [], conclusion: '已对照源码' };
+  const point = { key: 'x', points: 20, anchor: '取到 `value`', refs: ['s1'] };
+  const questions = Array.from({ length: 5 }, (_, i) => ({
+    id: 'part' + i, title: '题目' + i, body: '考生的问题' + i, reference: '依据 `source`' + i,
+    marks: [point], checks: [],
+  }));
+  const item = { task_id: id, item_key: 'q1', title: '门店业务', kind: 'repository_understanding',
+    status: 'review', stage: 'review', revision: 8, digest: 'draft', automatic: true, history: [],
+    discussions, proof: { hash: 'validated', question_version_id: 'candidate', review,
+      behavior: { mode: 'static', note: '模拟静态审核' }, image: 'image', release_hash: 'release' },
+    content: { goal: '工作场景', conversation: [], decision: { text: '采用' }, preliminary: review,
+      proposal: { id: 'plan', title: '提案', summary: '五问', suggestion: '聚焦取值',
+        phases: [{ ...phase, title: '探索' }, { ...phase, title: '作答' }] },
+      document: { questions, sources: { s1: { path: 'shop.py', start: 5, end: 9 } }, fields: {} },
+      scope: { repository: 'test', version: '1234567890', files: ['shop.py'], writable: [] } },
+    preview: { explore: [{ title: '探索', body: '先读 shop.py' }], answer: questions },
+  };
+  await page.route('**/api/v1/admin/r2/authoring/' + id + '/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'POST') {
+      const post = route.request().postDataJSON();
+      posts.push(post);
+      if (post.action === 'discuss') {
+        discussions.push({ id: replyId, revision: 8, current: true, status: 'done', mode: 'discuss',
+          created_at: 1750000000, message: post.message, reply: {
+            answer: '根据 `shop.py` 分析。', refs: ['s1'], change: '只改第二问', question: 2,
+          } });
+        return route.fulfill({ json: { ...post, id: replyId, item_key: 'q1', step: 'discuss' } });
+      }
+      return route.fulfill({ status: 409, json: { detail: '模拟其他页面已经改稿' } });
+    }
+    if (path.endsWith('/studio')) return route.fulfill({ json: { id, items: [item],
+      usage: { requests: 5, input: 400, cached: 10, output: 250 }, active: null, sequence: 0 } });
+    if (path.endsWith('/sources')) return route.fulfill({ json: { sources: [] } });
+    if (path.endsWith('/drafts/q1')) return route.fulfill({ json: item });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  const button = name => page.getByRole('button', { name, exact: true });
+  await page.goto('/admin/r2/authoring/' + id + '/studio?item=q1');
+  await expect(button('交流')).toHaveAttribute('aria-pressed', 'true');
+  await button('阶段二 · 作答').click();
+  await button('第 2 问').click();
+  await expect(page.locator('.studio-materials')).toContainText('考生的问题1');
+  await page.getByRole('textbox', { name: '给命题 Agent 的消息' }).fill('只修改第二问');
+  await button('发送').click();
+  const apply = button('仅修改第 2 问并复验');
+  await expect(apply).toBeVisible();
+  await expect(page.locator('.studio-talk')).toHaveCount(1);
+  await expect(page.locator('.studio-materials')).toContainText('考生的问题1');
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({ action: 'discuss', revision: 8, message: '只修改第二问' });
+  expect(posts[0]).not.toHaveProperty('confirm');
+  await button('私有评分').click();
+  await expect(page.locator('.studio-mark code').first()).toHaveText('value');
+  await button('试考与入库').click();
+  await expect(button('确认试考并入库')).toBeDisabled();
+  await page.getByRole('checkbox').check();
+  await expect(button('确认试考并入库')).toBeEnabled();
+  await button('返回交流').click();
+  await expect(apply).toBeVisible();
+  await page.reload();
+  await expect(apply).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(button('试考与入库')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await apply.click();
+  await expect.poll(() => posts.length).toBe(2);
+  expect(posts[1]).toMatchObject({ revision: 8, action: 'draft', decision_id: 'plan', discussion_id: replyId,
+    confirm: true, auto_repair: true, question: 2 });
+  await expect(page.getByRole('alert')).toBeVisible();
+  expect(posts[1]).not.toHaveProperty('message');
+  await button('直接修改').click();
+  await page.getByRole('combobox', { name: '修订范围' }).selectOption('3');
+  await page.getByRole('textbox', { name: '修改要求' }).fill('改成按门店查询');
+  await button('修改第 3 问并复验').click();
+  await expect.poll(() => posts.length).toBe(3);
+  expect(posts[2]).toMatchObject({ revision: 8, action: 'draft', question: 3, auto_repair: true, message: '改成按门店查询' });
+  await button('讨论新方案').click();
+  await button('生成备选方案').click();
+  await expect.poll(() => posts.length).toBe(4);
+  expect(posts[3]).toMatchObject({ action: 'plan', revision: 8 });
+  expect(posts[3]).not.toHaveProperty('confirm');
+});

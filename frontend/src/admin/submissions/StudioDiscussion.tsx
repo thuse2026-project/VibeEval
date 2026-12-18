@@ -1,0 +1,127 @@
+import { useState } from 'react';
+import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
+import { renderMarkdown } from '../../shared/markdown';
+import { minute } from './roomModel';
+import { errorText, type Detail, type Discussion, type Proposal, type Submit } from './studioModel';
+
+export function Outline({ plan, all }: { plan: Proposal; all?: boolean }) {
+  if (!plan.outline?.length) return null;
+  return <div className="studio-plan">
+    <p>{[plan.audience, plan.difficulty].filter(Boolean).join(' · ')}</p>
+    <ol>{plan.outline.map((topic, i) => {
+      const verify = all || plan.check_questions?.includes(i + 1);
+      return <li key={i}><div>{topic.replace(/^\s*(?:第\s*)?[1-5]\s*(?:问|[.、)）])\s*[：:]?\s*/, '')}</div>
+        {verify ? <small>固定源码实测</small> : plan.static?.[i + 1] && <small>源码审阅 · {plan.static[i + 1]}</small>}
+      </li>;
+    })}</ol>
+  </div>;
+}
+
+function Transcript({ turn, item }: { turn: Discussion; item: Detail }) {
+  const sources = item.content.document?.sources;
+  return <article className="studio-exchange">
+    <div className="studio-turn" data-speaker="examiner">
+      <small>我 · 第 {turn.revision} 版 · {minute(turn.created_at)}</small>
+      <p className="studio-preline">{turn.message}</p>
+    </div>
+    {turn.status === 'done' ? <div className="studio-turn">
+      <strong>命题 Agent</strong>
+      {turn.reply && <>
+        <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(turn.reply.answer, true)} />
+        {turn.current && <small>{turn.reply.refs.map(id => sources?.[id] ?
+          sources[id].path + ' L' + sources[id].start + '–' + sources[id].end : id).join(' · ')}</small>}
+        {turn.reply.change && <p className="studio-preline"><b>建议修改</b> {turn.reply.change}</p>}
+      </>}
+      {turn.proposal && <>
+        <h3>备选方案 · {turn.proposal.title}</h3>
+        <p>{turn.proposal.summary}</p><p>{turn.proposal.suggestion}</p>
+        <Outline plan={turn.proposal} all={item.content.decision?.require_checks} />
+        {turn.proposal.question && <p>{turn.proposal.question}</p>}
+      </>}
+    </div> : !['queued','running'].includes(turn.status) && <div className="studio-note">
+      {turn.status === 'cancelled' ? '已停止回复。' : errorText(turn.error_code ?? '')} 原稿与核验记录未改动。
+    </div>}
+  </article>;
+}
+
+export function DiscussionThread({ item, disabled, run }: { item: Detail; disabled: boolean; run: Submit }) {
+  const turns = item.discussions ?? [];
+  const current = turns.filter(turn => turn.current);
+  const older = turns.filter(turn => !turn.current);
+  const latest = current.at(-1);
+  const suggestion = latest?.reply?.change;
+  const question = latest?.reply?.question;
+  const decision = latest?.proposal ?? item.content.proposal;
+  const editable = item.stage !== 'published';
+  return <>
+    {older.length > 0 && <details className="studio-past"><summary>早期版本的讨论 · {older.length}</summary>
+      {older.map(turn => <Transcript key={turn.id} turn={turn} item={item} />)}
+    </details>}
+    {current.map(turn => <Transcript key={turn.id} turn={turn} item={item} />)}
+    {latest && editable && decision && latest.status === 'done' && (latest.proposal || suggestion) &&
+      <section className="studio-apply">
+        <button className="studio-primary" disabled={disabled} onClick={() => void run({
+          action: 'draft', decision_id: decision.id, discussion_id: latest.id, auto_repair: true, confirm: true,
+          ...(question && { question }),
+        })}>{latest.proposal ? '确认新方案并重新命题' : question ? '仅修改第 ' + question + ' 问并复验' : '按建议修改整题并复验'}</button>
+        <small>将生成新版本，保留当前稿和修改记录。</small>
+      </section>}
+    {latest && editable && ['failed','paused'].includes(latest.status) && latest.error_code !== 'BUDGET' &&
+      <button className="studio-text" disabled={disabled}
+        onClick={() => void run({ action: latest.mode, message: latest.message })}>重新提问</button>}
+  </>;
+}
+
+const modes = { discuss: '交流', draft: '直接修改', plan: '讨论新方案' } as const;
+type Mode = keyof typeof modes;
+
+export function DiscussionComposer({ item, disabled, run, changed, resume, repair, needsAnswer }: {
+  item: Detail; disabled: boolean; run: Submit; changed: () => void;
+  resume: boolean; repair: boolean; needsAnswer: boolean;
+}) {
+  const [mode, setMode] = useState<Mode>(needsAnswer || resume || repair ? 'draft' : 'discuss');
+  const [text, setText] = useState('');
+  const [target, setTarget] = useState(String(item.job?.question ?? 'all'));
+  const published = item.stage === 'published';
+  const proposal = item.content.proposal;
+  const prompt = mode === 'discuss' ? '例如，为什么这样设计第 3 问？请解释它的参考答案。' :
+    mode === 'plan' ? '说说你想换成什么考查方向。确认新方案前会保留本稿。' :
+    needsAnswer ? '补充你的取舍，确认后继续命题。' : '说明想改动的场景、难度或评分点。也可以只改一问。';
+  const send = async () => {
+    const message = text.trim();
+    if (!message || disabled) return;
+    changed();
+    const ok = mode === 'draft' ? proposal && await run({
+      action: mode, message, decision_id: proposal.id, confirm: true, auto_repair: true,
+      ...(target !== 'all' && { question: Number(target) }),
+    }) : await run({ action: mode, message });
+    if (ok) setText('');
+  };
+  return <div className="studio-composer studio-discussion">
+    <div className="studio-row">
+      {!published ? <div className="studio-switch" role="group" aria-label="对话方式">
+        {(Object.keys(modes) as Mode[]).map(m => <button key={m} aria-pressed={mode === m} disabled={disabled}
+          onClick={() => { setMode(m); changed(); }}>{modes[m]}</button>)}
+      </div> : <strong>咨询已归档的题目</strong>}
+      <small aria-hidden="true">{text.length} / 6000</small>
+    </div>
+    <textarea aria-label={mode === 'draft' ? '修改要求' : '给命题 Agent 的消息'} rows={4} maxLength={6000}
+      disabled={disabled} value={text} onChange={e => { setText(e.target.value); changed(); }}
+      onKeyDown={e => {
+        if (mode !== 'draft' && (e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
+          e.preventDefault(); void send();
+        }
+      }} placeholder={prompt} />
+    <div className="studio-actions">
+      {mode === 'draft' ? <label>修订范围
+        <select value={target} disabled={disabled} onChange={e => setTarget(e.target.value)}>
+          <option value="all">整题及评分材料</option>
+          {item.content.document?.questions.map((q, i) => <option key={i} value={String(i + 1)}>仅第 {i + 1} 问 · {q.title}</option>)}
+        </select>
+      </label> : <small>{published ? '已入库版本只读' : mode === 'plan' ? '确认新方案前保留原稿' : '交流不会改稿或清除验证结果'}</small>}
+      <button className="studio-primary" disabled={disabled || !text.trim()} onClick={() => void send()}>
+        <WorkspaceIcon name="send" />{mode === 'plan' ? '生成备选方案' : mode === 'discuss' ? '发送' :
+          needsAnswer || resume ? '更新要求并继续' : target === 'all' ? '修改整题并复验' : '修改第 ' + target + ' 问并复验'}</button>
+    </div>
+  </div>;
+}

@@ -88,7 +88,7 @@ export default function StudioEditor({ detail, save, close, pending, error }: Pr
       </>}
     </div>
     {(error || invalid) && <p className="studio-problem" role="alert">{invalid || error}</p>}
-    <footer className="studio-row"><small>保存后生成新修订，需要重新验证。</small>
+    <footer className="studio-row"><small>保存后生成新修订，{detail.discussions && detail.content.preliminary?.verdict === '通过' ? '自动重新验证' : '需要重新验证'}。</small>
       <div><button disabled={pending} onClick={exit}>取消</button>
         <button className="studio-primary" disabled={!dirty || pending} onClick={() => void submit()}>保存修改</button></div>
     </footer>

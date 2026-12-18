@@ -15,7 +15,7 @@ export type Usage = { requests: number; input: number; output: number; cached: n
 export type Run = {
   can_resume?: boolean; question?: number | null;
   repair_cycle?: number; repair_limit?: number;
-  id: string; item_key: string; revision: number; action: 'draft' | 'plan' | 'validate' | 'release';
+  id: string; item_key: string; revision: number; action: 'draft' | 'plan' | 'validate' | 'release' | 'discuss';
   status: string; step: string; error_code: string | null; usage: Usage; updated_at: number;
 };
 export type Item = {
@@ -27,7 +27,13 @@ export type Line = { path: string; start: number; end: number; quote: string };
 export type Review = { verdict: string; fields: string[]; refs: string[]; issues: string[]; conclusion: string };
 export type Proposal = {
   title: string; id: string; summary: string; suggestion: string; question: string;
+  audience?: string; difficulty?: string; outline?: string[]; static?: Record<string, string>; check_questions?: number[];
   sources: Record<string, Line>; phases: { title: string; minutes: number; capabilities: string[] }[];
+};
+export type Discussion = {
+  id: string; revision: number; current: boolean; status: string; created_at: number; error_code?: string | null;
+  message: string; mode: 'plan' | 'discuss'; proposal?: Proposal;
+  reply?: { answer: string; refs: string[]; change?: string | null; question?: number | null };
 };
 export type Mark = { key: string; points: number; anchor: string; refs: string[]; evidence_required: boolean };
 export type Question = {
@@ -43,8 +49,8 @@ export type Document = {
 };
 export type Variants = Record<string, Record<string, string>>;
 export type Content = {
-  kind: string; goal: string; scope: Scope | null; decision: { id: string; text: string; at: number } | null;
-  advice?: Review | null; proposal: Proposal | null; document: Document | null; variants: Variants; preliminary?: Review;
+  kind: string; goal: string; scope: Scope | null; decision: { id: string; text: string; at: number; question?: number; require_checks?: boolean; amend?: boolean; approved_revision?: number } | null;
+  advice?: Review | null; proposal: Proposal | null; adjustment?: Pick<Proposal, 'summary' | 'suggestion' | 'outline'>; document: Document | null; variants: Variants; preliminary?: Review;
   conversation: { role: string; text: string }[]; original?: { item_key: string; markdown: string };
 };
 export type Proof = {
@@ -56,10 +62,12 @@ export type Proof = {
     { mode: 'controls'; results: { score: number; observations?: Record<string, unknown>; groups: { key: string; passed: boolean; score: number; max: number; name: string }[] }[] } |
     { mode: 'observations'; results: { checks: { key: string; actual: unknown[]; matches: boolean }[] };
       predictions?: Record<string, unknown[]>;
+      initial_expectations?: Record<string, unknown[]>;
       reconciliation?: Record<string, { citation: Line; basis: string }> };
 };
 export type Detail = Item & {
   automatic?: boolean; draft_count?: number;
+  discussions?: Discussion[]; requirements?: string[];
   repair_limit?: number;
   content: Content; sequence: number; release_enabled?: boolean; feedback?: string; job: Run | null; proof?: Proof;
   validation_issues?: { question: number; revise: boolean; message: string }[];
@@ -68,10 +76,10 @@ export type Detail = Item & {
 };
 export type Progress = {
   sequence: number; item_key: string; kind: string; job_id: string | null; created_at: number;
-  data: { step?: string; tool?: string; target?: string; sample?: string; code?: string; action?: string };
+  data: { step?: string; tool?: string; target?: string; sample?: string; sample_index?: string; code?: string; action?: string };
 };
 export type Change = Partial<Form> & { document?: Document; variants?: Variants; transfer?: string; restore?: number };
-export type Action = { resume_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; auto_repair?: boolean; require_checks?: boolean };
+export type Action = { resume_id?: string; discussion_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; auto_repair?: boolean; require_checks?: boolean };
 export type Submit = (body: Action) => Promise<boolean>;
 export type Save = (changes: Change) => Promise<boolean>;
 
@@ -81,6 +89,10 @@ export const labels: Record<string, string> = {
   paused: '已暂停', drafting: '起草中', verifying: '验证中',
 };
 export const steps: Record<string, string> = {
+  discuss: '查阅当前材料，准备答复', replan: '根据新方向整理备选方案',
+  adjustment: '将最新要求合入执行方案',
+  examples: '设计逐问验证用例', probe: '在固定源码上预跑用例',
+  reuse_adjustment: '已核对当前执行方案', reuse_examples: '已核对并复跑本版用例',
   auto_draft: '按验证反馈修订', auto_validate: '重新验证修订稿',
   queued: '排队中', start: '准备隔离环境', resume: '恢复已记录的进度', plan: '阅读源码，整理方案',
   clarify: '核实方案疑点', preliminary: '独立审核命题方案', draft: '起草题面和评分细则', snapshot: '核对源码，构建工作区',
@@ -110,7 +122,13 @@ const errors: Record<string, string> = {
   MODEL_CONFIGURATION: '命题服务的模型配置不完整，请联系管理员。', NO_COMPLETION: '模型没有完成本轮，可以从已保存的版本继续。',
   INTERRUPTED: '会话中断，平台没有重复发送未确认的请求。可以手动继续。',
   TIMEOUT: '本轮运行超时，草稿已保留。', STALE_APPROVAL: '确认的版本已过期，请重新验证。',
-  PROPOSAL_FORMAT: 'Agent 的草稿未通过结构或源码核对。请按下面的提示修订要求后重试。',
+  PROPOSAL_FORMAT: 'Agent 的回复仍缺少必要信息。已有材料已保存，可重新处理这一步。',
+  MODEL_USAGE: '模型服务没有返回完整的用量记录。已保留进度，请核对剩余额度后再继续。',
+  MATERIALS: '生成材料中的题面、用例或评分需要核对，可以交给 Agent 修订。',
+  REVIEW_REQUIRED: '独立审核凭据不完整，请重新核对本版方案与材料。',
+  SOURCE_DIGEST: '本次读取的源码与固定版本不一致，已停止处理。请重新选择并确认源码范围。',
+  PACKAGE: '交付材料没有通过题包检查，请根据反馈修订本版。',
+  UNSAFE_OUTPUT: '回复可能含有敏感信息，无法写入。请检查选取的文件和要求。',
   IMAGE_MISMATCH: '固定镜像不可用，请联系平台恢复对应版本。', RUNTIME: '隔离运行环境暂不可用，请稍后重试。',
   TRIAL_DB: '独立试考数据库尚未就绪，已阻止正式入库。', TRIAL_MISMATCH: '试考与正式版本不一致，请重新验证。',
   SKILL_MISMATCH: '命题 Skill 版本已有变化，请重新确认范围。', DISAGREEMENT: '评分依据、独立推演与实测未能相互印证。',

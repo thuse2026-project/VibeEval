@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
+import { DiscussionComposer, DiscussionThread } from './StudioDiscussion';
 import { bankUrl, composeUrl, roomsPath } from './paperDraft';
 import { minute } from './roomModel';
 import { actionHint, errorText, isCode, offerBlob, samples, short, stepLabel,
@@ -8,26 +9,32 @@ import { actionHint, errorText, isCode, offerBlob, samples, short, stepLabel,
 function eventLabel(event: Progress) {
   if (event.kind === 'tool') return event.data.tool === 'skill' ? '加载命题 Skill' :
     '读取 ' + (event.data.target?.split('/').pop() ?? '材料');
-  return stepLabel(event.data.step ?? event.kind) + (event.data.sample ? ' · ' + samples[event.data.sample] : '');
+  const question = event.data.sample_index?.match(/^q([1-5])_case(\d+)$/);
+  return stepLabel(event.data.step ?? event.kind) + (event.data.sample ? ' · ' + samples[event.data.sample] :
+    question ? ' · 第 ' + question[1] + ' 问，用例 ' + question[2] : '');
 }
 function LiveProgress({ job, events, cancel, pending }: { job: Run; events: Progress[]; cancel: () => void; pending: boolean }) {
   const rows = events.filter(e => e.job_id === job.id && ['tool', 'progress'].includes(e.kind)).slice(-6);
-  const step = rows.filter(e => e.kind === 'progress').at(-1)?.data.step ?? job.step;
+  const latest = rows.filter(e => e.kind === 'progress').at(-1);
+  const step = latest?.data.step ?? job.step;
   const phase = step.replace(/(_repair)+$/, '');
-  const stages = ['核对方案', '起草题目与评分细则', '验证源码与答案', '独立审核交付材料', '打包并等待确认'];
+  const repairing = (job.repair_cycle ?? 0) > 1;
+  const writing = !repairing ? '起草题目与评分细则' : job.question ? '修订第 ' + job.question + ' 问及相关材料' : '按核验反馈修订';
+  const stages = ['核对方案', writing, '验证源码与答案', '独立审核交付材料', '打包并等待确认'];
   const position = job.action === 'draft'
-    ? ['draft', 'solutions', 'design_tests'].includes(phase) ? 1 : 0
+    ? ['draft', 'solutions', 'design_tests', 'examples', 'probe', 'reuse_examples'].includes(phase) ? 1 : 0
     : phase === 'package' ? 4 : phase === 'final' ? 3 : 2;
   const automatic = !!job.repair_cycle;
   return <section className="studio-live">
     <div className="studio-row"><strong role="status"><i />{automatic ? (job.repair_cycle ?? 0) > 1 ? '正在修订与复验' : '正在自动命题' : stepLabel(step)}</strong>
-      <button disabled={pending} className="studio-accent" onClick={cancel}><WorkspaceIcon name="stop" />{job.action === 'release' ? '暂停' : '暂停并修改要求'}</button></div>
+      <button disabled={pending} className="studio-accent" onClick={cancel}><WorkspaceIcon name="stop" />{job.action === 'release' ? '暂停' : job.action === 'discuss' ? '停止回复' : '暂停并修改要求'}</button></div>
     {automatic && <ol className="studio-progress">{stages.map((title, i) =>
       <li key={title} data-state={i === position ? 'active' : i < position ? 'done' : 'future'} aria-current={i === position ? 'step' : undefined}>
         <span>{i < position ? <WorkspaceIcon name="check" /> : i + 1}</span>
-        <div>{title}{position === i && <small>{stepLabel(step)} · 第 {job.repair_cycle} / {job.repair_limit} 轮</small>}</div>
+        <div>{title}{position === i && <small>{phase === 'draft' && repairing ? '同步检查题面、答案和评分' :
+          latest ? eventLabel(latest) : stepLabel(step)} · 第 {job.repair_cycle} / {job.repair_limit} 轮</small>}</div>
       </li>)}</ol>}
-    <small>可以离开页面，任务会继续。{automatic && '暂停会保留已保存的草稿，已发送的请求可能计费。'}</small>
+    <small>{job.action === 'discuss' ? '正在查阅本版材料，原稿与验证结果不变。' : '可以离开页面，任务会继续。'}{automatic && '暂停会保留已保存的草稿，已发送的请求可能计费。'}</small>
     {rows.length > 0 && <details><summary>查看最近步骤</summary>
       {rows.map(row => <p key={row.sequence}>{minute(row.created_at)} {eventLabel(row)}</p>)}
     </details>}
@@ -61,15 +68,29 @@ type Props = {
 
 export default function StudioConversation({ item, readOnly, active, events, pending, run, cancel, save, revise, returnTo, local, download }: Props) {
   const data = item.content;
-  const proposed = data.proposal;
+  const proposed = data.proposal && { ...data.proposal, ...data.adjustment };
   const [message, setMessage] = useState('');
   const [partChoice, setPart] = useState('');
   const [editing, setEditing] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
   const busy = pending || !!active;
   const current = active?.item_key === item.item_key ? active : null;
   const published = item.stage === 'published';
   const localOnly = item.stage === 'local';
+  const chat = item.discussions !== undefined && !!data.document && !localOnly;
+  const last = item.discussions?.at(-1);
+  const showLast = last?.current;
+  const ready = item.stage === 'review' && !!item.proof?.question_version_id;
+  useEffect(() => {
+    const body = panel.current;
+    if (!body || !chat || !showLast || checking) return;
+    const exchanges = body.querySelectorAll('.studio-exchange');
+    const lastExchange = exchanges[exchanges.length - 1];
+    if (!lastExchange || current || last?.reply?.change) body.scrollTop = body.scrollHeight;
+    else body.scrollTop += lastExchange.getBoundingClientRect().top - body.getBoundingClientRect().top - 8;
+  }, [chat, showLast, last?.status, last?.id, last?.reply?.change, checking, current]);
   const failed = item.job?.revision === item.revision && ['paused', 'failed', 'cancelled'].includes(item.job.status);
   const resume = failed && item.job?.can_resume ? item.job : undefined;
   const formatIssue = resume?.error_code === 'PROPOSAL_FORMAT' && resume.step.startsWith('reconcile');
@@ -124,11 +145,13 @@ export default function StudioConversation({ item, readOnly, active, events, pen
         {!localOnly && !published && <button className="studio-text" disabled={busy} onClick={transfer}>转为本地命题</button>}
       </div>
     </header>
-    <div className="studio-panel-body">
+    <div className="studio-panel-body" ref={panel}>
       <div className="studio-context">
         <details className="studio-goal" open={!proposed && !current && !failed && !data.document}>
           <summary>考官 · 考查目标</summary>
           <p className="studio-preline">{data.goal}</p>
+          {!!item.requirements?.length && <ol>{item.requirements.map((text, i) =>
+            <li className="studio-preline" key={i}>{text}</li>)}</ol>}
         </details>
         {history.length > 0 && <details className="studio-history">
           <summary>此前对话 · {history.length} 条</summary>
@@ -136,14 +159,15 @@ export default function StudioConversation({ item, readOnly, active, events, pen
             <strong>{entry.role === 'examiner' ? '考官' : entry.role === 'reviewer' ? '独立复审' : '命题 Agent'}</strong>
             <p className="studio-preline">{entry.text}</p></article>)}</details>}
         {proposed && <details className="studio-proposal" open={!data.document && !current && !failed && !notes.length}>
-          <summary>{data.decision ? '已确认的方案' : 'Agent 建议'}</summary>
+          <summary>{data.decision?.amend && data.decision.approved_revision === item.revision ? '原方案与本次调整' : data.decision ? '已确认的方案' : 'Agent 建议'}</summary>
           <h3>{data.decision ? proposed.title : '方案概述'}</h3><p className="studio-preline">{proposed.summary}</p>
+          {!data.document && !!proposed.outline?.length && <p className="studio-preline">{proposed.suggestion}</p>}
           {data.document && <div className="studio-recommend"><strong>建议取舍</strong><p className="studio-preline">{proposed.suggestion}</p></div>}
           {!data.decision && proposed.question && <div className="studio-recommend"><strong>请确认</strong><p className="studio-preline">{proposed.question}</p></div>}
           {data.decision && <div className="studio-note">考官确认 · {data.decision.text}</div>}
         </details>}
       </div>
-      {current && <LiveProgress job={current} events={events} pending={pending} cancel={() => cancel(current)} />}
+      {current && current.action !== 'discuss' && <LiveProgress job={current} events={events} pending={pending} cancel={() => cancel(current)} />}
       {!current && resume && <section className="studio-recommend" role="status">
         <h3>{resume.status === 'cancelled' ? '任务已暂停' : '进度已保存'}</h3>
         <p>{resume.status === 'cancelled' ? '可以直接继续，也可以在下方修改要求。' :
@@ -184,9 +208,10 @@ export default function StudioConversation({ item, readOnly, active, events, pen
       {canCompose && !resume && !repair && data.document && data.preliminary?.verdict === '通过' && <section className="studio-recommend">
         {item.stage === 'review' && item.proof?.question_version_id ? <>
           <h3><WorkspaceIcon name="check" />验证与独立审核通过</h3>
-          {!editing && <ol className="studio-outline">{data.document.questions.map((q, i) =>
+          {!editing && !chat && <ol className="studio-outline">{data.document.questions.map((q, i) =>
             <li key={i}>{q.title}</li>)}</ol>}
-          {editing ? <p>修改后会重新验证，当前版本的入库确认不会沿用。</p> : item.release_enabled === false ? <p>此题型的试考发布暂未开放，可以保留本版和验证结果。</p> : <>
+          {editing ? <p>修改后会重新验证，当前版本的入库确认不会沿用。</p> : item.release_enabled === false ? <p>此题型的试考发布暂未开放，可以保留本版和验证结果。</p> : chat && !checking ?
+            <p>可继续交流或修改。请核对材料后再开始试考。</p> : <>
           <p>确认后先隔离试考，用真实评分服务检查示例答卷。通过后将这一版写入私有题库。</p>
           <label className="studio-consent">
             <input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />
@@ -194,8 +219,9 @@ export default function StudioConversation({ item, readOnly, active, events, pen
           </label>
           <button className="studio-primary" disabled={busy || !confirmed} onClick={() => void run({
             action: 'release', proof_hash: item.proof!.hash, confirm: true,
-          })}><WorkspaceIcon name="check" />确认试考并入库</button></>}
-          <button className="studio-text" onClick={() => { setEditing(!editing); setConfirmed(false); }}>{editing ? '收起修改' : '继续修改要求'}</button>
+          })}><WorkspaceIcon name="check" />确认试考并入库</button>
+          {chat && <button className="studio-text" onClick={() => { setChecking(false); setConfirmed(false); }}>返回交流</button>}</>}
+          {!chat && <button className="studio-text" onClick={() => { setEditing(!editing); setConfirmed(false); }}>{editing ? '收起修改' : '继续修改要求'}</button>}
         </> : <>
           <strong>当前草稿</strong>
           <p>{retryBlind ? '草稿预期与实测相符。重新验证时，系统会自动复核推演分歧，保留本版草稿。' :
@@ -205,8 +231,26 @@ export default function StudioConversation({ item, readOnly, active, events, pen
             <WorkspaceIcon name="test" />{retryBlind ? '重新独立核验' : failed || item.stage === 'blocked' ? '重新验证' : '开始验证'}</button>
         </>}
       </section>}
+      {chat && !checking && (!current || current.action === 'discuss') &&
+        <DiscussionThread item={item} run={run} disabled={busy || readOnly} />}
+      {current?.action === 'discuss' && <LiveProgress job={current} events={events} pending={pending} cancel={() => cancel(current)} />}
     </div>
-    {canCompose && (item.stage !== 'review' || editing) && <div className="studio-composer">
+    {chat && !current && !readOnly && !checking && <>
+      {(resume || repair || (ready && item.release_enabled !== false)) && <div className="studio-row studio-next">
+        {resume ? <><small>已保留中断前的进度</small>
+          <button className="studio-accent" disabled={busy || resume.error_code === 'BUDGET'}
+            onClick={() => void run({ action: resume.action, resume_id: resume.id })}>按原要求继续</button></> :
+          repair ? <><small>{atLimit ? '本轮自动修订已结束' : '已保留上轮核验反馈'}</small>
+            <button className="studio-accent" disabled={busy} onClick={() => void compose(true)}>按原要求修订并复验</button></> :
+          <><small>第 {item.revision} 版 · 已通过验证和独立审核</small>
+            <button className="studio-accent" disabled={busy} onClick={() => {
+              setChecking(true); setConfirmed(false); if (panel.current) panel.current.scrollTop = 0;
+            }}>试考与入库 <WorkspaceIcon name="forward" /></button></>}
+      </div>}
+      <DiscussionComposer item={item} disabled={busy} run={run} changed={() => setConfirmed(false)}
+        resume={!!resume} repair={repair} needsAnswer={needsAnswer} />
+    </>}
+    {!chat && canCompose && (item.stage !== 'review' || editing) && <div className="studio-composer">
       <label>
         <span className="studio-row">{resume ? '修改要求（可选）' : needsAnswer ? '回复审核问题' : repair ? '修改命题要求（可选）' : data.document ? '要求 Agent 修订' : '补充要求（可选）'}
           <small aria-hidden="true">{message.length} / 6000</small></span>
