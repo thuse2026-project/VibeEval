@@ -84,7 +84,7 @@ test('a plugin reading question selects the reading workspace with an arbitrary 
   state.current_phase = { ...state.current_phase, key: 'explore', title: '仓库探索' }
   state.next_action = 'finish_phase'
   await mockEntry(page, state, {
-    '/api/v2/phases/read-phase/files': { files: [{ path: 'repository/README.md' }] },
+    '/api/v2/phases/read-phase/files': { files: [{ path: 'LICENSE' }, { path: 'app.py' }, { path: 'repository/README.md' }] },
     '/api/v2/phases/read-phase/file': { content: '# Plugin repository' },
     '/api/v2/phases/read-phase/notes': { value: '', revision: 0 },
     '/api/v2/phases/read-phase/questions': { items: [{ id: 'explore', body: '请追踪 **查询缓存** 的失效条件。' }] },
@@ -99,6 +99,54 @@ test('a plugin reading question selects the reading workspace with an arbitrary 
   await expect(page.locator('.ide-terminal')).toHaveCount(0)
 })
 
+test('reading material prefers actual source and restores navigation only inside the same attempt and phase', async ({ page }) => {
+  const stage = { id: 'read-stage', key: 'repo-v7', kind: 'repository_understanding', title: '阅读', status: 'active', receipt: null }
+  const files = [{ path: 'LICENSE.txt' }, { path: 'core', is_dir: true }, { path: 'core/main.py' }, { path: 'core/config.py' }]
+  const state = attempt(stage, [stage], 'research', ['read_repository', 'read_notes', 'edit_notes'])
+  state.current_phase = { ...state.current_phase, key: 'explore', title: '探索' }
+  await mockEntry(page, state, {
+    '/api/v2/phases/research/files': { files },
+    '/api/v2/phases/research/file': { content: 'def main(): pass' },
+    '/api/v2/phases/research/notes': { value: '', revision: 0 },
+    '/api/v2/phases/research/questions': { items: [{ body: '先读源码。' }] },
+  })
+  await page.goto('/r2-workspace')
+  await expect(page.locator('.editor-file-status')).toContainText('core/main.py')
+  await page.unrouteAll()
+  const answers = attempt(stage, [stage], 'independent', ['read_repository', 'read_notes', 'edit_answers'])
+  answers.current_phase = { ...answers.current_phase, key: 'answer', title: '独立作答' }
+  await mockEntry(page, answers, {
+    '/api/v2/phases/independent/files': { files },
+    '/api/v2/phases/independent/file': { content: 'def read(): pass' },
+    '/api/v2/phases/independent/notes': { value: '探索时记录', revision: 1 },
+    '/api/v2/phases/independent/questions': { items: [
+      { id: 'q1', title: '第一问', body: '参数' }, { id: 'q2', title: '第二问', body: '返回值' },
+    ] },
+    '/api/v2/phases/independent/answers': { q2: { value: '已经保存', revision: 3 } },
+  })
+  await page.reload()
+  await expect(page.getByText('探索时记录')).toBeVisible()
+  await page.getByRole('button', { name: '下一问' }).click()
+  await page.getByRole('button', { name: '只读源码' }).click()
+  const picker = page.getByRole('combobox', { name: '文件' })
+  await expect(picker).toHaveValue('core/main.py')
+  await picker.selectOption('core/config.py')
+  await page.getByLabel('自动换行').check()
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '第二问' })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: '回答' })).toHaveValue('已经保存')
+  await expect(picker).toHaveValue('core/config.py')
+  await expect(page.getByLabel('只读文件内容')).toHaveAttribute('data-wrap', 'true')
+  await expect(page.getByRole('textbox', { name: '发送给 Agent' })).toHaveCount(0)
+  answers.attempt_id = 'another-attempt'
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '第一问' })).toBeVisible()
+  await expect(page.getByText('探索时记录')).toBeVisible()
+  await page.getByRole('button', { name: '只读源码' }).click()
+  await expect(picker).toHaveValue('core/main.py')
+  await expect(page.getByLabel('自动换行')).not.toBeChecked()
+})
+
 test('a self-composed code-review inspect phase loads and displays its public question body', async ({ page }) => {
   const stage = { id: 'review-stage', key: 'item-1', kind: 'code_review', ordinal: 1, title: 'TinyDB 代码审阅', status: 'active', receipt: null }
   const state = attempt(stage, [stage], 'review-inspect', ['read_repository'])
@@ -106,13 +154,14 @@ test('a self-composed code-review inspect phase loads and displays its public qu
   state.next_action = 'submit_stage'
   const body = '# 审阅要求\n\n请审阅 `repository/tinydb/table.py`，重点判断查询和删除行为。'
   await mockEntry(page, state, {
-    '/api/v2/phases/review-inspect/files': { files: [{ path: 'repository/tinydb/table.py' }] },
+    '/api/v2/phases/review-inspect/files': { files: [{ path: 'COPYING' }, { path: 'repository/tinydb/table.py' }] },
     '/api/v2/phases/review-inspect/file': { content: 'class Table: pass' },
     '/api/v2/phases/review-inspect/questions': { items: [{ id: 'inspect-brief', title: '审阅要求', body }] },
   })
 
   await page.goto('/r2-workspace')
   await expect(page.getByRole('heading', { name: '审阅要求' })).toBeVisible()
+  await expect(page.locator('.editor-file-status')).toContainText('repository/tinydb/table.py')
   await expect(page.locator('.reading-task')).toContainText('repository/tinydb/table.py')
   await expect(page.locator('.reading-task')).toContainText('查询和删除行为')
   await expect(page.locator('.ide-terminal')).toHaveCount(0)

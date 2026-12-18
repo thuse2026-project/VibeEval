@@ -6,17 +6,24 @@ import { minute } from './roomModel';
 import { actionHint, errorText, isCode, offerBlob, samples, short, stepLabel,
   type Detail, type Progress, type Run, type Save, type Submit } from './studioModel';
 
+function progressLabel(step: string, data?: Run['progress']) {
+  const question = data?.sample_index?.match(/^q([1-5])_case(\d+)$/);
+  return stepLabel(step) + (data?.sample ? ' · ' + samples[data.sample] :
+    question ? ' · 第 ' + question[1] + ' 问，用例 ' + question[2] : '');
+}
 function eventLabel(event: Progress) {
   if (event.kind === 'tool') return event.data.tool === 'skill' ? '加载命题 Skill' :
     '读取 ' + (event.data.target?.split('/').pop() ?? '材料');
-  const question = event.data.sample_index?.match(/^q([1-5])_case(\d+)$/);
-  return stepLabel(event.data.step ?? event.kind) + (event.data.sample ? ' · ' + samples[event.data.sample] :
-    question ? ' · 第 ' + question[1] + ' 问，用例 ' + question[2] : '');
+  return progressLabel(event.data.step ?? event.kind, event.data);
 }
-function LiveProgress({ job, events, cancel, pending }: { job: Run; events: Progress[]; cancel: () => void; pending: boolean }) {
+function LiveProgress({ job, events, cancel, pending, kind }: { job: Run; events: Progress[]; cancel: () => void; pending: boolean; kind: string }) {
   const rows = events.filter(e => e.job_id === job.id && ['tool', 'progress'].includes(e.kind)).slice(-6);
   const latest = rows.filter(e => e.kind === 'progress').at(-1);
   const step = latest?.data.step ?? job.step;
+  const unit = latest?.data ?? job.progress;
+  const release = job.action === 'release';
+  const trials = isCode(kind) ? ['reference'] : ['reference', 'partial', 'blank'];
+  const sample = trials.indexOf(unit?.sample ?? '');
   const phase = step.replace(/(_repair)+$/, '');
   const repairing = (job.repair_cycle ?? 0) > 1;
   const writing = !repairing ? '起草题目与评分细则' : job.question ? '修订第 ' + job.question + ' 问及相关材料' : '按核验反馈修订';
@@ -26,13 +33,23 @@ function LiveProgress({ job, events, cancel, pending }: { job: Run; events: Prog
     : phase === 'package' ? 4 : phase === 'final' ? 3 : 2;
   const automatic = !!job.repair_cycle;
   return <section className="studio-live">
-    <div className="studio-row"><strong role="status"><i />{automatic ? (job.repair_cycle ?? 0) > 1 ? '正在修订与复验' : '正在自动命题' : stepLabel(step)}</strong>
+    <div className="studio-row"><strong role="status"><i />{automatic ? repairing ? '正在修订与复验' : '正在自动命题' : progressLabel(step, unit)}</strong>
       <button disabled={pending} className="studio-accent" onClick={cancel}><WorkspaceIcon name="stop" />{job.action === 'release' ? '暂停' : job.action === 'discuss' ? '停止回复' : '暂停并修改要求'}</button></div>
+    {release && <>
+      <p>在独立考场核对材料、阶段权限与评分。全部通过后，当前版本才会进入私有题库。</p>
+      <ol className="studio-progress">{[...trials.map(key => samples[key] + '试考'), '确认回执并入库'].map((title, i) => {
+        const current = step === 'publication' ? trials.length : sample;
+        return <li key={title} data-state={i === current ? 'active' : i < current ? 'done' : 'future'} aria-current={i === current ? 'step' : undefined}>
+          <span>{i < current ? <WorkspaceIcon name="check" /> : i + 1}</span>
+          <div>{title}{i === current && i < trials.length && <small>{stepLabel(step)}</small>}</div>
+        </li>;
+      })}</ol>
+    </>}
     {automatic && <ol className="studio-progress">{stages.map((title, i) =>
       <li key={title} data-state={i === position ? 'active' : i < position ? 'done' : 'future'} aria-current={i === position ? 'step' : undefined}>
         <span>{i < position ? <WorkspaceIcon name="check" /> : i + 1}</span>
         <div>{title}{position === i && <small>{phase === 'draft' && repairing ? '同步检查题面、答案和评分' :
-          latest ? eventLabel(latest) : stepLabel(step)} · 第 {job.repair_cycle} / {job.repair_limit} 轮</small>}</div>
+          progressLabel(step, unit)} · 第 {job.repair_cycle} / {job.repair_limit} 轮</small>}</div>
       </li>)}</ol>}
     <small>{job.action === 'discuss' ? '正在查阅本版材料，原稿与验证结果不变。' : '可以离开页面，任务会继续。'}{automatic && '暂停会保留已保存的草稿，已发送的请求可能计费。'}</small>
     {rows.length > 0 && <details><summary>查看最近步骤</summary>
@@ -167,7 +184,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
           {data.decision && <div className="studio-note">考官确认 · {data.decision.text}</div>}
         </details>}
       </div>
-      {current && current.action !== 'discuss' && <LiveProgress job={current} events={events} pending={pending} cancel={() => cancel(current)} />}
+      {current && current.action !== 'discuss' && <LiveProgress kind={item.kind} job={current} events={events} pending={pending} cancel={() => cancel(current)} />}
       {!current && resume && <section className="studio-recommend" role="status">
         <h3>{resume.status === 'cancelled' ? '任务已暂停' : '进度已保存'}</h3>
         <p>{resume.status === 'cancelled' ? '可以直接继续，也可以在下方修改要求。' :
@@ -233,7 +250,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
       </section>}
       {chat && !checking && (!current || current.action === 'discuss') &&
         <DiscussionThread item={item} run={run} disabled={busy || readOnly} />}
-      {current?.action === 'discuss' && <LiveProgress job={current} events={events} pending={pending} cancel={() => cancel(current)} />}
+      {current?.action === 'discuss' && <LiveProgress kind={item.kind} job={current} events={events} pending={pending} cancel={() => cancel(current)} />}
     </div>
     {chat && !current && !readOnly && !checking && <>
       {(resume || repair || (ready && item.release_enabled !== false)) && <div className="studio-row studio-next">

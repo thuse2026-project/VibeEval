@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { ApiError } from '../../shared/api';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import QuestionList from './QuestionList';
-import { authoringUrl, bankUrl, composeUrl, loadDraft, roomsPath, saveDraft, type Question } from './paperDraft';
+import { authoringUrl, bankUrl, composeUrl, loadDraft, roomsPath, saveDraft, startDraft, type Question } from './paperDraft';
+import { request, type Listing, type RoomMeta } from './roomModel';
 
 export default function QuestionBank({ account, search, onNavigate, onExpired }: {
   account: string; search: string; onNavigate: (url: string) => void; onExpired: () => void;
@@ -14,6 +16,23 @@ export default function QuestionBank({ account, search, onNavigate, onExpired }:
   const authoring = authoringUrl(bankUrl('mine', draft ? draftId : null));
   const [notice, setNotice] = useState('');
   const editable = draft && !draft.fixed && !draft.pendingCreation;
+  const focused = !draftId && scope === 'mine' ? params.get('locate') : null;
+  const [meta, setMeta] = useState<RoomMeta | null>(null);
+  useEffect(() => {
+    if (!focused) return;
+    let active = true;
+    void request<Listing>('rooms?limit=1').then(result => {
+      if (active) setMeta(result.meta);
+    }).catch(e => {
+      if (active && e instanceof ApiError && e.status === 401) onExpired();
+    });
+    return () => { active = false; };
+  }, [focused, onExpired]);
+  function compose(question: Question) {
+    if (!meta?.can_create_paper || !focused || focused !== question.question_version_id) return;
+    try { onNavigate(startDraft(account, true, meta.current_template?.version, { question, scope })); }
+    catch (e) { setError((e as Error).message); }
+  }
   function select(question: Question) {
     if (!draftId || question.import_status !== 'ready') return;
     const current = loadDraft(account, draftId);
@@ -36,8 +55,8 @@ export default function QuestionBank({ account, search, onNavigate, onExpired }:
     {draftId && !draft && <p role="status">当前标签页没有这份组卷草稿，请返回考试房间重新组卷。</p>}
     <section className="examiner-card">
       <QuestionList key={scope} scope={scope} account={account} draftId={draft ? draftId : null} onScope={s => onNavigate(bankUrl(s, draft ? draftId : null))}
-        action="加入当前试卷" selected={draft?.selection.items}
-        onSelect={editable ? select : undefined} onExpired={onExpired} />
+        action={focused ? '用这道题组卷' : '加入当前试卷'} selected={draft?.selection.items}
+        onSelect={editable ? select : focused && meta?.can_create_paper ? compose : undefined} onExpired={onExpired} />
     </section>
   </section>;
 }

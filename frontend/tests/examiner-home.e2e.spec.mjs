@@ -302,6 +302,7 @@ test('new studio keeps a certified version during discussion and scopes any acce
   const replyId = 'job_' + '9'.repeat(32);
   const posts = [];
   const discussions = [];
+  let active = null;
   const phase = { capabilities: [], minutes: 15 };
   const review = { verdict: '通过', fields: ['C1'], refs: ['s1'], issues: [], conclusion: '已对照源码' };
   const point = { key: 'x', points: 20, anchor: '取到 `value`', refs: ['s1'] };
@@ -335,7 +336,7 @@ test('new studio keeps a certified version during discussion and scopes any acce
       return route.fulfill({ status: 409, json: { detail: '模拟其他页面已经改稿' } });
     }
     if (path.endsWith('/studio')) return route.fulfill({ json: { id, items: [item],
-      usage: { requests: 5, input: 400, cached: 10, output: 250 }, active: null, sequence: 0 } });
+      usage: { requests: 5, input: 400, cached: 10, output: 250 }, active, sequence: 0 } });
     if (path.endsWith('/sources')) return route.fulfill({ json: { sources: [] } });
     if (path.endsWith('/drafts/q1')) return route.fulfill({ json: item });
     return route.fulfill({ status: 404, json: {} });
@@ -385,4 +386,13 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect.poll(() => posts.length).toBe(4);
   expect(posts[3]).toMatchObject({ action: 'plan', revision: 8 });
   expect(posts[3]).not.toHaveProperty('confirm');
+  active = { id: 'job-release', status: 'running', action: 'release', step: 'grading', revision: 8,
+    item_key: 'q1', progress: { sample: 'partial' } };
+  await page.reload();
+  const live = page.locator('.studio-live');
+  await expect(live.getByRole('status')).toContainText('部分答案');
+  await expect(live.locator('[aria-current="step"]')).toContainText('部分答案试考');
+  await expect(live.locator('[data-state="done"]')).toContainText('参考答案试考');
+  await expect(live.getByRole('button', { name: '暂停' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

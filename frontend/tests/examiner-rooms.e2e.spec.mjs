@@ -413,6 +413,41 @@ test('an imported version is located without changing the draft or losing the pr
   await expect(order.nth(1)).toContainText('new-v2');
 });
 
+test('an exact ready import can start a new paper only from a permitted focused bank view', async ({ page }) => {
+  const item = { question_id: 'new', question_version_id: 'authq_selected', repository_id: 'r',
+    import_status: 'ready', title: '刚入库的题', source_commit: 'e'.repeat(40), kind: 'repository_understanding' };
+  let allowed = false;
+  await openRooms(page, (route, url) => {
+    if (url.pathname.endsWith('/questions')) return route.fulfill({ json: { items: [
+      item, { ...item, title: '其他版本', question_version_id: 'authq_previous' },
+    ] } });
+    if (url.pathname.endsWith('/versions/authq_selected')) return route.fulfill({ json: {
+      ...item, questions: [{ title: '问题', body: '本版题面' }],
+    } });
+    return route.fulfill({ json: { items: [], next_cursor: null, meta: { ...meta, can_create_paper: allowed } } });
+  });
+  const bank = '/admin/r2/questions?scope=mine';
+  const focused = bank + '&locate=authq_selected';
+  const start = page.getByRole('button', { name: /用这道题组卷/ });
+  await page.goto(focused);
+  await expect(page.getByText('本版题面')).toBeVisible();
+  await expect(start).toHaveCount(0);
+  allowed = true;
+  await page.goto(bank);
+  await expect(page.getByText('其他版本')).toBeVisible();
+  await expect(start).toHaveCount(0);
+  await page.goto(focused);
+  await expect(start).toHaveCount(1);
+  await start.click();
+  await expect(page.getByRole('heading', { name: '自选组卷' })).toBeVisible();
+  const order = page.getByLabel('本场题序').getByRole('listitem');
+  await expect(order).toHaveCount(1);
+  await order.locator('summary').click();
+  await expect(order).toContainText('authq_selected');
+  await page.reload();
+  await expect(order).toContainText('刚入库的题');
+});
+
 test('PR 18 drafts restore both original paper modes and keep the shared mode flag on edits', async ({ page }) => {
   await openRooms(page, (route, url) => route.fulfill({ json: url.pathname.endsWith('/questions')
     ? { items: [] } : { items: [], next_cursor: null, meta: { ...meta, current_template: { title: '原有试卷', can_create: true, version: 'v1' } } } }));

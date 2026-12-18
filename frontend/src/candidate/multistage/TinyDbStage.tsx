@@ -3,6 +3,7 @@ import { renderMarkdown } from '../../shared/markdown'
 import { conclusionLabels, findingFields as fields, findingLabels as labels, type Finding, type Report } from '../../shared/reviewReport'
 import { ReadonlyFiles } from './ReadonlyFiles'
 import { AnswerWorkspace } from './AnswerWorkspace'
+import { locationKey, recall, remember, type ReferenceTab } from './answerLocation'
 import { ReadingWorkspace } from './ReadingWorkspace'
 import {
   command,
@@ -139,6 +140,10 @@ export function TinyDbStage({
   const canEditNotes = state.capabilities.includes('edit_notes')
   const [questionIndex, selectQuestion] = useState(0)
   const readNotes = state.capabilities.includes('read_notes')
+  const viewKey = locationKey(state)
+  const [file, setFile] = useState(() => recall(viewKey, 'file'))
+  const [tab, setTab] = useState<ReferenceTab>(() =>
+    readNotes && recall(viewKey, 'tab') !== 'files' ? 'notes' : 'files')
   const [loaded, setLoaded] = useState(false)
   const [problems, setProblems] = useState<Problem[]>([])
   const [values, setValues] = useState<Record<string, Value>>({})
@@ -179,6 +184,8 @@ export function TinyDbStage({
           ),
         )
         setProblems(questions.items)
+        const previous = recall(viewKey, 'question')
+        if (previous) selectQuestion(Math.max(0, questions.items.findIndex(q => q.id === previous)))
         setLoaded(true)
         setStatus('已保存')
         setError('')
@@ -190,7 +197,7 @@ export function TinyDbStage({
       abort.abort()
       window.clearTimeout(timer.current)
     }
-  }, [prefix, explore, readNotes, retry])
+  }, [prefix, explore, readNotes, retry, viewKey])
   const flush = useCallback(async () => {
     if (pending.current) return pending.current
     const save = async () => {
@@ -381,9 +388,15 @@ export function TinyDbStage({
     </a>)}
   </> : undefined
   return <AnswerWorkspace navigation={navigation} state={state} remaining={remaining} busy={locked} submit={finish}
-    questions={problems} active={q?.id ?? ''} select={id => selectQuestion(problems.findIndex(p => p.id === id))}
+    questions={problems} active={q?.id ?? ''} select={id => {
+      selectQuestion(problems.findIndex(p => p.id === id))
+      remember(viewKey, 'question', id)
+    }}
     answered={id => { const v = values[id]; return typeof v === 'string' ? !!v.trim() : !!v && v.conclusion !== 'undecided' }}
-    alerts={alerts} initialNotes={readNotes} notes={readNotes ? String(values.notes ?? '') : undefined} files={<ReadonlyFiles phase={phase} />}>
+    alerts={alerts} notes={readNotes ? String(values.notes ?? '') : undefined}
+    reference={{ tab: readNotes ? tab : 'files', select: next => { setTab(next); remember(viewKey, 'tab', next) } }}
+    files={<ReadonlyFiles phase={phase} viewKey={viewKey} selectedPath={file}
+      onSelectPath={path => { setFile(path); remember(viewKey, 'file', path) }} />}>
     <fieldset disabled={!loaded || busy || remaining <= 0}>{q && (
             <section key={q.id} className="reading-answer">
               <h1>{q.title}</h1>

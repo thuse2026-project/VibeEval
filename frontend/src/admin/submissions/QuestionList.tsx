@@ -242,7 +242,7 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
                 {count > 0 && <small>已选 {count} 次</small>}
                 {onSelect && selectable && (readyOnly || !full) && <button type="button" className="text-action" disabled={full || blocked[id]}
                   aria-label={action + ' ' + name} onClick={() => onSelect(q)}>
-                  <WorkspaceIcon name="add" />{readyOnly ? '添加' : '加入本卷'}
+                  <WorkspaceIcon name="add" />{readyOnly ? '添加' : draftId ? '加入本卷' : '组卷'}
                 </button>}
               </div>
             </div>

@@ -4,10 +4,11 @@ import { renderMarkdown } from '../../shared/markdown'
 import type { FileContentResponse, FileEntry } from '../../shared/types'
 import { examRequest, v2 } from './api'
 import { recall, remember } from './answerLocation'
+import { firstReadingFile } from './readingFile'
 
-const FrozenSource = memo(function FrozenSource({ content, wrap }: { content: string; wrap: boolean }) {
+const NumberedSource = memo(function NumberedSource({ content, wrap, frozen }: { content: string; wrap: boolean; frozen: boolean }) {
   const lines = useMemo(() => content.split(/\r\n|\n|\r/), [content])
-  return <pre className="source-preview numbered-source" data-wrap={wrap} tabIndex={0} aria-label="冻结文件内容"
+  return <pre className="source-preview numbered-source" data-wrap={wrap} tabIndex={0} aria-label={frozen ? '冻结文件内容' : '只读文件内容'}
     style={{ '--line-digits': String(lines.length).length + 'ch' } as CSSProperties}>
     <code>{lines.map((line, i) => <span className="source-line" key={i} data-line={i + 1}>
       {line || (i < lines.length - 1 && <br />)}
@@ -31,7 +32,7 @@ export function ReadonlyFiles({ phase, sha, initialPath, selectedPath, onSelectP
   const [localPath, setLocalPath] = useState('')
   const preferred = selectedPath || localPath || initialPath
   const selected = files.find(f => f.path === preferred)?.path
-    ?? files.find(f => /^(repository\/)?readme\.md$/i.test(f.path))?.path ?? files[0]?.path ?? ''
+    ?? firstReadingFile(files)?.path ?? ''
   const [content, setContent] = useState('')
   const [error, setError] = useState('')
   const [preview, setPreview] = useState(false)
@@ -72,6 +73,6 @@ export function ReadonlyFiles({ phase, sha, initialPath, selectedPath, onSelectP
       {isMarkdown && <MarkdownViewSwitch readOnly preview={preview} change={setPreview} />}
     </div>}
     {markdown ? <article className="reference-markdown" tabIndex={0} dangerouslySetInnerHTML={markdown} />
-      : viewKey ? <FrozenSource content={content} wrap={wrap} /> : <pre className="source-preview" tabIndex={0}>{content}</pre>}
+      : viewKey ? <NumberedSource content={content} wrap={wrap} frozen={!!sha} /> : <pre className="source-preview" tabIndex={0}>{content}</pre>}
   </section>
 }

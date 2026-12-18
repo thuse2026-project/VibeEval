@@ -23,13 +23,15 @@ const draftKey = (account: string, id: string) => `vibeeval:paper:${encodeURICom
 
 const recentKey = (account: string) => 'vibeeval:last-paper:' + encodeURIComponent(account);
 
-export function startDraft(account: string, custom: boolean, templateVersion?: string) {
+export function startDraft(account: string, custom: boolean, templateVersion?: string, seed?: { question: Question; scope: Scope }) {
+  if (seed && (!custom || seed.question.import_status !== 'ready')) throw new Error('请先核对当前版本的组卷状态。');
   const id = crypto.randomUUID();
   saveDraft(account, id, {
     name: '', expiry: '', requestKey: crypto.randomUUID(), fixed: !custom, templateVersion,
-    selection: { items: [], sameRepository: null },
+    selection: { items: seed ? [seed.question] : [], sameRepository: null },
+    ...(seed && { scope: seed.scope }),
   });
-  return composeUrl(id, 'public');
+  return composeUrl(id, seed?.scope ?? 'public');
 }
 
 export function recentDraft(account: string) {

@@ -3,6 +3,7 @@ import { FileTree } from '../../shared/components/FileTree'
 import type { FileEntry, SaveState } from '../../shared/types'
 import { renderMarkdown } from '../../shared/markdown'
 import { WorkspaceScreen } from '../workspace/WorkspaceScreen'
+import { firstReadingFile } from './readingFile'
 import { examRequest, questionKind, stageTitle, v2, type Attempt } from './api'
 
 type Props = {
@@ -32,7 +33,7 @@ export function ReadingWorkspace({ state, remaining, busy, modelReady, notes, ed
       .then(({ files }) => {
         if (abort.signal.aborted) return
         setFiles(files.map(file => ({ ...file, readonly: true })))
-        const first = files.find(f => /^(repository\/)?readme\.md$/i.test(f.path)) ?? files.find(f => !f.is_dir)
+        const first = firstReadingFile(files)
         if (first) setPath(previous => previous ?? first.path)
       }).catch(e => { if (!abort.signal.aborted) setError(String(e)) })
     return () => abort.abort()

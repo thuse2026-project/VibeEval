@@ -14,6 +14,7 @@ export type Original = { item_key: string; title: string; kind: string; reposito
 export type Usage = { requests: number; input: number; output: number; cached: number; uncertain: number };
 export type Run = {
   can_resume?: boolean; question?: number | null;
+  progress?: { sample?: string; sample_index?: string };
   repair_cycle?: number; repair_limit?: number;
   id: string; item_key: string; revision: number; action: 'draft' | 'plan' | 'validate' | 'release' | 'discuss';
   status: string; step: string; error_code: string | null; usage: Usage; updated_at: number;
