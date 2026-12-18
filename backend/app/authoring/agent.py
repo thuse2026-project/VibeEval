@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from pydantic import ValidationError
 
 from app.authoring import opencode, prompts, records, sources, verification
+from app.authoring.corrections import Parts
 from app.authoring.images import files_hash
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import RunError
@@ -269,11 +270,7 @@ class Agent:
         return trace
 
     def ask(self, step, role, prompt, validate, references=lambda value: ()):
-        def checked(trace, tools):
-            result = validate(
-                prompts.parse(trace["result"], reconciliation=step == "reconcile")
-            )
-            require_tools(tools, references(result))
+        def sealed(trace, tools, result):
             return result, dict(
                 input_hash=digest(prompt),
                 output_hash=digest(result),
@@ -285,39 +282,68 @@ class Agent:
             prior = self.inputs.checkpoint.get("prior_preliminary")
             if prior and prior.get("request") == digest(prompt):
                 try:
-                    result, receipt = checked(prior, prior["tools"])
+                    result = validate(prompts.parse(prior["result"]))
+                    require_tools(prior["tools"], references(result))
+                    _, receipt = sealed(prior, prior["tools"], result)
                 except (ValueError, TypeError, KeyError, AttributeError, IndexError):
                     pass
                 else:
                     if result["verdict"] == "通过":
                         self.lease.step("reuse_preliminary")
                         return result, receipt
-        note = ""
+        request = prompt
         tools = []
         attempts = (
             3
-            if step in ("solutions", "design_tests", "draft")
-            or self.inputs.checkpoint.get("auto_repair")
+            if step in ("solutions", "design_tests", "draft", "blind", "reconcile")
             else 2
         )
+        proposal = None
+        parts = None
+        read_only = False
+        seen = set()
         for index in range(attempts):
             key = step + ("_repair" * index)
-            trace = self.turn(
-                key,
-                role,
-                (
-                    prompt
-                    if not index
-                    else "上轮结果未入库。"
-                    + note
-                    + "\n请按同一任务修正，缺少读取记录时请实际补读。只重新返回完整的一个 JSON 对象。"
-                ),
-            )
+            trace = self.turn(key, role, request)
             tools.extend(trace["tools"])
             try:
-                return checked(trace, tools)
+                row = prompts.parse(trace["result"], reconciliation=step == "reconcile")
+                if read_only:
+                    if (
+                        row != {"read_complete": True}
+                        or row["read_complete"] is not True
+                    ):
+                        raise ValueError("已保存上轮结果，只需补读缺少的文件")
+                else:
+                    proposal = parts.apply(proposal, row) if parts else row
+                    parts = None
+                # Parsers normalize calls and edits. Only normalized results
+                # go into a receipt, never mutate the pre-repair transcript.
+                result = validate(deepcopy(proposal))
+                read_only = True
+                require_tools(tools, references(result))
+                return sealed(trace, tools, result)
             except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+                if isinstance(exc, Parts):
+                    parts = exc
                 note = repair_note(exc)
-                if step == "reconcile":
-                    note += " 每个 case 对象内部同时写 verdict、evidence、outputs、basis。先写 outputs，再用 80 至 200 字简要说明 basis，禁止在外层补写 outputs。"
-        raise Rejected("PROPOSAL_FORMAT", note)
+                if parts:
+                    note = str(parts)[:1800]
+                if read_only:
+                    instruction = (
+                        '实际调用缺少的工具，完成后只返回 {"read_complete":true}。'
+                    )
+                elif parts:
+                    instruction = parts.instruction()
+                else:
+                    instruction = "只重新返回完整的一个 JSON 对象。"
+                if step == "reconcile" and not read_only:
+                    instruction += " 每个 case 对象内部同时写 verdict、evidence、outputs、basis。先写 outputs，再简要说明 basis，禁止在外层补写 outputs。"
+                request = "上轮结果未入库。" + note + "\n" + instruction
+                signature = digest(
+                    [trace["result"], note, sorted(set(map(tuple, tools)))]
+                )
+                if signature in seen:
+                    break
+                seen.add(signature)
+        raise Rejected("PROPOSAL_FORMAT", note[:1600])

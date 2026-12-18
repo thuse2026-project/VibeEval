@@ -828,18 +828,8 @@ def repair_validation(db, draft, job):
         return
     if job.checkpoint.get("cycle", 0) >= MAX_REPAIRS:
         return
-    if job.action == "draft" and job.error_code == "PROPOSAL_FORMAT":
-        reason = job.checkpoint.get("feedback")
-        if reason and sources.safe_material(reason):
-            follow_up(
-                db,
-                draft,
-                job,
-                "draft",
-                question=job.checkpoint.get("question"),
-                feedback=dict(stage=job.step, issues=[reason]),
-            )
-        return
+    # Contract repairs happen inside the originating turn. A malformed
+    # response must never authorize another full content/review cycle.
     if job.action != "validate":
         return
     if job.error_code == "DISAGREEMENT":

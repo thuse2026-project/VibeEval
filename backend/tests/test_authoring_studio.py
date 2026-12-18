@@ -1033,16 +1033,13 @@ class StudioTests(unittest.TestCase):
         self.compose_initial(self.confirm_plan(False))
         self.assertIsNone(jobs.claim(self.factory))
 
-    def test_bad_format_retries_bounded_without_new_confirmation(self):
+    def test_exhausted_format_repairs_do_not_restart_the_content_cycle(self):
         lease = self.confirm_plan()
-        for cycle in range(1, records.MAX_REPAIRS + 1):
-            self.assertEqual(
-                (lease.revision, agent.inputs(lease).checkpoint["cycle"]), (3, cycle)
-            )
-            lease.fail("PROPOSAL_FORMAT", "引用行数超出范围", repair=True)
-            lease = jobs.claim(self.factory)
-        self.assertIsNone(lease)
-        self.assertEqual(self.client.get(self.q).json()["draft_count"], 0)
+        lease.fail("PROPOSAL_FORMAT", "引用行数超出范围", repair=True)
+        self.assertIsNone(jobs.claim(self.factory))
+        detail = self.client.get(self.q).json()
+        self.assertEqual((detail["revision"], detail["draft_count"]), (3, 0))
+        self.assertTrue(detail["job"]["can_resume"])
 
     def measured_failure(self):
         self.create()
