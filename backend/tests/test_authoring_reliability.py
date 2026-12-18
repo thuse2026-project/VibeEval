@@ -84,6 +84,46 @@ class ResponseTests(unittest.TestCase):
         self.assertIn("1600", self.prompt)
         self.assertNotIn("不应向核验者泄露", self.prompt)
 
+    def test_automatic_repair_reuses_only_verified_unchanged_preliminary_review(self):
+        reviewer = self.agent
+        reviewer.inputs.checkpoint["approved_brief"] = {"decision": {"id": "approved"}}
+        reviewer.inputs.data["decision"] = dict(id="approved")
+        result = dict(
+            verdict="通过",
+            conclusion="范围清楚",
+            fields=["C1", "C2", "C4"],
+            refs=["s"],
+            issues=[],
+        )
+        receipt = dict(
+            session_hash="reader",
+            input_hash=digest("brief"),
+            output_hash=digest(result),
+            tools=TOOLS,
+        )
+        reviewer.inputs.data["preliminary"] = dict(
+            **result, receipt=receipt, decision="approved"
+        )
+        reviewer.turn = Mock(side_effect=RuntimeError("fresh read"))
+
+        def ask():
+            return reviewer.ask(
+                "preliminary",
+                "preliminary",
+                "brief",
+                lambda row: prompts.review(
+                    row, "repository_understanding", dict(s={}), "preliminary"
+                ),
+                lambda row: {"example.py"},
+            )
+
+        self.assertEqual(ask(), (result, receipt))
+        reviewer.turn.assert_not_called()
+        for name in ("input_hash", "output_hash", "tools", "session_hash"):
+            reviewer.inputs.data["preliminary"]["receipt"] = {**receipt, name: ""}
+            with self.assertRaisesRegex(RuntimeError, "fresh read"):
+                ask()
+
     def test_only_bad_cases_replaced_and_whole_contract_checked(self):
         bad = deepcopy(self.rows)
         del bad["case2"]
@@ -268,6 +308,28 @@ class EvidenceTests(unittest.TestCase):
             verification.compare_independent(
                 [q.checks[0] for q in self.doc.questions], self.report, None
             )
+
+    def test_targeted_change_updates_index_and_uses_only_new_scoped_citations(self):
+        old = self.data["document"]["questions"][1]
+        marks = deepcopy(old["marks"])
+        marks[0]["refs"] = ["r_new"]
+        patch = dict(
+            title="新场景",
+            marks=marks,
+            sources=dict(r_new=dict(path="maths.py", start=1, end=1)),
+        )
+        doc, _ = prompts.material(self.data, self.files, {}, 2, deepcopy(patch))
+        self.assertIn("新场景", doc["fields"]["U2"]["value"])
+        self.assertIn("r_new", doc["sources"])
+        self.assertEqual(doc["questions"][2:], self.data["document"]["questions"][2:])
+        for source in (
+            self.data["document"]["sources"],
+            {"r_ignored": patch["sources"]["r_new"]},
+        ):
+            with self.assertRaises(ValueError):
+                prompts.material(
+                    self.data, self.files, {}, 2, dict(title="测试", sources=source)
+                )
 
     def test_setup_and_encoding_failures_are_not_application_exceptions(self):
         from app.grading import python_scenarios as scenarios

@@ -110,7 +110,8 @@ class Action(Strict):
     request_key: RequestKey
     revision: int = Field(ge=1)
     message: str = Field(default="", max_length=6000)
-    action: Literal["plan", "draft", "validate", "release"]
+    action: Literal["plan", "draft", "validate", "release", "discuss"]
+    discussion_id: str | None = Field(None, pattern=r"^job_[0-9a-f]{32}$")
     decision_id: str | None = Field(None, pattern="^[0-9a-f]{64}$")
     proof_hash: str | None = Field(None, pattern="^[0-9a-f]{64}$")
     confirm: bool = False
@@ -411,7 +412,11 @@ def edit(db, owner, task, key, body):
                 except ValueError as exc:
                     raise HTTPException(422, str(exc)) from None
             try:
-                updated = apply_coding_rules(body.document).model_dump(mode="json")
+                from app.authoring.prompts import align_index
+
+                updated = align_index(apply_coding_rules(body.document)).model_dump(
+                    mode="json"
+                )
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from None
             check(
@@ -533,7 +538,7 @@ def enqueue(db, owner, task, key, body):
     # Preserve request fingerprints from clients predating explicit repair consent.
     excluded = {
         name
-        for name in ("auto_repair", "resume_id", "require_checks")
+        for name in ("auto_repair", "resume_id", "require_checks", "discussion_id")
         if not getattr(body, name)
     }
     fingerprint = digest(body.model_dump(mode="json", exclude=excluded))
@@ -544,7 +549,13 @@ def enqueue(db, owner, task, key, body):
         )
         return prior
     draft = get_draft(db, task, key)
-    ensure_editable(db, draft, body.revision)
+    if body.action == "discuss" and draft.status == "published":
+        check(
+            draft.revision == body.revision and not active_run(db, task),
+            "请刷新后再讨论",
+        )
+    else:
+        ensure_editable(db, draft, body.revision)
     check(draft.status != "local", "请先切回在线命题")
     data = get_snapshot(db, draft)
     check(data["scope"] and data["scope"].get("consent_at"), "请先指定并授权可用的源码")
@@ -552,6 +563,51 @@ def enqueue(db, owner, task, key, body):
     check(sources.visible_text(body.message), "请移除对话中的凭据", 422)
     job_id = "job_" + uuid4().hex
     action = body.action
+    message = body.message
+    replacement = None
+    if body.discussion_id:
+        from app.authoring.dialogue import accepted
+
+        check(
+            action == "draft"
+            and body.confirm
+            and body.auto_repair
+            and not body.resume_id,
+            "请明确确认修改并自动复验",
+            422,
+        )
+        message, replacement, receipt = accepted(db, draft, owner, body)
+        if replacement:
+            data.update(proposal=replacement, plan_receipt=receipt, advice=None)
+    if action == "discuss" or (action == "plan" and data.get("document")):
+        check(
+            data.get("document") and message, "请针对已有草稿提出问题或新方案方向", 422
+        )
+        check(
+            not any(
+                (
+                    body.confirm,
+                    body.auto_repair,
+                    body.require_checks,
+                    body.resume_id,
+                    body.decision_id,
+                    body.proof_hash,
+                    body.question,
+                )
+            ),
+            "讨论不能同时确认或改稿",
+            422,
+        )
+        return _schedule(
+            db,
+            draft,
+            owner,
+            "discuss",
+            job_id,
+            body.request_key,
+            fingerprint,
+            dict(dialogue=dict(message=message, mode=action)),
+        )
     check(not body.auto_repair or action == "draft", "请在确认方案或修订时授权", 422)
     if body.require_checks:
         check(
@@ -562,7 +618,7 @@ def enqueue(db, owner, task, key, body):
             "逐问实测需要确认整道仓库理解题",
             422,
         )
-    previous = db.scalar(recent_runs(task).where(AuthoringRun.item_key == key).limit(1))
+    previous = db.scalar(recent_work(task, key).limit(1))
     if body.resume_id:
         check(
             previous
@@ -615,12 +671,12 @@ def enqueue(db, owner, task, key, body):
         if body.auto_repair:
             check(
                 not data.get("document")
-                or body.message
+                or message
                 or can_repair(db, draft, data, previous),
                 "请补充本次修订要求",
             )
             if (data.get("advice") or {}).get("verdict") == "需考官决定":
-                check(bool(body.message), "请先回答待确认的问题")
+                check(bool(message), "请先回答待确认的问题")
         if (
             previous
             and previous.status == "failed"
@@ -646,12 +702,14 @@ def enqueue(db, owner, task, key, body):
         422,
     )
     check(not body.question or action == "draft", "请在修订草稿时选择小问", 422)
-    if action == "plan" and body.message:
-        data["conversation"].append({"role": "examiner", "text": body.message})
+    if action == "plan" and message:
+        data["conversation"].append({"role": "examiner", "text": message})
         check(
             len(data["conversation"]) <= 80,
             "本题对话已达上限，请整理需求后重新确认范围",
         )
+        if data.get("proposal"):
+            data["previous_plan"] = data["proposal"]
         data.update(
             decision=None, proposal=None, document=None, variants={}, advice=None
         )
@@ -676,9 +734,10 @@ def enqueue(db, owner, task, key, body):
             )
         decision = dict(
             id=body.decision_id,
+            approved_revision=draft.revision + 1,
             owner=owner,
             at=int(time.time()),
-            text=body.message
+            text=message
             or (
                 "沿用已确认的要求，根据验证反馈修订并复验。"
                 if body.auto_repair and data.get("document")
@@ -690,9 +749,25 @@ def enqueue(db, owner, task, key, body):
         )
         if body.require_checks or (data.get("decision") or {}).get("require_checks"):
             decision["require_checks"] = True
+        if "check_questions" in data["proposal"]:
+            decision["check_questions"] = list(data["proposal"]["check_questions"])
+        if body.question:
+            decision["question"] = body.question
+        if body.discussion_id:
+            decision["discussion_id"] = body.discussion_id
+        if replacement:
+            decision["replanned"] = True
+            feedback = None
+            draft.session = {}
         data["decision"] = decision
         data.pop("preliminary", None)
-        data["conversation"].append({"role": "examiner", "text": decision["text"]})
+        data["conversation"].append(
+            {
+                "role": "examiner",
+                "text": decision["text"],
+                "acknowledgement": not bool(message),
+            }
+        )
         save_revision(db, draft, data, "approved", "decision", write_key="_" + job_id)
     elif action == "validate":
         check(data["document"] and data["decision"], "请先完成并确认草稿")
@@ -870,7 +945,8 @@ def cancel(db, owner, task, key, jid):
         job.deadline = 0
         job.updated_at = int(time.time())
         draft = get_draft(db, task, key)
-        draft.session = {}
+        if job.action != "discuss":
+            draft.session = {}
         event(db, task, key, "cancelled", job=job.id)
     return job
 
@@ -945,6 +1021,12 @@ def recent_runs(task):
     )
 
 
+def recent_work(task, key):
+    return recent_runs(task).where(
+        AuthoringRun.item_key == key, AuthoringRun.action != "discuss"
+    )
+
+
 def validation_issues(db, draft, snapshot):
     """A failed drafting attempt adds a decision but leaves the tested material intact."""
     if not snapshot.get("document") or draft.kind not in (
@@ -1012,11 +1094,10 @@ def validation_issues(db, draft, snapshot):
 
 
 def current(db, draft):
-    latest = db.scalar(
-        recent_runs(draft.task_id)
-        .where(AuthoringRun.item_key == draft.item_key)
-        .limit(1)
-    )
+    from app.authoring.dialogue import history
+    from app.authoring.prompts import requirements
+
+    latest = db.scalar(recent_work(draft.task_id, draft.item_key).limit(1))
     snapshot = get_snapshot(db, draft)
     versions = db.execute(
         select(
@@ -1040,6 +1121,8 @@ def current(db, draft):
     result = {
         **list_item(draft, latest),
         "automatic": True,
+        "discussions": history(db, draft),
+        "requirements": requirements(snapshot),
         "draft_count": sum(
             v.reason in ("draft", "auto", "edit")
             and v.has_document
@@ -1119,6 +1202,8 @@ def job_task(db, owner, task):
     jobs = db.scalars(recent_runs(task)).all()
     recent = {}
     for job in jobs:
+        if job.action == "discuss":
+            continue
         if job.item_key not in recent or job.status in ACTIVE:
             recent[job.item_key] = job
     return dict(

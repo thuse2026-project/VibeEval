@@ -92,11 +92,7 @@ def recent_tasks(db, account, ready_versions, limit=5):
             .limit(limit)
         )
         for draft in drafts:
-            run = db.scalar(
-                records.recent_runs(draft.task_id)
-                .where(records.AuthoringRun.item_key == draft.item_key)
-                .limit(1)
-            )
+            run = db.scalar(records.recent_work(draft.task_id, draft.item_key).limit(1))
             rows.append(records.list_item(draft, run))
     return sorted(rows, key=lambda row: -row["updated_at"])[:limit]
 

@@ -1,0 +1,186 @@
+"""Read-only examiner conversations, tied to one immutable revision.
+
+A suggestion never enters the approved brief on its own. Only a separate,
+explicit draft request can promote a sealed suggestion or replacement plan.
+"""
+
+from copy import deepcopy
+
+from pydantic import Field, model_validator
+
+from app.authoring import prompts, records, sources
+from app.authoring.draft import Detail, Key, Strict
+from app.db.models import AuthoringRun
+from app.exam_flow.types import digest
+
+
+class Reply(Strict):
+    answer: str = Field(min_length=1, max_length=4000)
+    refs: list[Key] = Field(min_length=1, max_length=12)
+    change: Detail | None = None
+    question: int | None = Field(default=None, ge=1, le=5)
+
+    @model_validator(mode="after")
+    def target(self):
+        if self.question and not self.change:
+            raise ValueError("仅在提出可执行修订建议时填写 question")
+        return self
+
+
+def validate(result, doc):
+    reply = Reply.model_validate(result)
+    if not set(reply.refs) <= doc["sources"].keys():
+        raise ValueError("refs 只能使用 document.sources 中的编号")
+    if reply.question and reply.question > len(doc["questions"]):
+        raise ValueError("修订建议超出已有题号")
+    return reply.model_dump(mode="json")
+
+
+def history(db, draft, *, current_only=False):
+    # Fetch neither raw model transcripts nor session identifiers.
+    job = AuthoringRun
+    recent = records.recent_runs(draft.task_id).where(
+        job.item_key == draft.item_key, job.action == "discuss"
+    )
+    if current_only:
+        recent = recent.where(
+            job.revision == draft.revision,
+            job.digest == draft.digest,
+            job.status == "done",
+        ).limit(4)
+    rows = db.execute(
+        recent.with_only_columns(
+            job.id,
+            job.revision,
+            job.digest,
+            job.status,
+            job.error_code,
+            job.created_at,
+            job.checkpoint["dialogue"],
+        )
+    ).all()
+    return [
+        dict(
+            id=jid,
+            revision=rev,
+            current=(rev == draft.revision and seal == draft.digest),
+            status=status,
+            error_code=error,
+            created_at=at,
+            **turn,
+        )
+        for jid, rev, seal, status, error, at, turn in reversed(rows)
+        if turn
+    ]
+
+
+def context(db, draft):
+    recent = history(db, draft, current_only=True)
+    proof = records.proof_for(db, draft, "validation")
+    evidence = None
+    if proof and digest(proof.evidence) == proof.evidence_hash:
+        public = proof.evidence["public"]
+        evidence = {k: public[k] for k in ("review", "behavior") if k in public}
+    return dict(
+        recent=[
+            dict(
+                ask=r["message"],
+                answer=r.get("reply", {}).get("answer")
+                or r.get("proposal", {}).get("summary"),
+            )
+            for r in recent
+        ],
+        evidence=evidence,
+    )
+
+
+def discuss(agent):
+    data = deepcopy(agent.inputs.data)
+    checkpoint = agent.inputs.checkpoint
+    turn = deepcopy(checkpoint["dialogue"])
+    doc = data["document"]
+    conversation = checkpoint["conversation_context"]
+    if turn["mode"] == "plan":
+        data["conversation"].append(dict(role="examiner", text=turn["message"]))
+        result, receipt = agent.ask(
+            "replan",
+            "discuss",
+            prompts.plan_prompt(
+                data,
+                dict(
+                    previous_titles=[q["title"] for q in doc["questions"]],
+                    discussion_only=conversation["recent"],
+                ),
+            ),
+            lambda row: prompts.plan(data, agent.inputs.files, row, online=True),
+            lambda row: {v["path"] for v in row["sources"].values()},
+        )
+        turn["proposal"] = result
+    else:
+        packet = dict(
+            **prompts.context(data),
+            document=doc,
+            **conversation,
+            message=turn["message"],
+        )
+        request = prompts.header("命题顾问，仅讨论当前版本") + """
+先回答最新 message。结合具体题干、试考回答、评分细则和所选真实源码，直接给出简明解释和判断。
+recent 是尚未采纳的讨论，不能替代已确认需求。evidence 仅含当前已有的核验记录，空时不能声称验证过。
+明确区分草稿预期、独立预测、固定源码运行结果和审核意见。证据不足要指出。
+普通咨询、质疑和假设讨论只解释，change 和 question 均为 null。明确希望修订时，在 change 中提供一条
+可单独确认执行的具体改稿要求（保留用户的限定，含需同步修改的评分与核验），仅改一问必须用 question 指定题号，
+整题调整用 null。更换命题方向建议先讨论新方案。你无权更改、发布或承诺操作已完成，不替考官确认。
+返回 {"answer":"给考官的自然语言回复","refs":["document.sources 的编号"],"change":null,"question":null}。
+""" + prompts.json_text(packet)
+        result, receipt = agent.ask(
+            "discuss",
+            "discuss",
+            request,
+            lambda row: validate(row, doc),
+            lambda row: {doc["sources"][ref]["path"] for ref in row["refs"]},
+        )
+        turn["reply"] = result
+    lease = agent.lease
+    with lease.transaction() as (db, job, _):
+        job.checkpoint = {**job.checkpoint, "dialogue": turn, "reply_receipt": receipt}
+        lease.complete(db, job)
+
+
+def accepted(db, draft, owner, body):
+    """Require a fresh, exact suggestion and an explicit matching scope."""
+    job = db.scalar(
+        records.recent_runs(draft.task_id)
+        .where(
+            AuthoringRun.item_key == draft.item_key,
+            AuthoringRun.action == "discuss",
+            AuthoringRun.status == "done",
+        )
+        .limit(1)
+    )
+    records.check(
+        job
+        and job.creator == owner
+        and job.id == body.discussion_id
+        and job.revision == draft.revision
+        and job.digest == draft.digest,
+        "讨论对应的版本或建议已变化，请核对最新材料",
+    )
+    turn = job.checkpoint["dialogue"]
+    receipt = job.checkpoint["reply_receipt"]
+    result = turn.get("proposal") or turn.get("reply")
+    records.check(
+        result
+        and receipt.get("output_hash") == digest(result)
+        and sources.safe_material(result),
+        "讨论记录不完整，请重新讨论",
+    )
+    target = result.get("question") if "reply" in turn else None
+    records.check(
+        not body.message and body.question == target,
+        "修改范围与待确认建议不一致，请重新核对",
+    )
+    if "reply" in turn:
+        records.check(result.get("change"), "普通咨询没有待执行的修改")
+        return result["change"], None, None
+    records.check(result["id"] == body.decision_id, "请明确确认新的方案")
+    return turn["message"], result, receipt

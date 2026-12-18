@@ -58,6 +58,27 @@ def inputs(lease):
                 raise RunError("SOURCE_DIGEST")
             reference = sources.selected(other, scope["writable"])
         checkpoint = deepcopy(job.checkpoint)
+        if lease.action == "discuss":
+            from app.authoring.dialogue import context
+
+            checkpoint["conversation_context"] = context(db, draft)
+        if lease.action == "draft" and (checkpoint.get("cycle") or 0) > 1:
+            approved = (data.get("decision") or {}).get("approved_revision")
+            if approved:
+                prior = records.get_snapshot(db, draft, approved)
+                if all(
+                    prior.get(k) == data.get(k)
+                    for k in (
+                        "decision",
+                        "scope",
+                        "kind",
+                        "proposal",
+                        "goal",
+                        "skill",
+                        "original",
+                    )
+                ) and prompts.requirements(prior) == prompts.requirements(data):
+                    checkpoint["approved_brief"] = prior
         if lease.action == "draft" and checkpoint.get("resumed_from"):
             # Stay within this explicit resume chain, including failed retries
             # that never made it past the first model request.
@@ -110,8 +131,19 @@ def inputs(lease):
                     "receipt": previous.checkpoint["blind"],
                     "predictions": previous.checkpoint.get("predictions"),
                 }
-        session = {} if checkpoint.get("cycle") else deepcopy(draft.session)
-        if lease.action == "draft" and data.get("document"):
+        session = (
+            {}
+            if checkpoint.get("cycle") or lease.action == "discuss"
+            else deepcopy(draft.session)
+        )
+        if (
+            lease.action == "draft"
+            and data.get("document")
+            and not (
+                data.get("decision", {}).get("replanned")
+                and checkpoint.get("cycle") == 1
+            )
+        ):
             target = checkpoint.get("question")
             targets = checkpoint.get("questions")
             issues = [
@@ -288,6 +320,31 @@ class Agent:
             )
 
         if step == role == "preliminary":
+            if self.inputs.checkpoint.get("approved_brief"):
+                # Approval is bound to one examiner decision. Only an automatic
+                # child asking the identical question can reuse this receipt.
+                prior = self.inputs.data.get("preliminary", {})
+                try:
+                    receipt = prior["receipt"]
+                    result = validate(
+                        {
+                            k: v
+                            for k, v in prior.items()
+                            if k not in ("receipt", "decision")
+                        }
+                    )
+                    require_tools(receipt["tools"], references(result))
+                    if (
+                        result["verdict"] == "通过"
+                        and prior["decision"] == self.inputs.data["decision"]["id"]
+                        and receipt["session_hash"]
+                        and receipt["input_hash"] == digest(prompt)
+                        and receipt["output_hash"] == digest(result)
+                    ):
+                        self.lease.step("reuse_preliminary")
+                        return result, receipt
+                except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+                    pass
             prior = self.inputs.checkpoint.get("prior_preliminary")
             if prior and prior.get("request") == digest(prompt):
                 try:

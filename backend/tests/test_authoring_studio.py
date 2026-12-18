@@ -87,6 +87,55 @@ class RelayTests(unittest.TestCase):
 
 
 class SourceTests(unittest.TestCase):
+    def test_online_plan_binds_verification_and_remembers_all_decisions(self):
+        data = records.fresh(
+            "背景",
+            "repository_understanding",
+            dict(
+                repository="demo",
+                version="1",
+                selected_hash="ok",
+                files=list(FILES),
+                writable=[],
+                reference=None,
+            ),
+        )
+        data["conversation"] = [dict(role="examiner", text="不得提前提示函数名")]
+        data["conversation"] += [dict(role="agent", text="旧的未采纳建议")] * 16
+        data["conversation"].append(
+            dict(role="examiner", text="确认", acknowledgement=True)
+        )
+        plan = dict(
+            title="加法",
+            kind=data["kind"],
+            summary="范围",
+            suggestion="建议",
+            audience="新手",
+            difficulty="初级",
+            outline=list("甲乙丙丁戊"),
+            static={"4": "仅考目录组织"},
+            sources=dict(src=dict(path="src/math.py", start=1, end=2)),
+        )
+        data["proposal"] = prompts.plan(data, FILES, plan, online=True)
+        self.assertEqual(data["proposal"]["question"], "")
+        self.assertEqual(data["proposal"]["check_questions"], [1, 2, 3, 5])
+        brief = prompts.review_prompt(data, "preliminary")
+        self.assertIn("不得提前提示函数名", brief)
+        self.assertNotIn("旧的未采纳建议", brief)
+        with self.assertRaises(ValueError):
+            prompts.plan(data, FILES, {**plan, "static": {"0": "无"}}, online=True)
+        with self.assertRaises(ValueError):
+            prompts.plan(data, FILES, {**plan, "outline": []}, online=True)
+        self.assertEqual(
+            prompts.plan(
+                data,
+                {"file.java": "java"},
+                {**plan, "sources": {"src": dict(path="file.java", start=1, end=1)}},
+                online=True,
+            )["check_questions"],
+            [],
+        )
+
     def test_excludes_secrets_and_non_source_material(self):
         raw = zip_bytes(
             {
@@ -1353,6 +1402,155 @@ class StudioTests(unittest.TestCase):
         self.assertTrue(row["proof"]["question_version_id"])
         self.assertEqual(row["revision"], 4)
         self.assertIsNone(jobs.claim(self.factory))
+
+    def discussion(
+        self, message, *, action="discuss", result=None, cancel=False, fail=False
+    ):
+        revision = self.client.get(self.q).json()["revision"]
+        body = dict(
+            action=action, message=message, revision=revision, request_key=key()
+        )
+        queued = self.client.post(self.q + "/runs", json=body).raise_for_status().json()
+        self.assertEqual(queued["action"], "discuss")
+        self.assertEqual(
+            self.client.post(self.q + "/runs", json=body).json()["id"], queued["id"]
+        )
+        lease = jobs.claim(self.factory)
+        self.assertEqual(lease.id, queued["id"])
+        if cancel:
+            self.client.post(
+                self.q + "/runs/" + lease.id + "/cancel", json={}
+            ).raise_for_status()
+            with self.assertRaises(jobs.Stale):
+                lease.save(late=True)
+        elif fail:
+            lease.fail("PROPOSAL_FORMAT", "internal failure")
+        else:
+
+            def respond(step, role, prompt, validate, references):
+                self.assertEqual(role, "discuss")
+                self.assertIn(message, prompt)
+                parsed = validate(result or dict(answer="根据输入加一", refs=["src"]))
+                self.assertEqual(references(parsed), {"src/math.py"})
+                return parsed, dict(session_hash="consult", output_hash=digest(parsed))
+
+            with patch.object(agent.Agent, "ask", side_effect=respond):
+                worker.process(lease, Mock())
+        detail = self.client.get(self.q).raise_for_status().json()
+        self.assertEqual(detail["revision"], revision)
+        self.assertNotIn("reply_receipt", json.dumps(detail["discussions"]))
+        return detail["discussions"][-1]
+
+    def test_consultation_never_replaces_proof_and_revision_acceptance_is_fenced(self):
+        _, lease, case = self.start_repairs()
+        self.complete_check(lease, case, "通过", [])
+        before = self.client.get(self.q).json()
+        plain = self.discussion("解释一下第二问")
+        self.assertEqual(plain["reply"]["answer"], "根据输入加一")
+        apply = dict(
+            action="draft",
+            revision=4,
+            confirm=True,
+            auto_repair=True,
+            request_key=key(),
+            decision_id=before["content"]["proposal"]["id"],
+            discussion_id=plain["id"],
+        )
+        self.assertEqual(
+            self.client.post(self.q + "/runs", json=apply).status_code, 409
+        )
+        change = dict(
+            answer="可保留其余题目",
+            refs=["src"],
+            change="只修改第二问的评分点",
+            question=2,
+        )
+        stale = self.discussion("改第二问", result=change)
+        fresh = self.discussion("保持其余问题", result=change)
+        self.discussion("取消", cancel=True)
+        self.discussion("格式故障", fail=True)
+        updated = self.client.get(self.q).json()
+        for k in (
+            "stage",
+            "content",
+            "job",
+            "digest",
+            "proof",
+            "revision",
+            "history",
+            "requirements",
+        ):
+            self.assertEqual(before[k], updated[k], k)
+        self.assertEqual(len(updated["discussions"]), 5)
+        for bad in [
+            dict(discussion_id=stale["id"], question=2),
+            dict(discussion_id=fresh["id"], question=1),
+            dict(discussion_id=fresh["id"], question=2, message="全题重写"),
+        ]:
+            self.assertEqual(
+                self.client.post(self.q + "/runs", json={**apply, **bad}).status_code,
+                409,
+            )
+        apply.update(discussion_id=fresh["id"], question=2)
+        self.client.post(self.q + "/runs", json=apply).raise_for_status()
+        now = self.client.get(self.q).json()
+        self.assertNotIn("proof", now)
+        self.assertFalse(now["discussions"][-1]["current"])
+        self.assertEqual(now["requirements"][-1], change["change"])
+        next_job = jobs.claim(self.factory)
+        self.assertEqual(agent.inputs(next_job).checkpoint["limit_question"], 2)
+        next_job.fail("BUDGET")
+
+    def test_discussion_after_pause_preserves_resume_and_replanning_needs_new_confirmation(
+        self,
+    ):
+        self.compose_initial(self.confirm_plan())
+        lease = jobs.claim(self.factory)
+        self.client.post(
+            self.q + "/runs/" + lease.id + "/cancel", json={}
+        ).raise_for_status()
+        self.discussion("查看思路")
+        row = self.client.get(self.q).json()
+        self.assertTrue(row["job"]["can_resume"])
+        self.client.post(
+            self.q + "/runs",
+            json=dict(
+                action="validate", resume_id=lease.id, revision=4, request_key=key()
+            ),
+        ).raise_for_status()
+        jobs.claim(self.factory).fail("BUDGET")
+        plan = dict(
+            title="重写",
+            kind="repository_understanding",
+            summary="新方向",
+            suggestion="建议",
+            audience="新手",
+            difficulty="初级",
+            outline=list("甲乙丙丁戊"),
+            sources=dict(src=dict(path="src/math.py", start=1, end=2)),
+        )
+        result = self.discussion("换个方向", action="plan", result=plan)
+        self.assertEqual(row["content"], self.client.get(self.q).json()["content"])
+        apply = dict(
+            action="draft",
+            revision=4,
+            confirm=True,
+            auto_repair=True,
+            request_key=key(),
+            decision_id=row["content"]["proposal"]["id"],
+            discussion_id=result["id"],
+        )
+        self.assertEqual(
+            self.client.post(self.q + "/runs", json=apply).status_code, 409
+        )
+        apply["decision_id"] = result["proposal"]["id"]
+        self.client.post(self.q + "/runs", json=apply).raise_for_status()
+        lease = jobs.claim(self.factory)
+        data = agent.inputs(lease).data
+        self.assertEqual(data["decision"]["id"], result["proposal"]["id"])
+        self.assertEqual(data["decision"]["check_questions"], [1, 2, 3, 4, 5])
+        self.assertNotIn('"previous"', prompts.draft_prompt(data, None))
+        lease.fail("BUDGET")
 
     def test_examiner_decision_stops_even_inside_a_repair_chain(self):
         _, lease, case = self.start_repairs()

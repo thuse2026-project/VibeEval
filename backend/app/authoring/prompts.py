@@ -17,6 +17,7 @@ from app.authoring.draft import (
     KIND_NAMES,
     Detail,
     Draft,
+    FieldValue,
     Key,
     Question,
     SourceLine,
@@ -72,7 +73,11 @@ class Proposal(Strict):
     kind: QuestionKind
     summary: Detail
     suggestion: Detail
-    question: Detail
+    question: str = Field(default="", max_length=600)
+    audience: Title | None = None
+    difficulty: Title | None = None
+    outline: list[Detail] = Field(default_factory=list, max_length=5)
+    static: dict[str, Detail] = Field(default_factory=dict, max_length=5)
     sources: dict[Key, Quote] = Field(min_length=1, max_length=20)
 
 
@@ -154,12 +159,40 @@ def parse(raw, *, reconciliation=False):
     return data
 
 
-def plan(data, files, result):
+def plan(data, files, result, *, online=False):
     proposal = Proposal.model_validate(result)
     kind = proposal.kind
     if data["kind"] not in ("auto", kind):
         raise ValueError("请使用考官指定的题型")
     details = proposal.model_dump(mode="json")
+    if online:
+        count = {"repository_understanding": 5, "code_review": 1}.get(kind, 2)
+        if (
+            not proposal.audience
+            or not proposal.difficulty
+            or len(proposal.outline) != count
+        ):
+            raise ValueError(
+                f"请写出 audience、difficulty 和恰好 {count} 条 outline（逐问字符串）"
+            )
+        numbers = range(1, count + 1)
+        text = kind in ("repository_understanding", "code_review")
+        if not set(proposal.static) <= ({str(i) for i in numbers} if text else set()):
+            raise ValueError(
+                "static 仅可列出文字题中有具体理由的静态小问，键用数字题号"
+            )
+        if text:
+            runnable = any(path.endswith(".py") for path in files)
+            details["check_questions"] = [
+                i for i in numbers if runnable and str(i) not in proposal.static
+            ]
+            if not runnable:
+                details["static"] = {
+                    str(i): proposal.static.get(
+                        str(i), "所选文件没有可执行的 Python 模块，逐项核对固定源码。"
+                    )
+                    for i in numbers
+                }
     details["sources"] = {
         k: v.locate(files).model_dump() for k, v in proposal.sources.items()
     }
@@ -227,6 +260,25 @@ def field_values(data):
     )
 
 
+def align_index(doc):
+    """Derive the private cross-references from the actual approved questions."""
+    if doc.kind == "repository_understanding":
+        doc.fields["U2"] = FieldValue(
+            value="按第二阶段各问题干中的输入与前提独立作答。"
+            + "；".join(f"第 {i} 问 {q.title}" for i, q in enumerate(doc.questions, 1)),
+            source="方案",
+        )
+        doc.fields["U3"] = FieldValue(
+            value="逐问结论、推导、等价解释及代码依据见私有评分与验证的同号小问。"
+            + "；".join(
+                f"第 {i} 问 " + " + ".join(str(m.points) for m in q.marks) + " 分"
+                for i, q in enumerate(doc.questions, 1)
+            ),
+            source="方案",
+        )
+    return doc
+
+
 def material(data, files, reference, question, result, *, controls=None, observed=None):
     if question and "use_observed" in result:
         if result.pop("use_observed") is not True or not observed or "checks" in result:
@@ -274,10 +326,22 @@ def material(data, files, reference, question, result, *, controls=None, observe
             convert_calls(case)
     if question:
         doc = Draft.model_validate(data["document"])
+        extra = result.pop("sources", {})
+        if (
+            not isinstance(extra, dict)
+            or set(extra) & doc.sources.keys()
+            or any(not k.startswith("r") for k in extra)
+        ):
+            raise ValueError("补充源码依据只能使用未占用的 r 前缀编号")
+        doc.sources.update(
+            {key: Quote.model_validate(ref).locate(files) for key, ref in extra.items()}
+        )
         if not result:
             raise ValueError("修订至少要返回一个需要修改的字段")
         old = doc.questions[question - 1].model_dump(mode="json")
         q = Question.model_validate({**old, **result})
+        if not set(extra) <= {ref for m in q.marks for ref in m.refs}:
+            raise ValueError("只补充本问评分实际引用的源码范围")
         if q.model_dump(mode="json") == old:
             raise ValueError("修订内容与原小问相同，请按考官要求调整")
         doc.questions[question - 1] = q
@@ -307,6 +371,9 @@ def material(data, files, reference, question, result, *, controls=None, observe
             },
         }
         row["fields"] = {**row["fields"], **field_values(data)}
+        if data["kind"] == "repository_understanding":
+            for key in ("U2", "U3"):
+                row["fields"][key] = dict(value="由逐问材料生成", source="方案")
         if controls is not None:
             row["fields"]["C5"] = dict(value="按本题平台评分项汇总", source="默认")
         try:
@@ -354,7 +421,7 @@ def material(data, files, reference, question, result, *, controls=None, observe
         )
     if any("/job/" in t for t in [doc.first, *(q.body for q in doc.questions)]):
         raise ValueError("考生页面必须使用相对路径，移除 /job/")
-    doc = apply_coding_rules(doc)
+    doc = align_index(apply_coding_rules(doc))
     compiler.public(doc)
     return doc.model_dump(mode="json"), variants
 
@@ -403,7 +470,10 @@ def measured_patches(data, files, targets, row, issues):
     if errors:
         raise Parts(errors, {key: (key,) for key in errors})
     # Reject collisions even when each edit would be valid on its own.
-    return Draft.model_validate(doc).model_dump(mode="json"), data["variants"]
+    return (
+        align_index(Draft.model_validate(doc)).model_dump(mode="json"),
+        data["variants"],
+    )
 
 
 def required_checks(data):
@@ -460,19 +530,28 @@ def header(role):
 公开页面只用相对路径，不要出现 /job/、容器路径、内部指令和评分答案。用 Markdown 行内代码标记标识符、特殊方法、命令与路径。仓库理解的第二阶段可查阅只读笔记，不能再编辑笔记或使用 Agent。用中文。工具调用完毕后只返回一个符合本轮契约的 JSON 对象，不要 Markdown、说明或思维过程。不要抄整份源码。所有文件路径相对 repository/ 且不含这个前缀。"""
 
 
+def requirements(data):
+    """Keep every examiner instruction, independent of assistant/tool verbosity."""
+    return [
+        row["text"]
+        for row in data["conversation"]
+        if row.get("role") == "examiner" and not row.get("acknowledgement")
+    ]
+
+
 def context(data):
     scope = data["scope"]
     return dict(
         goal=data["goal"],
         kind=data["kind"],
-        conversation=data["conversation"][-12:],
+        examiner_decisions=requirements(data),
         scope={
             k: scope[k]
             for k in ("repository", "version", "files", "writable", "reference")
         },
         preflight=scope.get("preflight"),
         prior_question=data.get("original", {}).get("markdown"),
-        proposal=data["proposal"],
+        proposal=data["proposal"] or data.get("previous_plan"),
         decision=data["decision"],
     )
 
@@ -484,10 +563,10 @@ def plan_prompt(data, feedback=None):
     return (
         header("主命题 Agent，正在访谈考官")
         + """
-先提议方案，不起草成品。提出一条最重要的追问和可直接采用的建议。已有记录要继承，明确采纳最新修改、写出排除范围。回应题型必需的考官决策与 R2 默认规则。理解题写提示尺度和五问组合。审阅题核实约定、可疑位置及报告范围。编程题需明确可观察接口、正常与边界行为、回归、文件、可用的 Python 3.12 标准库环境和冻结后两问，历史修复题还需明确封顶依据。预检结果只是提醒，缺少文件、语言或环境不支持时说明缺项。不要承诺平台可以运行不支持的代码。kind 为 auto 时推荐一种，否则严格使用指定值。可选值 """
+先提议可直接确认的方案，不起草成品。先读真实源码，主动推荐具体的考查角度和依据。继承 goal 和 examiner_decisions 全部决定，按时间顺序以最新明确变更为准，不能重复询问。考生背景、难度、场景等缺项用合理默认建议。只有不同选择会实质改变命题方向且无法推断时才提一个简短、有选项的问题，否则 question 留空。确认按钮已经存在，不要再问是否确认。写明覆盖与排除范围、评分取舍和 R2 默认规则。理解题写提示尺度和五问组合。审阅题核实约定、可疑位置及报告范围。编程题需明确可观察接口、正常与边界行为、回归、文件、可用的 Python 3.12 标准库环境和冻结后两问，历史修复题还需明确封顶依据。预检结果只是提醒，缺少文件、语言或环境不支持时说明缺项。不要承诺平台可以运行不支持的代码。kind 为 auto 时推荐一种，否则严格使用指定值。可选值 """
         + json_text(KIND_NAMES)
         + """
-返回 {"kind":"英文枚举","title":"简短标题","summary":"核心目标、范围和排除项","suggestion":"具体取舍及预期行为","question":"请考官确认的一个问题","sources":{...}}。证据格式 """
+返回 {"kind":"英文枚举","title":"简短标题","audience":"目标考生","difficulty":"难度","summary":"核心目标、范围和排除项","suggestion":"基于源码的建议和默认取舍，简洁不重复","outline":["逐问说明考点和验证方法，每问一个短字符串"],"static":{},"question":"","sources":{...}}。outline 长度为理解 5、审阅 1、编程 2。Python 文字题默认逐问固定源码实测，设计可用公开接口复现的行为；仅真正纯静态或无法执行的小问可在 static 按题号写明具体理由，例如 {"2":"仅分析模块依赖关系"}。要求实测的题目不得改成静态。编程题 static 必须是空对象。证据格式 """
         + CITATION
         + "\n"
         + json_text({**context(data), "feedback": feedback})
@@ -519,10 +598,6 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
     kind = data["kind"]
     keys = required(kind)
     packet = context(data)
-    history = packet.pop("conversation", [])
-    packet["examiner_decisions"] = [
-        v["text"] for v in history if v.get("role") == "examiner"
-    ]
     if doubts:
         packet["open_questions"] = doubts
         packet["review_task"] = (
@@ -530,7 +605,11 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
             "技术事实仍不明时选需核实；目标冲突或需要改变需求时选需考官决定并给出简短选择。"
         )
     if not delivery and data.get("document"):
-        if question is None and (data.get("decision") or {}).get("require_checks"):
+        if (data.get("decision") or {}).get("replanned"):
+            packet["scope_of_change"] = (
+                "考官已明确确认新方案，按新方案从头起草。不沿用旧稿中的题面、作答或测试。"
+            )
+        elif question is None and (data.get("decision") or {}).get("require_checks"):
             # The writer gets the unabridged old draft. At this stage the
             # reviewer needs the intended topics, not obsolete answer keys.
             packet["topics"] = [q["title"] for q in data["document"]["questions"]]
@@ -541,7 +620,11 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
                 "不要再次询问是否补用例或要求现在提供实测结果。只有确需改变考官目标时才请求决定。"
             )
         elif question is not None:
-            packet["existing_draft"] = data["document"]
+            packet["existing_draft"] = dict(
+                title=data["document"]["title"],
+                topics=[q["title"] for q in data["document"]["questions"]],
+                question=data["document"]["questions"][question - 1]["body"],
+            )
             packet["scope_of_change"] = f"只修订第 {question} 问，保留其余问题和评分。"
         else:
             packet["scope_of_change"] = (
@@ -619,7 +702,7 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
         header("独立只读审核 Agent")
         + instructions
         + "考官决定按时间排序，decision 是当前要求，明确的变更优先于旧方案。若有 existing_draft，它是本次修订的旧稿；已要求修正的旧问题不构成无法开始修订的理由。交付复审中若仅某个小问有问题，请标明第几问，使用阿拉伯数字。需要考官取舍时选需考官决定。"
-        + "确认时补充的要求覆盖旧方案中的冲突内容，沿用、接受等简短回复不撤销之前的具体决定。"
+        + "确认时补充的要求覆盖旧方案中的冲突内容，沿用、接受等简短回复不撤销之前的具体决定。考官已批准方案中的默认取舍，未指定的技术细节由作者依源码完善。不要重复征询已确定的条件。仅相互冲突且无法同时满足的目标、需要超出授权边界的取舍交给考官。事实疑点、格式与内容错误应选需核实，指明可执行的修订。"
         + "独立推演，不采信作者自述通过。给出可复查的理由。只审核已有数据，禁止代签。仅输出以下五个字段，勿添加 next_action。字段编号为 "
         + json_text(keys)
         + ("，须覆盖全部。" if delivery else "，至少覆盖 C1、C2、C4。")
@@ -783,11 +866,15 @@ def draft_prompt(data, question, notes=None, *, tests=None, targets=None):
     coding = kind in ("bug_fix", "feature_extension")
     packet = context(data)
     packet.update(previous=data.get("document"), feedback=notes)
+    if (data.get("decision") or {}).get("replanned") and not (
+        question or targets or notes
+    ):
+        packet.pop("previous", None)
     if tests:
         packet["approved_tests"] = tests
     if kind == "repository_understanding":
         specific = """探索页给方向不泄露后续题目，五问各 20 分，每问含 2 至 4 个可分开判分的点和可接受等价解释。核对每问初始值、执行次序与异常处理。若异常后仍有操作，题面须明确捕获后继续，或说明异常导致中止。"""
-        if (data.get("decision") or {}).get("require_checks"):
+        if len(required_checks(data)) == 5:
             specific += (
                 "每问必须有针对该问的非空 checks。各独立分支必须分别从指定初始状态建立对象，不能沿用另一分支的操作结果。"
                 "逐项重算旧稿结论，尤其区分已有键更新和新增键。观测最终状态或顺序，不能只核验写入调用的返回值。"
@@ -804,8 +891,14 @@ def draft_prompt(data, question, notes=None, *, tests=None, targets=None):
 {"title":"审阅报告","body":"中性报告要求","reference":"私有参考结论、原因、等价解释与部分分","findings":[{"location":"文件与位置","trigger":"具体可复现输入","actual":"实际结果","expected":"业务期望","cause":"根因及依据"}],"marks":[{"key":"唯一英文标识符","points":正整数,"anchor":"得分标准","refs":["s1"]}],"checks":[]}
 一个根因时，参考位置 20、触发 30、实际与预期 30、根因 20，合计 100。两个根因时可各 50 分。不要直接套用原样题的问题数量。对照检查中 expect 是缺陷版的当前真实行为。"""
     if not coding:
+        required_numbers = sorted(required_checks(data))
         query += (
-            "文字题针对能运行的关键行为在相应小问增加 checks 数组，优先给至少一条直接检验易错结论的可运行检查，纯静态事实可留空。不要为了凑数用不相干或重复的检查。每问参考内容包括试考作答，不超过 1200 字符。"
+            (
+                f"第 { '、'.join(map(str,required_numbers)) } 问必须逐问给出非空 checks 数组，直接调用仓库接口，最后一步有可核对的观测。"
+                if required_numbers
+                else "文字题针对能运行的关键行为在相应小问增加 checks 数组，纯静态事实可留空。"
+            )
+            + "每条检查必须覆盖题干操作和易错结论。不得用不相干或重复的检查。每问参考内容包括试考作答，不超过 1200 字符。"
             + SCENARIO
             + MAPPING_CALLS
         )
@@ -826,7 +919,10 @@ def draft_prompt(data, question, notes=None, *, tests=None, targets=None):
             "由平台逐条填入相应的实测，无需写 checks。每问仍须提交完整的 reference、sample 与 marks。"
         )
     elif question:
-        schema = f"仅修订第 {question} 小问。本轮覆盖整题起草格式。只返回需要变更的字段组成的 JSON 对象，例如只改题干则只返回 body，其余字段由平台原样保留。不要重复输出无需变更的试考答案、检查或评分项。只使用 previous.sources 中已有证据。"
+        schema = (
+            f"仅修订第 {question} 小问。本轮覆盖整题起草格式。直接返回需要变更的字段组成的 JSON 对象，其余字段由平台原样保留。改变场景、输入或行为时必须同步核对 body、reference、sample 或 findings、marks 与 checks，写出全部需更新的内容。只调整评分时可以只交 marks。不要附带其他小问。沿用 previous.sources 中已有证据，确需追加时可附 sources，限本问 marks 使用的 r 前缀新编号。"
+            + CITATION
+        )
         if notes and notes.get("observed"):
             schema += (
                 "本问的 feedback.observed 按原检查编号给出完整实测。先从源码确认并解释结果。"
@@ -838,7 +934,7 @@ def draft_prompt(data, question, notes=None, *, tests=None, targets=None):
         keys = [
             k
             for k in required(kind)
-            if k not in ("C1", "C2", "C4") and not (coding and k == "C5")
+            if k not in ("C1", "C2", "C4", "U2", "U3") and not (coding and k == "C5")
         ]
         schema = (
             """返回 {"title":"题目名称","first":"第一阶段考生材料","fields":{"C3":{"value":"必备信息的具体值","source":"源码","refs":["s1"]}},"sources":{},"questions":[小问对象]}。fields 要有 """

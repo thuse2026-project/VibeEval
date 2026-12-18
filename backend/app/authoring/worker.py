@@ -95,7 +95,7 @@ def compose(agent):
             "plan",
             "author",
             prompts.plan_prompt(data, subject.checkpoint.get("feedback_for_revision")),
-            lambda row: prompts.plan(data, subject.files, row),
+            lambda row: prompts.plan(data, subject.files, row, online=True),
             lambda row: cited(row["sources"]),
         )
         data.update(
@@ -108,6 +108,7 @@ def compose(agent):
             plan_receipt=receipt,
         )
         data.pop("control_receipts", None)
+        data.pop("previous_plan", None)
         data.pop("preliminary", None)
         data.pop("author_receipt", None)
         data["conversation"].append(
@@ -135,9 +136,13 @@ def compose(agent):
                 lambda row: cited({k: pre["sources"][k] for k in row["refs"]}),
             )
 
-        brief = prompts.review_prompt(
-            data, "preliminary", question=subject.checkpoint.get("question")
+        approved = subject.checkpoint.get("approved_brief")
+        target = (
+            approved["decision"].get("question")
+            if approved
+            else subject.checkpoint.get("question")
         )
+        brief = prompts.review_prompt(approved or data, "preliminary", question=target)
         review, receipt = assess("preliminary", brief)
         resolved = None
         if review["verdict"] == "需核实" and subject.checkpoint.get("auto_repair"):
@@ -145,9 +150,9 @@ def compose(agent):
             # authorize a different brief or override an examiner decision.
             lease.save(initial_review=dict(review=review, receipt=receipt))
             follow = prompts.review_prompt(
-                data,
+                approved or data,
                 "preliminary",
-                question=subject.checkpoint.get("question"),
+                question=target,
                 doubts=review["issues"],
             )
             review, second = assess("clarify", follow)
@@ -270,6 +275,10 @@ def process(lease, cfg):
     material = inputs(lease)
     if lease.action in ("plan", "draft"):
         compose(Agent(lease, cfg, material))
+    elif lease.action == "discuss":
+        from app.authoring.dialogue import discuss
+
+        discuss(Agent(lease, cfg, material))
     elif lease.action == "validate":
         from app.authoring.validation import validate
 
