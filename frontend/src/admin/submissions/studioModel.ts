@@ -99,6 +99,7 @@ export const steps: Record<string, string> = {
   adjustment: '将最新要求合入执行方案',
   examples: '设计逐问验证用例', probe: '在固定源码上预跑用例',
   reuse_adjustment: '已核对当前执行方案', reuse_examples: '已核对并复跑本版用例',
+  reuse_draft: '已复跑用例，恢复上次起草的材料',
   auto_draft: '按验证反馈修订', auto_validate: '重新验证修订稿',
   queued: '排队中', start: '准备隔离环境', resume: '恢复已记录的进度', plan: '阅读源码，整理方案',
   clarify: '核实方案疑点', preliminary: '独立审核命题方案', draft: '起草题面和评分细则', snapshot: '核对源码，构建工作区',

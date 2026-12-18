@@ -51,7 +51,8 @@ previous 是现稿。只交必要变更，不要重写整份题，未提交的�
 例如只需补充评分依据时：{"sources":{"r_add":{"path":"file.py","start":20,"end":25}},"q2":{"refs":{"existing_mark_key":["s1","r_add"]}}}
 sources 仅放新证据，编号以 r 开头，不能重复提交或覆盖已有 ID，每段最多80行。每个 refs 列表为对应评分点的完整引用，1 至 4 个编号，能覆盖核心实现即可。
 qN 可单独交 refs（已有评分键到引用数组的映射），或交完整的 marks 数组（含 key、anchor、points、refs），二者只能选其一。
-必要时在 qN 中替换 title、body、reference、sample（代码审阅用 findings）。分值仅写在 marks.points。正文和试考作答不要堆砌判分说明。
+必要时在 qN 中替换 body、reference、sample（代码审阅用 findings）。小问标题未变时省略 title，修改标题时写在 qN 内部。不得在顶层写 title。分值仅写在 marks.points。正文和试考作答不要堆砌判分说明。
+多问修订的结构为 {"q2":{"reference":"完整内容","sample":"完整内容"},"q3":{"reference":"完整内容"}}。正则或代码中的反斜杠一律转义为双反斜杠。只写有实际变动的字段。
 已有检查由平台保留。除非输入或行为本身错误、无法体现已确认的考点，严禁额外添加用例或重写检查。
 确需替换操作时，必须在该问同时提交完整的 body、reference、marks、sample 或 findings 和 examples 数组。
 examples 每条是 {"name":"检查主题","lines":["cfg = {'count': 2}","module.get(cfg, 'count') == 2"]}，一次仅一个调用，使用真实模块，不要返回 checks。

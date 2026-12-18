@@ -656,20 +656,26 @@ def enqueue(db, owner, task, key, body):
                 "cycle",
                 "auto_repair",
                 "feedback_for_revision",
+                "example_feedback",
             )
         }
         checkpoint["resumed_from"] = previous.id
         if previous.error_code == "PROPOSAL_FORMAT" and previous.action == "draft":
             reason = previous.checkpoint.get("feedback")
             if reason and sources.safe_material(reason):
-                # Keep the substance of an independent review on a technical
-                # retry. Formatting diagnostics must not replace its findings.
-                original = checkpoint.get("feedback_for_revision")
-                checkpoint["feedback_for_revision"] = (
-                    {**original, "technical": reason}
-                    if original
-                    else dict(stage=previous.step, issues=[reason])
-                )
+                if previous.step.startswith(("probe", "examples")):
+                    # The example designer runs before the writer and has a
+                    # separate session. Send the diagnostic to its actual owner.
+                    checkpoint["example_feedback"] = reason
+                else:
+                    # Keep the substance of an independent review on a technical
+                    # retry. Formatting diagnostics must not replace its findings.
+                    original = checkpoint.get("feedback_for_revision")
+                    checkpoint["feedback_for_revision"] = (
+                        {**original, "technical": reason}
+                        if original
+                        else dict(stage=previous.step, issues=[reason])
+                    )
         return _schedule(
             db, draft, owner, action, job_id, body.request_key, fingerprint, checkpoint
         )

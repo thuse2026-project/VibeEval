@@ -11,7 +11,7 @@ import re
 from itertools import count
 
 from app.authoring import sources
-from app.grading.python_scenarios import NAME
+from app.grading.python_scenarios import NAME, encode
 
 
 def value(node, *, references=True):
@@ -62,7 +62,7 @@ def path(node):
     return ".".join([node.id, *reversed(parts)])
 
 
-def call(node, names):
+def call(node, names, argument=value):
     if isinstance(node, ast.Name) and node.id in names:
         # Read the saved object without coercing its type or invoking methods.
         # The existing driver can do this as a lookup in a one-element list.
@@ -82,18 +82,32 @@ def call(node, names):
         if target.count(".") != 1:
             raise ValueError("只支持已保存实例的单层公开方法")
         target = "$" + target
+    args = [argument(arg) for arg in node.args]
     kwargs = {}
     for kw in node.keywords:
         if not kw.arg or kw.arg in kwargs or not re.fullmatch(NAME, kw.arg):
             raise ValueError("仅接受不重复的具名参数")
-        kwargs[kw.arg] = value(kw.value)
-    return dict(target=target, args=[value(arg) for arg in node.args], kwargs=kwargs)
+        kwargs[kw.arg] = argument(kw.value)
+    return dict(target=target, args=args, kwargs=kwargs)
 
 
 def lower_lookup(node, names, prefix, reserved):
-    """Turn a nested read of a saved object into bounded getitem steps."""
+    """Split nested argument calls and reads into bounded scenario steps."""
+
+    def argument(arg):
+        if not isinstance(arg, (ast.Call, ast.Subscript)):
+            return value(arg)
+        # Only inline simple, single-input transformations. Keep setup,
+        # multi-argument calls and side effects as explicit statements.
+        if isinstance(arg, ast.Call) and (len(arg.args) != 1 or arg.keywords):
+            raise ValueError("内层调用需有一个明确的输入，其他调用请先单独赋值")
+        inner = lower_lookup(arg, names, prefix, reserved)
+        name = next(reserved)
+        prefix.append(dict(**inner, store=name))
+        return {"$ref": name}
+
     if not isinstance(node, ast.Subscript):
-        return call(node, names)
+        return call(node, names, argument)
     indexes = []
     while isinstance(node, ast.Subscript):
         indexes.append(value(node.slice))
@@ -112,7 +126,7 @@ def lower_lookup(node, names, prefix, reserved):
     return dict(target="getitem", args=[current, indexes.pop()])
 
 
-def statement(line, names, prefix, reserved):
+def statement(line, names, prefix, reserved, literals, last):
     if (
         not isinstance(line, str)
         or not 1 <= len(line) <= 1600
@@ -138,7 +152,13 @@ def statement(line, names, prefix, reserved):
         name = stmt.targets[0].id
         if name in names or not re.fullmatch(NAME, name):
             raise ValueError("变量名需唯一且为英文标识符")
-        step = lower_lookup(stmt.value, names, prefix, reserved)
+        if isinstance(stmt.value, (ast.Constant, ast.UnaryOp)):
+            # Bind an immutable literal without adding code to the driver.
+            literal = value(stmt.value, references=False)
+            literals[name] = literal
+            step = dict(target="getitem", args=[[literal], 0])
+        else:
+            step = lower_lookup(stmt.value, names, prefix, reserved)
         names.add(name)
         return dict(**step, store=name)
     if not isinstance(stmt, ast.Expr) and not (
@@ -151,9 +171,30 @@ def statement(line, names, prefix, reserved):
         and len(expr.ops) == 1
         and isinstance(expr.ops[0], ast.Eq)
     ):
+        expected = expr.comparators[0]
+        if isinstance(expected, ast.Name):
+            if expected.id not in literals:
+                raise ValueError(
+                    "右侧必须是确定的字面预期，不能用运行结果作为它自己的答案"
+                )
+            planned = literals[expected.id]
+        else:
+            planned = value(expected, references=False)
+        if (
+            isinstance(expr.left, ast.Name)
+            and last
+            and last.get("target") == "getitem"
+            and last.get("args") == [[{"$ref": expr.left.id}], 0]
+            and "expect" in last
+            and encode(last["expect"]) != encode({"value": planned})
+        ):
+            raise ValueError(
+                "与上一条重复读取同一变量。只写一次该变量与唯一预期值的对照；"
+                "需要比较原值和返回值时，请分别观测不同变量，不能让同一个结果同时等于两个值"
+            )
         return dict(
             **lower_lookup(expr.left, names, prefix, reserved),
-            expect=dict(value=value(expr.comparators[0], references=False)),
+            expect=dict(value=planned),
         )
     if (
         isinstance(expr, ast.Call)
@@ -172,17 +213,20 @@ def lower(lines):
         raise ValueError("lines 应为 1 至 32 条简短操作")
     steps = []
     names = set()
+    literals = {}
     raw = " ".join(s for s in lines if isinstance(s, str) and len(s) <= 1600)
     identifiers = set(re.findall(NAME, raw))
     reserved = (f"path{i}" for i in count() if f"path{i}" not in identifiers)
     for index, line in enumerate(lines, 1):
         try:
             prefix = []
-            step = statement(line, names, prefix, reserved)
+            step = statement(
+                line, names, prefix, reserved, literals, steps[-1] if steps else None
+            )
             if not sources.safe_material([*prefix, step]):
                 raise ValueError("请移除凭据或无效字符")
             if len(steps) + len(prefix) >= 32:
-                raise ValueError("展开下标后超过 32 步，请简化操作")
+                raise ValueError("展开调用或下标后超过 32 步，请简化操作")
             steps.extend(prefix)
             steps.append(step)
         except (ValueError, TypeError, RecursionError, OverflowError) as exc:

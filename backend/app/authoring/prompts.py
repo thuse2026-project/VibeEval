@@ -132,7 +132,64 @@ def _unique_fields(pairs):
     return dict(pairs)
 
 
-def parse(raw, *, reconciliation=False, drafting=False):
+def _draft_object(text, decoder, titles):
+    data, end = decoder.raw_decode(text)
+    tail = text[end:]
+    if not tail.strip():
+        return data
+    # Join only a complete title+first header closed before its fields.
+    if (
+        isinstance(data, dict)
+        and set(data) == {"title", "first"}
+        and re.match(r'\s*,\s*"fields"\s*:\s*\{', tail)
+    ):
+        return decoder.decode(text[: end - 1] + tail)
+    # An editorial patch can close qN just before its unchanged title.
+    # Only rejoin a unique exact match, never infer new title text or
+    # consume trailing prose, duplicate fields, or any unrelated patch.
+    if (
+        titles
+        and isinstance(data, dict)
+        and "title" in data
+        and re.match(r'\s*,\s*"q[1-5]"\s*:\s*\{', tail)
+        and list(data)[-1] == "title"
+        and titles.count(data["title"]) == 1
+    ):
+        key = f"q{titles.index(data['title']) + 1}"
+        if (
+            len(data) > 1
+            and list(data)[-2] == key
+            and isinstance(data[key], dict)
+            and "title" not in data[key]
+        ):
+            restored = {k: v for k, v in data.items() if k != "title"}
+            restored[key] = {**restored[key], "title": data["title"]}
+            repaired = json_text(restored)[:-1] + tail
+            result, stop = decoder.raw_decode(repaired)
+            if repaired[stop:].strip() in ("", "}"):
+                return result
+    raise json.JSONDecodeError("Extra data", text, end)
+
+
+def _escape_code_span(match):
+    """Preserve literal regex slashes in inline code without touching JSON escapes."""
+    text = match[1]
+    if re.fullmatch(r'"[a-zA-Z0-9_./-]{1,80}"', text):
+        text = json.dumps(text)[1:-1]
+    elif '"' in text:
+        return match[0]
+    else:
+        text = re.sub(
+            r"\\(.)",
+            lambda m: m[0] if m[1] in '\\/"bfnrtu' else "\\" + m[0],
+            text,
+        )
+    return "\x60" + text + "\x60"
+
+
+def parse(
+    raw, *, reconciliation=False, drafting=False, reviewing=False, question_titles=None
+):
     raw = raw.strip()
     if raw.startswith("\x60\x60\x60") and raw.endswith("\x60\x60\x60"):
         raw = raw.partition("\n")[2][:-3]
@@ -162,23 +219,29 @@ def parse(raw, *, reconciliation=False, drafting=False):
             raise ValueError(
                 "复核记录后有多余内容。outputs 必须放在对应 case 对象内部。"
             )
-    elif drafting:
-        # A complete title+first header is sometimes closed one brace early.
-        # Join only this exact boundary. Reject duplicate keys, extra objects,
-        # trailing prose and all other malformed inputs in the normal decoder.
-        text = raw.strip()
-        data, end = decoder.raw_decode(text)
-        if text[end:].strip():
-            if (
-                isinstance(data, dict)
-                and set(data) == {"title", "first"}
-                and re.match(r'\s*,\s*"fields"\s*:\s*\{', text[end:])
-            ):
-                data = decoder.decode(text[: end - 1] + text[end:])
-            else:
-                raise json.JSONDecodeError("Extra data", text, end)
     else:
-        data = decoder.decode(raw)
+
+        def decode(text):
+            if drafting:
+                return _draft_object(text.strip(), decoder, question_titles)
+            return decoder.decode(text)
+
+        try:
+            data = decode(raw)
+        except json.JSONDecodeError:
+            if not (drafting or reviewing):
+                raise
+            # Preserve literal Markdown code spans with missing JSON escapes.
+            # Never guess arbitrary quotes or escapes outside these two
+            # bounded, unambiguous forms. Valid JSON never takes this branch.
+            escaped = re.sub(
+                r"\x60([^\x60\n\r]{1,240})\x60",
+                _escape_code_span,
+                raw,
+            )
+            if escaped == raw:
+                raise
+            data = decode(escaped)
     if (
         not isinstance(data, dict)
         or not sources.safe_material(data)
@@ -1462,8 +1525,10 @@ def operations(case, label=None):
             if (
                 isinstance(obj, list)
                 and len(obj) == 1
-                and isinstance(obj[0], dict)
-                and set(obj[0]) == {"$ref"}
+                and (
+                    (isinstance(obj[0], dict) and set(obj[0]) == {"$ref"})
+                    or (step.store and not isinstance(obj[0], (list, dict)))
+                )
                 and type(index) is int
                 and index == 0
             ):

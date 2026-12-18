@@ -452,6 +452,46 @@ class PreparedTests(unittest.TestCase):
 
 
 class CallNotationTests(unittest.TestCase):
+    def test_nested_transforms_are_explicit_bounded_and_observe_the_saved_value(self):
+        def check(lines):
+            return examples.cases(
+                {"document": None},
+                {"shop.py": "# fixture"},
+                2,
+                dict(name="往返", lines=lines),
+            )[0]
+
+        raw = ["path0 = 'NewItem'", "back = shop.read(shop.write(path0))"]
+        scenario = check([*raw, "back == path0"])
+        self.assertEqual(
+            [s.target for s in scenario.steps],
+            ["getitem", "shop.write", "shop.read", "getitem"],
+        )
+        self.assertEqual(scenario.steps[1].store, "path1")
+        self.assertEqual(scenario.steps[2].args, [{"$ref": "path1"}])
+        self.assertEqual(scenario.expected, [{"value": "NewItem"}])
+        display = prompts.operations(scenario)
+        self.assertIn("path0 = 'NewItem'", display)
+        self.assertIn("back = shop.read(path1)", display)
+        with self.assertRaisesRegex(ValueError, "同一变量"):
+            check([*raw, "back == 'Newitem'", "back == path0"])
+        with self.assertRaisesRegex(ValueError, "同一变量"):
+            check(
+                ["back = shop.read(shop.write('NewItem'))", "back == True", "back == 1"]
+            )
+        for line in (
+            "back == back",
+            "back == shop.read(path0)",
+            "shop.read(missing.fn(path0)) == path0",
+            "shop.read(shop._hidden(path0)) == path0",
+            "shop.read(shop.prepare()) == path0",
+            "shop.read(shop.combine(path0,1)) == path0",
+            "raises(KeyError, shop.read(shop.write(path0)))",
+            "shop.read(" * 32 + "path0" + ")" * 32 + " == path0",
+        ):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                check([*raw, line])
+
     def test_lower_only_declarative_lines(self):
         from app.authoring import call_notation
 

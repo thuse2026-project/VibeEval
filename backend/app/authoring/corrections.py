@@ -60,6 +60,10 @@ class DraftParts(Parts):
 
     def apply(self, original, patch):
         for name, keys in (("fields", self.fields), ("sources", self.sources)):
+            # Allow the contents without the wrapper only if every requested
+            # slot and no sibling appears, and exactly one section is due.
+            if keys and set(self.paths) == {name} and set(patch) == set(keys):
+                patch = {name: patch}
             if keys and (
                 not isinstance(patch.get(name), dict) or set(patch[name]) != set(keys)
             ):

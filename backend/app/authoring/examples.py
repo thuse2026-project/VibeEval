@@ -32,7 +32,7 @@ def targets(data, checkpoint):
     return sorted(required)
 
 
-def request(data, numbers):
+def request(data, numbers, *, feedback=None):
     plan = prompts.active_plan(data)
     packet = prompts.context(data)
     packet["available_modules"] = sorted(
@@ -43,6 +43,12 @@ def request(data, numbers):
         }
     )
     packet["topics"] = {f"q{i}": plan["outline"][i - 1] for i in numbers}
+    if feedback:
+        packet["previous_format_problem"] = feedback
+        packet["instruction"] = (
+            "上次检查未完成。previous_format_problem 仅是上次格式问题的记录，"
+            "请在设计对应小问时消除矛盾，保留所有已确认考点和输入范围。"
+        )
     review = data.get("preliminary") or {}
     if (
         review.get("verdict") == "通过"
@@ -59,14 +65,13 @@ def request(data, numbers):
 现在只设计将被实际执行的最小行为检查，题面和参考答案稍后根据这些完全相同的输入起草。
 严格遵照考官最新限定，不附加难度或旧提案中的扩展考点。previous 仅用于定位旧稿，改变数据时按 decision.text 和 exact_requirements 确定实际数量与值。
 reviewed_scope 是起草前审核对考点的澄清，按其中核实的原意处理提纲偏差，考官原话始终优先。每个操作须符合考官指定的数据类型、调用次数、效果与排除项。
-每问一个短用例，尽量只用一两个核心调用，
-可以有多步准备及观测。必须调用至少一个 available_modules 中的真实仓库模块接口，参数用具体、简短、易懂的业务数据。
+每问一个短用例，尽量只用一两个核心调用。可以有多步准备及观测。不要穷举无关分支。必须调用至少一个 available_modules 中的真实仓库模块接口，参数用具体、简短、易懂的业务数据。
 多个对照可以在同一条中分别建立独立初始数据。不能用未经定义的变量，不能在用例之间引用对象。
 用简短的 Python 调用记法，平台只提取操作与字面值，不执行文本。语法例子：
 {"q1":{"name":"更新后保留原配置","lines":["cfg = {'count': 2}", "other = module.update(cfg, 3, inplace=False)", "cfg['count'] == 2", "other['count'] == 3"]}}
 每行只能是英文变量首次赋值、调用 == 预期值 或 raises(KeyError, module.get(obj, 'absent'))。最后一行必须为观测。
-字符串用单引号，布尔与空值写 True、False、None。赋值右边只能是一次调用或一个字典或列表。字典键是字符串。
-只支持 JSON 类型的预期值。已保存的变量可用连续下标读取，如 cfg['stores'][0]['count'] == 2。嵌套调用请拆成多次赋值。
+字符串用单引号，布尔与空值写 True、False、None。赋值右边可以是调用或字面值。字典键是字符串。
+只支持 JSON 类型的预期值。相同状态的同一变量只观测一次，对照要分别观察不同输入的结果。已保存的变量可用连续下标读取，如 cfg['stores'][0]['count'] == 2。嵌套调用优先拆成多次赋值。
 可用 len、list、dict、tuple、getitem、setitem、delitem、hashable、type_name。不要 import、注释、打印或条件循环。
 只能用模块.函数、模块.构造器或已保存实例的单个公开方法，禁止 模块.类.方法、私有成员、属性访问。使用模块名以 available_modules 为准。
 返回顶层恰好含以下编号的对象："""
@@ -234,7 +239,9 @@ def prepare(agent, numbers):
     designed, receipt = agent.ask(
         "examples",
         "examples",
-        request(data, numbers),
+        request(
+            data, numbers, feedback=agent.inputs.checkpoint.get("example_feedback")
+        ),
         validate,
         lambda _: {v["path"] for v in data["proposal"]["sources"].values()},
     )

@@ -83,6 +83,50 @@ class DraftFormatTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 prompts.parse(bad, drafting=True)
 
+    def test_markdown_code_escaping_preserves_literals_without_touching_other_fields(
+        self,
+    ):
+        raw = r'{"conclusion":"`\"valid\"` 与 `"AB"`、`[^\-_]`、`\1`","issues":[]}'
+        expected = r'`"valid"` 与 `"AB"`、`[^\-_]`、`\1`'
+        with self.assertRaises(ValueError):
+            prompts.parse(raw)
+        self.assertEqual(prompts.parse(raw, reviewing=True)["conclusion"], expected)
+        for invalid in (
+            r'{"x":"\1"}',
+            r'{"x":"`\u001`"}',
+            raw + "}",
+            raw + '{"ok":true}',
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                prompts.parse(invalid, reviewing=True)
+
+    def test_edit_title_can_only_rejoin_its_original_question(self):
+        raw = r'{"q1":{"reference":"说明"},"title":"甲"},"q2":{"sample":"替换为 `\1`"}}'
+        wanted = {
+            "q1": {"title": "甲", "reference": "说明"},
+            "q2": {"sample": r"替换为 `\1`"},
+        }
+
+        def parse(text, titles=("甲", "乙")):
+            return prompts.parse(text, drafting=True, question_titles=titles)
+
+        self.assertEqual(parse(raw), wanted)
+        self.assertEqual(parse(raw + "}"), wanted)
+        for titles in (None, ("甲", "甲"), ("乙", "甲")):
+            with self.assertRaises(ValueError):
+                parse(raw, titles)
+        for bad in (
+            raw + "}}",
+            raw + "text",
+            raw.replace("甲", "改变标题"),
+            raw.replace('"q2":', '"q1":'),
+            raw.replace('"reference":', '"title":'),
+            raw.replace('"q2":', '"sources":'),
+            raw.replace('"title":', '"marks":'),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(bad)
+
     def test_one_small_repair_preserves_questions_even_after_an_early_brace(self):
         self.row["fields"]["C3"]["refs"] = ["r1"]
         self.row["fields"]["r1"] = dict(value="位置", source="源码", refs=["r1"])
@@ -186,3 +230,42 @@ class DraftFormatTests(unittest.TestCase):
         self.row["sources"] = {"src": self.ref}
         with self.assertRaisesRegex(ValueError, "覆盖"):
             self.material(self.row)
+
+    def test_recovery_revalidates_last_exact_metadata_reply_and_actual_read_evidence(
+        self,
+    ):
+        original = deepcopy(self.row)
+        expected = original["fields"]
+        bad = deepcopy(original)
+        bad["fields"]["C3"]["refs"] = ["src"] * 9
+        before = trace(bad, self.tools)
+        before.update(request=digest("current"), role="author")
+        supplement = trace(expected, [])
+        supplement.update(role="author")
+        history = dict(job="old", turns=[before, supplement])
+
+        def recover(prior, prompt="current"):
+            return agent.recovered_draft(
+                prior, prompt, self.material, lambda value: {"maths.py"}
+            )
+
+        draft, receipt = recover(history)
+        self.assertEqual(draft, self.material(original))
+        self.assertEqual(receipt["reused_from"], "old")
+        self.assertEqual(receipt["output_hash"], digest(draft))
+        self.assertIsNone(recover(history, "changed observation"))
+        for v in (
+            {**supplement, "role": "final"},
+            {**supplement, "session": "other"},
+            {**supplement, "scope": "other"},
+            {**supplement, "result": json.dumps({**expected, "questions": []})},
+            {**supplement, "result": json.dumps(bad["fields"])},
+        ):
+            self.assertIsNone(recover(dict(job="old", turns=[before, supplement, v])))
+        self.assertIsNone(
+            recover(dict(job="old", turns=[{**before, "tools": []}, supplement]))
+        )
+        self.assertEqual(len(json.loads(before["result"])["fields"]["C3"]["refs"]), 9)
+        self.assertEqual(
+            self.ask(trace(bad, self.tools), trace(expected, []))[0], draft
+        )

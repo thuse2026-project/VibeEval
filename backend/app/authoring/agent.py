@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 from pydantic import ValidationError
 
 from app.authoring import opencode, prompts, records, sources, verification
-from app.authoring.corrections import Parts
+from app.authoring.corrections import DraftParts, Parts
 from app.authoring.images import files_hash
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import RunError
@@ -104,6 +104,27 @@ def inputs(lease):
                 ):
                     break
                 turns = prior.checkpoint.get("turns", {})
+                if (
+                    prior.error_code == "PROPOSAL_FORMAT"
+                    and prior.step.startswith("draft")
+                    and prior.checkpoint.get("example_digest")
+                    and turns.get("draft", {}).get("result")
+                ):
+                    checkpoint.setdefault(
+                        "prior_draft",
+                        {
+                            "job": prior.id,
+                            "turns": [
+                                turns[k]
+                                for k in (
+                                    "draft",
+                                    "draft_repair",
+                                    "draft_repair_repair",
+                                )
+                                if k in turns
+                            ],
+                        },
+                    )
                 update = turns.get("adjustment", {})
                 if (
                     update.get("result")
@@ -121,15 +142,29 @@ def inputs(lease):
                 trace = turns.get("preliminary", {})
                 if trace.get("result"):
                     if (
-                        (
-                            "draft" in turns
-                            or "examples" in turns
-                            or "design_tests" in turns
-                        )
-                        and "preliminary_repair" not in turns
-                        and "clarify" not in turns
-                    ):
-                        checkpoint["prior_preliminary"] = trace
+                        "draft" in turns
+                        or "examples" in turns
+                        or "design_tests" in turns
+                    ) and "clarify" not in turns:
+                        repaired = turns.get("preliminary_repair")
+                        if not repaired:
+                            checkpoint["prior_preliminary"] = trace
+                        elif (
+                            repaired.get("result")
+                            and repaired.get("role")
+                            == trace.get("role")
+                            == "preliminary"
+                            and repaired.get("scope") == trace.get("scope")
+                            and repaired.get("session") == trace.get("session")
+                        ):
+                            # The approval was reached on a repaired reply.
+                            # Keep the original request binding and all reads.
+                            # Both the outcome and evidence are checked again.
+                            checkpoint["prior_preliminary"] = {
+                                **trace,
+                                "result": repaired["result"],
+                                "tools": trace["tools"] + repaired["tools"],
+                            }
                     break
                 parent = prior.checkpoint.get("resumed_from")
                 if not parent:
@@ -313,6 +348,54 @@ def repair_note(error):
     return "返回内容不符合本轮 JSON 契约"
 
 
+def recovered_draft(prior, prompt, validate, references):
+    """Replay a rejected draft and its last metadata supplement, never a review.
+
+    Only for the same scoped resume chain, after rerunning the actual examples.
+    Any change to the prompt (including measurements) invalidates this path.
+    A failed replay simply falls back to the normal bounded writing turn.
+    """
+    try:
+        turns = prior["turns"]
+        first = turns[0]
+        if (
+            first["request"] != digest(prompt)
+            or not first["scope"]
+            or not first["session"]
+            or not prior["job"]
+            or not 1 <= len(turns) <= 3
+            or any(
+                t["role"] != "author"
+                or t["scope"] != first["scope"]
+                or t["session"] != first["session"]
+                or not t["result"]
+                for t in turns
+            )
+        ):
+            return None
+        row = prompts.parse(first["result"], drafting=True)
+        if len(turns) > 1:
+            try:
+                validate(deepcopy(row))
+            except DraftParts as missing:
+                # Never select a superseded answer in preference to the last.
+                row = missing.apply(row, prompts.parse(turns[-1]["result"]))
+            else:
+                return None
+        result = validate(deepcopy(row))
+        tools = [read for turn in turns for read in turn["tools"]]
+        require_tools(tools, references(result))
+        return result, dict(
+            input_hash=first["request"],
+            output_hash=digest(result),
+            session_hash=digest([first["scope"], first["session"]]),
+            tools=tools,
+            reused_from=prior["job"],
+        )
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return None
+
+
 class Agent:
     def __init__(self, lease, settings, material):
         self.lease = lease
@@ -399,6 +482,17 @@ class Agent:
                 tools=tools,
             )
 
+        if (
+            step == "draft"
+            and role == "author"
+            and self.inputs.checkpoint.get("prior_draft")
+        ):
+            recovered = recovered_draft(
+                self.inputs.checkpoint["prior_draft"], prompt, validate, references
+            )
+            if recovered:
+                self.lease.step("reuse_draft")
+                return recovered
         if step in ("adjustment", "examples"):
             prior = self.inputs.checkpoint.get("prior_" + step)
             if (
@@ -474,6 +568,17 @@ class Agent:
                     trace["result"],
                     reconciliation=step == "reconcile",
                     drafting=step == "draft" and not parts and not read_only,
+                    reviewing=step in ("preliminary", "clarify", "final"),
+                    question_titles=(
+                        [
+                            q["title"]
+                            for q in (self.inputs.data.get("document") or {}).get(
+                                "questions", []
+                            )
+                        ]
+                        if step == "draft"
+                        else None
+                    ),
                 )
                 if read_only:
                     if (

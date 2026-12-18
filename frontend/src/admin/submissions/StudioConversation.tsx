@@ -30,7 +30,7 @@ function LiveProgress({ job, events, cancel, pending, kind }: { job: Run; events
   const writing = !repairing ? '起草题目与评分细则' : job.question ? '修订第 ' + job.question + ' 问及相关材料' : '按核验反馈修订';
   const stages = ['核对方案', writing, '验证源码与答案', '独立审核交付材料', '打包并等待确认'];
   const position = job.action === 'draft'
-    ? ['draft', 'solutions', 'design_tests', 'examples', 'probe', 'reuse_examples'].includes(phase) ? 1 : 0
+    ? ['draft', 'solutions', 'design_tests', 'examples', 'probe', 'reuse_examples', 'reuse_draft'].includes(phase) ? 1 : 0
     : phase === 'package' ? 4 : phase === 'final' ? 3 : 2;
   const automatic = !!job.repair_cycle;
   return <section className="studio-live">
@@ -151,8 +151,9 @@ export default function StudioConversation({ item, readOnly, active, events, pen
   const failed = item.job?.revision === item.revision && ['paused', 'failed', 'cancelled'].includes(item.job.status);
   const resume = failed && item.job?.can_resume ? item.job : undefined;
   const formatIssue = resume?.error_code === 'PROPOSAL_FORMAT' && resume.step.startsWith('reconcile');
+  const exampleIssue = resume?.step === 'probe' || resume?.step.startsWith('examples');
   const draftIssue = resume?.action === 'draft' && resume.error_code === 'PROPOSAL_FORMAT' &&
-    resume.step.startsWith('draft') && !data.document;
+    (resume.step.startsWith('draft') || exampleIssue) && !data.document;
   const quickResume = draftIssue && changeAfterFailure !== resume.id && !message.trim();
   const inconsistent = resume?.error_code === 'UNRESOLVED_CHECK';
   const missing = data.document?.questions.flatMap((q, i) => q.checks?.length === 0 ? [i + 1] : []) ?? [];
@@ -249,6 +250,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
         <h3>{draftIssue ? '起草未完成，方案已保存' : inconsistent ? '独立复核未通过，草稿已保留' :
           resume.status === 'cancelled' ? '任务已暂停' : '进度已保存'}</h3>
         <p>{resume.status === 'cancelled' ? '可以直接继续，也可以在下方修改要求。' :
+          draftIssue && exampleIssue ? '验证用例未通过检查。继续后，Agent 会按原考点调整用例并在固定源码上重新执行。无需重复填写要求。' :
           draftIssue ? 'Agent 提交的命题材料不完整。继续后会按已确认的考点重新起草，核对源码依据和评分材料。无需重复填写要求。' :
           inconsistent ? '两次实测一致，但复核报告中的结论和结果对不上。继续后会重新运行用例并独立复核，通过前不能入库。' :
           formatIssue ? '两次运行结果一致，独立复核的回复格式有误。已保留当前草稿，可继续核验。' :
