@@ -67,6 +67,7 @@ export type Proof = {
       initial_expectations?: Record<string, unknown[]>;
       transitions?: Record<string, { step: number; call: string; input: string; parameter: string;
         after_line: [number, string][]; changed_by?: Record<string, string>; return_line: number; returned?: string;
+        substitutions?: { line: number; pattern: string; replacement: string; changed: boolean }[];
         table_entry?: { line: number; source: string; position?: number; total?: number } }[]>;
       reconciliation?: Record<string, { citation: Line; basis: string }> };
 };

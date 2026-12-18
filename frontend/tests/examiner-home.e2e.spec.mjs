@@ -435,6 +435,7 @@ test('new studio keeps a certified version during discussion and scopes any acce
     predictions: { slug: [{ value: 'Hello_X' }] },
     transitions: { slug: [{ step: 1, call: 'shop.format', input: 'Hello-X', parameter: 'text',
       after_line: [[6, 'Hello_X']], changed_by: { 6: "word = word.replace('-', '_')" }, return_line: 7, returned: 'hello_x',
+      substitutions: [{ line: 5, pattern: '_+', replacement: '_', changed: false }],
       table_entry: { line: 4, source: "('-', '_')", position: 2, total: 4 } }] },
     reconciliation: { slug: { basis: '最后整体转小写', citation: { path: 'shop.py', start: 5, end: 9, quote: 'return text.lower()' } } },
   };
@@ -445,6 +446,7 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(trace.locator('summary')).toHaveText('查看调用过程 · 1 次');
   await trace.locator('summary').click();
   await expect(trace).toContainText("word = word.replace('-', '_')");
+  await expect(trace).toContainText('执行后值不变');
   await expect(trace).toContainText('第 6 行后');
   await expect(trace).toContainText('Hello_X');
   await expect(trace).toContainText('第 7 行');
@@ -519,11 +521,21 @@ test('new studio keeps a certified version during discussion and scopes any acce
   discussions.length = 0;
   await page.reload();
   await expect(button('交流')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('heading', { name: '第 2 问的解释需要修正' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '第 2 问需要修正' })).toBeVisible();
   await expect(page.getByText('原因编号 MATERIALS')).toHaveCount(0);
   await expect(button('按原要求修订并复验')).toBeVisible();
   await page.getByText('查看逐问依据').click();
   await expect(page.getByText(/返回值和中间态写反/)).toBeVisible();
+  item.job = { id: 'incomplete', action: 'draft', status: 'failed', revision: 8,
+    step: 'draft_repair', error_code: 'PROPOSAL_FORMAT', can_resume: true };
+  delete item.explanation_issues;
+  await page.reload();
+  await expect(page.getByRole('heading', { name: '修订未完成，上一版草稿已保留' })).toBeVisible();
+  await expect(button('按原要求继续')).toHaveCount(1);
+  await expect(button('交流')).toBeVisible();
+  await button('按原要求继续').click();
+  await expect.poll(() => posts.length).toBe(5);
+  expect(posts[4]).toMatchObject({ action: 'draft', revision: 8, resume_id: 'incomplete' });
   active = { id: 'job-validating', status: 'queued', action: 'validate', step: 'queued',
     revision: 8, item_key: 'q1', repair_cycle: 2, repair_limit: 3 };
   await page.reload();

@@ -201,6 +201,12 @@ function Evidence({ proof, content }: { proof: Proof; content: Content }) {
                     <dt>第 {line} 行后</dt><dd><code>{JSON.stringify(value)}</code>
                       {row.changed_by?.[line] && <><br /><code>{row.changed_by[line]}</code></>}</dd>
                   </div>)}
+                  {row.substitutions?.map(rule => <div className="studio-trace-step" key={rule.line}>
+                    <dt>第 {rule.line} 行替换</dt><dd>
+                      <code>{rule.pattern}</code> → <code>{rule.replacement || '空字符串'}</code>
+                      <br />{rule.changed ? '替换后的值有变化' : '执行后值不变'}
+                    </dd>
+                  </div>)}
                   {row.table_entry && <><dt>匹配的表项</dt><dd>第 {row.table_entry.line} 行
                     {row.table_entry.position && <> · 表中第 {row.table_entry.position} 项，共 {row.table_entry.total} 项</>}
                     <br /><code>{row.table_entry.source}</code></dd></>}

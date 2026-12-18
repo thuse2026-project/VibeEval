@@ -135,6 +135,14 @@ export default function StudioConversation({ item, readOnly, active, events, pen
   const [confirmed, setConfirmed] = useState(false);
   const [checking, setChecking] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
+  const revealDetails = ({ currentTarget }: { currentTarget: HTMLDetailsElement }) => {
+    const body = panel.current;
+    if (!currentTarget.open || !body || body.scrollHeight <= body.clientHeight) return;
+    const area = body.getBoundingClientRect();
+    const box = currentTarget.getBoundingClientRect();
+    // Keep the summary and its first lines together above the fixed composer.
+    body.scrollTop += Math.max(0, Math.min(box.top - area.top - 6, box.bottom - area.bottom + 8));
+  };
   const busy = pending || !!active;
   const current = active?.item_key === item.item_key ? active : null;
   const published = item.stage === 'published';
@@ -155,8 +163,10 @@ export default function StudioConversation({ item, readOnly, active, events, pen
   const resume = failed && item.job?.can_resume ? item.job : undefined;
   const formatIssue = resume?.error_code === 'PROPOSAL_FORMAT' && resume.step.startsWith('reconcile');
   const exampleIssue = resume?.step === 'probe' || resume?.step.startsWith('examples');
-  const draftIssue = resume?.action === 'draft' && resume.error_code === 'PROPOSAL_FORMAT' &&
-    (resume.step.startsWith('draft') || exampleIssue) && !data.document;
+  const incomplete = resume?.action === 'draft' && resume.error_code === 'PROPOSAL_FORMAT' &&
+    (resume.step.startsWith('draft') || exampleIssue);
+  const draftIssue = incomplete && !data.document;
+  const revisionIssue = incomplete && !!data.document;
   const quickResume = draftIssue && changeAfterFailure !== resume.id && !message.trim();
   const inconsistent = resume?.error_code === 'UNRESOLVED_CHECK';
   const missing = data.document?.questions.flatMap((q, i) => q.checks?.length === 0 ? [i + 1] : []) ?? [];
@@ -251,28 +261,30 @@ export default function StudioConversation({ item, readOnly, active, events, pen
       </div>
       {current && current.action !== 'discuss' && <LiveProgress kind={item.kind} job={current} events={events} pending={pending} cancel={() => cancel(current)} />}
       {!current && resume && <section className="studio-recommend" role="status">
-        <h3>{draftIssue ? '起草未完成，方案已保存' : inconsistent ? '独立复核未通过，草稿已保留' :
+        <h3>{draftIssue ? '起草未完成，方案已保存' : revisionIssue ? '修订未完成，上一版草稿已保留' :
+          inconsistent ? '独立复核未通过，草稿已保留' :
           resume.status === 'cancelled' ? '任务已暂停' : '进度已保存'}</h3>
         <p>{resume.status === 'cancelled' ? '可以直接继续，也可以在下方修改要求。' :
           draftIssue && exampleIssue ? '验证用例未通过检查。继续后，Agent 会按原考点调整用例并在固定源码上重新执行。无需重复填写要求。' :
           draftIssue ? 'Agent 提交的命题材料不完整。继续后会按已确认的考点重新起草，核对源码依据和评分材料。无需重复填写要求。' :
+          revisionIssue ? 'Agent 提交的修改不完整。继续后会核对原要求并补全修改。你也可以先查看上一版，或与 Agent 讨论。' :
           inconsistent ? '两次实测一致，但复核报告中的结论和结果对不上。继续后会重新运行用例并独立复核，通过前不能入库。' :
           formatIssue ? '两次运行结果一致，独立复核的回复格式有误。已保留当前草稿，可继续核验。' :
           resume.error_code === 'PROPOSAL_FORMAT' ? 'Agent 未能生成完整材料，继续后会重新处理这一步。' : errorText(resume.error_code ?? '')}</p>
-        {!draftIssue && !inconsistent && <small>停在「{stepLabel(resume.step)}」 · {data.document ? '已保留上一份草稿' : '已保留确认的方案'}</small>}
+        {!incomplete && !inconsistent && <small>停在「{stepLabel(resume.step)}」 · {data.document ? '已保留上一份草稿' : '已保留确认的方案'}</small>}
         {quickResume && canCompose && <div className="studio-actions studio-recovery">
           <button className="studio-primary" disabled={busy}
             onClick={() => void run({ action: resume.action, resume_id: resume.id })}>按原要求继续</button>
           <button className="studio-text" disabled={busy} onClick={() => setChangeAfterFailure(resume.id)}>修改要求</button>
         </div>}
         {offerChecks && <p>第 {missing.join('、')} 问还没有可执行用例。选择补齐后，Agent 会保留已有考点，核对初始条件和异常处理，修订整题并逐问实测。</p>}
-        {resume.error_code && <details><summary>{inconsistent ? '查看有分歧的复核说明（未采信）' : '查看技术详情'}</summary><small>{resume.error_code}</small>
+        {resume.error_code && <details onToggle={revealDetails}><summary>{inconsistent ? '查看有分歧的复核说明（未采信）' : '查看技术详情'}</summary><small>{resume.error_code}</small>
           {item.feedback && <p className="studio-preline">{item.feedback}</p>}</details>}
       </section>}
       {!current && failed && !resume && !!explanations.length && <section className="studio-recommend" role="status">
-        <h3>第 {explanations.map(x => x.question).join('、')} 问的解释需要修正</h3>
-        <p>返回值与实测一致，但答案中的说明与源码或执行步骤有冲突。草稿已保留，修订后会重新验证和独立审核。</p>
-        <details><summary>查看逐问依据</summary>
+        <h3>第 {explanations.map(x => x.question).join('、')} 问需要修正</h3>
+        <p>草稿预期与实测一致，题面、答案或评分仍有冲突。草稿已保留，修订后会重新验证和独立审核。</p>
+        <details onToggle={revealDetails}><summary>查看逐问依据</summary>
           <ul>{explanations.map(x => <li key={x.question}>{x.message}</li>)}</ul>
         </details>
       </section>}
@@ -283,7 +295,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
         {(!checks.length || item.job.error_code !== 'DISAGREEMENT') && <>
           {item.job.error_code && <p>{interrupted && item.job.error_code === 'MODEL_UNAVAILABLE'
             ? '这次修订未能完成。你的要求和上一份草稿都已保留。' : errorText(item.job.error_code)}</p>}
-          {item.job.error_code === 'UNRESOLVED_CHECK' ? <details><summary>查看复核疑点（未采信）</summary>
+          {item.job.error_code === 'UNRESOLVED_CHECK' ? <details onToggle={revealDetails}><summary>查看复核疑点（未采信）</summary>
             <p className="studio-preline">{item.feedback}</p></details> : <>
             {item.feedback && <p className="studio-preline">{item.feedback}</p>}
             {item.job.error_code && <small>原因编号 {item.job.error_code}</small>}
@@ -295,7 +307,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
         {chat && repair && !needsAnswer ? <>
           <strong>审核发现 {notes.length} 处需要核对</strong>
           <p>草稿已保留。可让 Agent 按原要求修订，也可以先交流，再决定怎么改。</p>
-          <details><summary>查看审核意见</summary><ul>{notes.map((s, i) => <li key={i}>{s}</li>)}</ul></details>
+          <details onToggle={revealDetails}><summary>查看审核意见</summary><ul>{notes.map((s, i) => <li key={i}>{s}</li>)}</ul></details>
         </> : <><strong>{needsAnswer ? '请确认以下问题' : '需要核对的内容'}</strong><ul>{notes.map((s, i) => <li key={i}>{s}</li>)}</ul></>}
         {canCompose && repair && item.stage === 'blocked' &&
           <button className="studio-text" disabled={busy || !!message.trim()}
