@@ -512,9 +512,23 @@ def proof_for(db, draft, role):
 
 
 def edit_feedback(evidence):
-    review = evidence["review"]
-    traces = (evidence.get("behavior") or {}).get("transitions")
-    return {**review, "transitions": traces} if traces else review
+    review = dict(evidence["review"])
+    behavior = evidence.get("behavior") or {}
+    if traces := behavior.get("transitions"):
+        review["transitions"] = traces
+    observations = (evidence.get("verification") or {}).get("questions", {})
+    measured = {
+        key: q["observations"]
+        for key, q in observations.items()
+        if q.get("observations")
+        and (not review.get("targets") or key in review["targets"])
+    }
+    if measured:
+        review["measured"] = measured
+        cases = {v["case"] for items in measured.values() for v in items.values()}
+        if execution := behavior.get("execution"):
+            review["execution"] = {k: v for k, v in execution.items() if k in cases}
+    return review
 
 
 def technical_feedback(job):

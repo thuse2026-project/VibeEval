@@ -14,6 +14,7 @@ from app.authoring import (
     evidence,
     facts,
     prompts,
+    records,
     revisions,
     trial,
 )
@@ -260,6 +261,62 @@ class QuestionEvidenceTest(unittest.TestCase):
                 bad = {**review, "probe": {**review["probe"], **change}}
                 with self.assertRaisesRegex(ValueError, "probe"):
                     facts.assessments(doc, grid, bad)
+
+    def test_source_backed_dispute_binds_a_fresh_independent_ruling(self):
+        doc, behavior, answers, grid, review = material()
+        question = doc.questions[1]
+        disputed = {"q2": ["第 2 问 r1 旧审核中对运算方向有疑问"]}
+        feedback = dict(verdict="需核实", targets=disputed, issues=disputed["q2"])
+        data = dict(
+            document=doc.model_dump(mode="json"),
+            kind=doc.kind,
+            variants={},
+            decision={},
+        )
+        patch_data = {
+            "q2": {
+                "keep": dict(
+                    basis="参数在返回前增加一，原文符合源码中的运算顺序。",
+                    refs=question.marks[0].refs,
+                )
+            }
+        }
+        retained, _, replies = revisions.reviewed_patch(
+            data, FILES, patch_data, 2, feedback
+        )
+        self.assertEqual(retained["questions"][1], data["document"]["questions"][1])
+        self.assertNotIn("dispute", grid["questions"]["q2"])
+        fresh = facts.facts(doc, behavior, answers, replies)
+        self.assertNotEqual(digest(fresh), digest(grid))
+        self.assertEqual(
+            fresh["questions"]["q2"]["dispute"]["objections"], disputed["q2"]
+        )
+        self.assertNotIn("dispute", fresh["questions"]["q1"])
+        with self.assertRaisesRegex(ValueError, "resolution"):
+            facts.assessments(doc, fresh, review)
+        review["q2"][
+            "resolution"
+        ] = "返回值由参数加一得到。原审核将加法看作减法，不采纳。"
+        audited = facts.assessments(doc, fresh, review)
+        summary = facts.summarize(doc, fresh, answers, audited)
+        self.assertEqual(summary["q2"]["resolution"], review["q2"]["resolution"])
+        packed = records.edit_feedback(
+            dict(
+                review=feedback, behavior=behavior, verification=dict(questions=summary)
+            )
+        )
+        self.assertEqual(
+            packed["measured"], {"q2": grid["questions"]["q2"]["observations"]}
+        )
+        self.assertNotIn("must_not_hint", prompts.json_text(packed))
+        with self.assertRaisesRegex(ValueError, "q2"):
+            revisions.reviewed_patch(
+                data,
+                FILES,
+                patch_data,
+                2,
+                {**feedback, "conflicts": {"q2": "实测不符"}},
+            )
 
     def test_controlled_implementations_for_both_programming_types(self):
         for kind in ["bug_fix", "feature_extension"]:

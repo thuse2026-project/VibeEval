@@ -38,6 +38,7 @@ class Assessment(Strict):
     basis: str = Field(min_length=8, max_length=900)
     marks: dict[str, Link] = Field(default_factory=dict)
     issues: dict[str, Detail] = Field(default_factory=dict)
+    resolution: str | None = Field(None, min_length=12, max_length=600)
 
 
 class Contrast(Strict):
@@ -133,7 +134,7 @@ def sample_parts(q):
     }
 
 
-def facts(doc, behavior, answers):
+def facts(doc, behavior, answers, replies=None):
     """Rebuild all reviewable facts from one document and its own actuals."""
     checks = [c for q in doc.questions for c in q.checks]
     actual = {}
@@ -201,6 +202,15 @@ def facts(doc, behavior, answers):
             },
             sources={s: doc.sources[s].model_dump() for m in q.marks for s in m.refs},
         )
+        if replies and key in replies.get("retained", {}):
+            reply = replies["retained"][key]
+            sheet = packet["questions"][key]
+            sheet["dispute"] = dict(
+                objections=replies.get("targets", {}).get(key, replies["issues"]),
+                response=reply,
+            )
+            for ref in reply["refs"]:
+                sheet["sources"][ref] = doc.sources[ref].model_dump()
     return packet
 
 
@@ -278,6 +288,7 @@ def audit_prompt(packet):
 每问是一个独立集合，按 questions 下的 q 编号审核。先根据源码和调用核实题干与实际运行是否相同，再逐条反证 reference 中的 r、sample 中的 s、marks 中的 m。独立解也可能错，不能作为真值。
 o 是平台实际运行的输出，按 calls.prints 顺序对应。输出相同不证明理由正确，特别核对分支条件、读写对象、调用顺序、额外断言和未运行的假设。缺少证据的反事实或过度概括应删除或补证。transitions 只作辅助。编程题 controls 给出基线、部分实现和参考实现。没有 o 时必须直接核实源码或对照实现，禁止声称已实测。
 若缺少关键输入、依据、检查、可接受的等价解，或原文与事实冲突，选择需修订。对 gap 逐项核对，只有独立解读错时可选择独立解有误并说明原因。独立解不同但等效时选一致。仅阻断影响正确性、可答性或可评分性的问题，不强加新考点。
+仅含 dispute 的小问必须另写本问 resolution（12 至 600 字）。重新查阅双方所指源码，结合实际输入逐条裁决争议。双方陈述都可能有误，不能以先前意见代替证据。无法确定时必须退回。
 每问返回 {"verdict":"一致","basis":"源码依据并对照独立解","marks":{"m1":{"items":["r1","r2","r3","s1","o1"],"basis":"支持该得分点的具体源码事实"}},"issues":{}}。marks 键必须完整，各项至少关联一个 r 和一个 s，各项 items 合集必须等于本问 required_items，不能漏掉任何一句。等价解释、部分分说明也要核实后关联相应评分点。不必重复粘贴原文。不能引用其他小问。basis 一句简明事实。
 退回时格式为 {"verdict":"需修订","basis":"与独立解对照的事实","issues":{"r1":"所引源码行、条件或实测为何否定此句及需修改处"}}。issues 键为有问题的 r、s、o、m 编号，或 first、title、body、controls。不能把独立解或旧版本的错误当作本稿错误。退回时可省略 marks。
 """
@@ -304,6 +315,8 @@ def review_targets(q):
 
 def check_question(sheet, value, coding):
     assessed = Assessment.model_validate(value)
+    if bool(assessed.resolution) != bool(sheet.get("dispute")):
+        raise ValueError("有争议的本问必须独立裁决并填写 resolution，无争议则省略该项")
     if assessed.verdict == "需修订" or assessed.issues:
         allowed = set(review_targets(sheet)) | {"first"}
         if coding:
@@ -313,7 +326,7 @@ def check_question(sheet, value, coding):
         # A negative finding is never silently lost to a contradictory label.
         assessed.verdict = "需修订"
         assessed.marks = {}
-        return assessed.model_dump()
+        return assessed.model_dump(exclude_none=True)
     seen = set()
     required = (
         set(sheet["reference"]) | set(sheet["sample"]) | set(sheet["observations"])
@@ -335,7 +348,7 @@ def check_question(sheet, value, coding):
             + "、".join(sorted(required - seen))
             + "，请核实后关联，有遗漏或错误就退回"
         )
-    return assessed.model_dump()
+    return assessed.model_dump(exclude_none=True)
 
 
 def contrast(doc, audit):
@@ -486,4 +499,8 @@ def summarize(doc, packet, answers, audit):
             sample={k: v["text"] for k, v in sheet["sample"].items()},
             observations=sheet["observations"],
         )
+        if "dispute" in sheet:
+            summary[key].update(
+                dispute=sheet["dispute"], resolution=assessment["resolution"]
+            )
     return summary

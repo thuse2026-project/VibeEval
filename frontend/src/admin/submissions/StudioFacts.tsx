@@ -56,6 +56,13 @@ export function FactReview({ proof, content, index, select }: {
       <h4>{part.title}</h4>
       <strong>{verdict === '一致' ? '独立解与题稿相符' : verdict === '需修订' ? '审核发现需要修订的内容' : '独立解有误，已核对源码'}</strong>
       <Text value={sheet.basis} />
+      {sheet.dispute && sheet.resolution && <details>
+        <summary>查看争议与独立复核依据</summary>
+        <small>先前的审核意见</small>
+        {sheet.dispute.objections.map((objection, i) => <Text value={objection} key={i} />)}
+        <small>作者保留原文的依据</small><Text value={sheet.dispute.response.basis} />
+        <small>再次核对源码后的结论</small><Text value={sheet.resolution} />
+      </details>}
       <details>
         <summary>只看考生材料的独立作答</summary>
         <Text value={independent.answer} />
@@ -74,7 +81,7 @@ export function FactReview({ proof, content, index, select }: {
       })}
     </div>
     <small>独立解题 {verified.models.solve} · 逐项审核 {verified.models.audit}</small>
-    {!!verified.reused.length && <small>已复用并复核输入完全相同的{verified.reused.map(s => s === 'solve' ? '独立解答' : '逐项审核').join('、')}记录。</small>}
+    {!!verified.reused.length && <small>已复用并复核输入完全相同的{[...new Set(verified.reused.map(s => s === 'solve' ? '独立解答' : '逐项审核'))].join('、')}记录。</small>}
   </section>;
 }
 

@@ -129,7 +129,9 @@ def inspect(agent, doc, behavior, packet):
         lambda row: facts.solutions(doc, agent.inputs.files, row),
         facts.solution_files,
     )
-    grid = facts.facts(doc, behavior, solve["result"])
+    grid = facts.facts(
+        doc, behavior, solve["result"], data["author_receipt"].get("review_responses")
+    )
     proof = dict(solve=solve, grid_hash=digest(grid))
     for key, group in facts.batches(grid).items():
         proof[key] = read(
@@ -194,7 +196,9 @@ def verify(material, doc, evidence):
             lambda row: facts.solutions(doc, material.files, row),
             facts.solution_files,
         )
-        grid = facts.facts(doc, behavior, answers)
+        grid = facts.facts(
+            doc, behavior, answers, data["author_receipt"].get("review_responses")
+        )
         for key, group in facts.batches(grid).items():
             checked_read(
                 proof[key],

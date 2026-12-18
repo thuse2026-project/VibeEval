@@ -67,7 +67,7 @@ def editable_document(data, question):
 
 def displayed_checks(question):
     return [
-        dict(operations=prompts.operations(c, observed=c.expected), expected=c.expected)
+        dict(operations=prompts.operations(c), expected=c.expected)
         for c in question.checks
     ]
 
@@ -94,6 +94,7 @@ def request(data, feedback, question):
         packet["transition_note"] = transitions.INSTRUCTION
     # The prompt's call notation is intentionally not a runnable Scenario.
     packet["required_updates"] = review_targets(data["document"], feedback, question)
+    packet["must_change"] = list(required_changes(data["document"], feedback))
     scope = (
         f"本次只修订第 {question} 问，只能交 q{question} 和该问需要新增的 sources。"
         if question
@@ -110,7 +111,7 @@ def request(data, feedback, question):
 如有 review_cautions，它标出第几条反馈里的字面矛盾，可能是审核误判，也可能是对旧稿的引文。核对原句与实测后给出明确结论，不能把疑问、相互矛盾的解释或待核实的修改建议写入材料。
 previous 是现稿。只交必要变更，不要重写整份题，未提交的字段及检查会原样保留。修好后平台将进行全量复验与独立复审。
 平台已按确认的范围维护 C2，U2 和 U3 将随题目同步更新，勿提交这些字段。检查 C5 等评分说明，不能把平台实测写成要求或允许考生自行运行。独立预测或复核的理由不属于题稿，勿模仿或修改，平台会重新核验。
-逐问处理 feedback.issues，required_updates 列出不能遗漏的题号及平台补充检查。空列表也要处理该问的审核意见。先核对每个变量经赋值后的真实输入，再说明调用效果与具体命中分支，不要只改结果数字。平台负责运行，文字题只要求考生阅读源码、推演和作答。
+逐问处理 feedback.issues，required_updates 列出不能遗漏的题号和依据。只有 must_change 中的平台检查冲突必须改正。previous.checks 的 expected 是草稿预期，只有 feedback.measured 中的 actual 才是已核对的实测，不能将其他意见当成实测。先核对每个变量经赋值后的真实输入，再说明调用效果与具体命中分支，不要只改结果数字。平台负责运行，文字题只要求考生阅读源码、推演和作答。
 纠正所有受影响的表述，但不要添加未经要求的中间状态、逐字符解读、源码行号或整段正则转录。用简短、准确、足以解释给分依据的事实。区分对当前输入成立与对任意输入成立。引用行号写在 sources，放在 refs 中供核对。
 检查修改后的题面是否仍满足已确认的场景和对象数量。多个操作可属于同一来源。评分点与参考答案对部分分的口径必须一致。除非题目明确要求，动态生成的规则用中文说明实际效果，不默写正则。未改变输出时不能仅凭结果推断匹配与否，不猜测其他字符的性质。核实每条反馈涉及的全部字段，一次提交所有必要修正。
 若整条小问的审核意见均有事实错误，本问完全无需修改，可以交 {"q2":{"keep":{"basis":"保留理由，指出原文、源码或实测中可复核的具体依据","refs":["s1"]}}}。keep 必须单独使用，引用已有证据，交给独立审核再次判断。权限不符必须修正，不接受 keep。
@@ -171,6 +172,12 @@ def change_question(data, files, number, old, patch):
     return Question.model_validate({**old, **patch}).model_dump(mode="json")
 
 
+def required_changes(document, feedback):
+    # Model objections require a response. Only a deterministic contradiction
+    # (including a failed controlled grading trial) precludes a rebuttal.
+    return {**feedback.get("conflicts", {}), **prompts.delivery_conflicts(document)}
+
+
 def reviewed_patch(data, files, row, question, feedback):
     """A partial response must not consume a full validation cycle."""
     targets = review_targets(data["document"], feedback, question)
@@ -178,7 +185,8 @@ def reviewed_patch(data, files, row, question, feedback):
     changes = deepcopy(row)
     retained = {}
     errors = {}
-    for key, mandatory in targets.items():
+    mandatory = required_changes(data["document"], feedback)
+    for key in targets:
         patch = changes.get(key)
         if not patch:
             errors[key] = "遗漏审核意见，请补交本问需改的字段或有证据的 keep"
@@ -188,7 +196,7 @@ def reviewed_patch(data, files, row, question, feedback):
         elif isinstance(patch, dict) and "keep" in patch:
             keep = patch["keep"]
             if (
-                mandatory
+                key in mandatory
                 or set(patch) != {"keep"}
                 or not isinstance(keep, dict)
                 or set(keep) != {"basis", "refs"}
@@ -243,6 +251,12 @@ def reviewed_patch(data, files, row, question, feedback):
     if errors:
         raise RevisionParts(errors, {k: (k,) for k in errors})
     response = dict(retained=retained, issues=feedback["issues"]) if retained else None
+    if response and feedback.get("targets"):
+        response["targets"] = {
+            key: feedback["targets"][key]
+            for key in retained
+            if key in feedback["targets"]
+        }
     return doc, variants, response
 
 

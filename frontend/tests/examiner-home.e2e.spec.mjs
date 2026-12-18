@@ -434,6 +434,8 @@ test('new studio keeps a certified version during discussion and scopes any acce
     models: { solve: 'reader', audit: 'auditor' }, reused: ['solve'],
     questions: Object.fromEntries(questions.map((q, i) => ['q' + (i + 1), {
       independent: { answer: '独立回答' + i, gap: '', evidence: { path: 'shop.py', start: 7, end: 7, quote: 'return text.lower()' } },
+      ...(i === 1 && { dispute: { objections: ['怀疑选取了末项'], response: { basis: '索引为零', refs: ['s1'] } },
+        resolution: '再次查阅实现，实际选中首项。' }),
       verdict: '一致', basis: '逐项结论' + i, reference: { r1: q.reference }, sample: { s1: '样例回答' + i },
       observations: {}, marks: { x: { points: 20, items: ['r1', 's1'], basis: '可核对的返回值', refs: ['s1'] } },
     }])),
@@ -465,6 +467,8 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(page.getByText('L5 → L6 → L7')).toBeVisible();
   await expect(page.getByText('已核对 5 / 5 个评分点')).toBeVisible();
   await page.getByRole('group', { name: '选择核对的小问' }).getByRole('button', { name: '第 2 问' }).click();
+  await page.getByText('查看争议与独立复核依据', { exact: true }).click();
+  for (const s of ['怀疑选取了末项', '索引为零', '再次查阅实现，实际选中首项。']) await expect(page.getByText(s, { exact: true })).toBeVisible();
   await page.getByText('只看考生材料的独立作答', { exact: true }).click();
   await expect(page.getByText('独立回答1', { exact: true })).toBeVisible();
   await page.locator('.studio-fact > summary').click();
@@ -476,6 +480,7 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(trace).toHaveCount(0);
   await expect(page.getByText('取最后一项', { exact: true })).toHaveCount(0);
   await expect(page.getByText('独立回答1', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('怀疑选取了末项', { exact: true })).toHaveCount(0);
   await expect(page.locator('.studio-materials')).toContainText('考生的问题1');
   await button('阶段二 · 作答').click();
   await button('第 2 问').click();
