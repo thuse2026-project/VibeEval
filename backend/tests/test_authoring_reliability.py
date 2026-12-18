@@ -5,7 +5,7 @@ import unittest
 from copy import deepcopy
 from unittest.mock import Mock
 
-from app.authoring import agent, prompts
+from app.authoring import agent, dialogue, prompts, revisions
 from app.authoring.corrections import Parts, question_parts
 from app.authoring.jobs import Rejected
 from app.exam_flow.types import digest
@@ -338,6 +338,86 @@ class EvidenceTests(unittest.TestCase):
                 prompts.material(
                     self.data, self.files, {}, 2, dict(title="测试", sources=source)
                 )
+
+    def test_explicit_single_question_cannot_turn_into_whole_draft_edit(self):
+        doc = self.data["document"]
+        change = dict(answer="建议", refs=["src"], change="调整")
+        for text in ("只改第 2 问", "仅调整第二问", "单独更新 Q2"):
+            for value in (None, 1):
+                with self.assertRaisesRegex(ValueError, "限定"):
+                    dialogue.validate({**change, "question": value}, doc, text)
+            self.assertEqual(
+                dialogue.validate({**change, "question": 2}, doc, text)["question"], 2
+            )
+        self.assertIsNone(dialogue.explicit_target("第 1 问和第 2 问"))
+        self.assertIsNone(dialogue.explicit_target("仅改第三问，还是只改第 1 问？"))
+
+    def test_editorial_patches_preserve_checked_examples_and_unchanged_siblings(self):
+        data = self.data
+        data.update(scope={"revision": 1}, skill="kit")
+        original = deepcopy(data)
+        self.assertTrue(
+            revisions.applicable(data, {"verdict": "需核实"}, dict(cycle=2))
+        )
+        for state in [
+            dict(cycle=1),
+            dict(cycle=2, revision_issues=["other"]),
+            dict(cycle=3, questions=[2]),
+        ]:
+            self.assertFalse(revisions.applicable(data, {"verdict": "需核实"}, state))
+        changes = dict(
+            sources={"r_add": dict(path="maths.py", start=2, end=2)},
+            q2=dict(refs={"result": ["r_add"]}),
+            q5=dict(reference="修订结论"),
+        )
+        result, variants = revisions.apply(data, self.files, changes, None)
+        self.assertEqual(original, data)
+        self.assertEqual(variants, {})
+        questions = result["questions"]
+        self.assertEqual(questions[1]["marks"][0]["refs"], ["r_add"])
+        self.assertEqual(questions[4]["reference"], "修订结论")
+        for index in (0, 2, 3):
+            self.assertEqual(questions[index], data["document"]["questions"][index])
+        revised = {**data, "document": result}
+        self.assertTrue(agent.same_prediction_inputs(data, revised))
+        for field in ("skill", "scope", "decision", "kind"):
+            self.assertFalse(
+                agent.same_prediction_inputs(data, {**revised, field: "different"})
+            )
+        result["questions"][0]["checks"][0]["expected"] = [dict(value=9)]
+        self.assertFalse(agent.same_prediction_inputs(data, revised))
+        for bad in (
+            changes,
+            {"first": "越界"},
+            {"sources": changes["sources"]},
+            {"q2": {"checks": []}},
+            {"q2": {"refs": {"invalid": ["src"]}}},
+            {"q2": {"examples": []}},
+            {"q2": {"marks": [{"points": 20}]}},
+            {"sources": {"src": {}}},
+        ):
+            with self.assertRaises(ValueError):
+                revisions.apply(data, self.files, bad, 2)
+        with self.assertRaises(ValueError):
+            revisions.apply(data, self.files, {"fields": {"C1": {}}}, None)
+
+    def test_review_may_replace_an_input_only_with_its_own_answer_and_valid_checks(
+        self,
+    ):
+        patch = dict(
+            body="计算 inc(42)",
+            sample="43",
+            reference="结果为43",
+            marks=self.data["document"]["questions"][2]["marks"],
+            examples=[dict(name="加一", lines=["maths.inc(42) == 43"])],
+        )
+        result, _ = revisions.apply(self.data, self.files, dict(q3=patch), 3)
+        actual = result["questions"][2]["checks"][0]
+        self.assertEqual(actual["expected"], [dict(value=43)])
+        self.assertEqual(actual["key"], "v3")
+        patch["examples"][0]["lines"] = ["eval('42') == 42"]
+        with self.assertRaises(Parts):
+            revisions.apply(self.data, self.files, dict(q3=patch), 3)
 
     def test_setup_and_encoding_failures_are_not_application_exceptions(self):
         from app.grading import python_scenarios as scenarios

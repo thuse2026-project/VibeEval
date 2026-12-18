@@ -10,7 +10,7 @@ import docker
 import httpx
 from fastapi import HTTPException
 
-from app.authoring import examples, jobs, prompts, records, verification
+from app.authoring import examples, jobs, prompts, records, revisions, verification
 from app.authoring.agent import Agent, inputs
 from app.authoring.opencode import MODEL, RunError
 from app.llm.config import LLMSettings
@@ -195,6 +195,7 @@ def compose(agent):
                 notes = notes or data.get("advice")
             if resolved:
                 notes = {**(notes or {}), "source_clarification": resolved}
+            editorial = revisions.applicable(data, notes, subject.checkpoint)
             numbers = examples.targets(data, subject.checkpoint)
             prepared = examples.prepare(agent, numbers) if numbers else None
             if prepared and (notes or {}).get("stage", "").startswith(
@@ -226,6 +227,8 @@ def compose(agent):
                 )
 
             def prepare(row):
+                if editorial:
+                    return revisions.apply(data, subject.files, row, question)
                 row = prompts.question_patch(row, question)
                 if prepared:
                     examples.attach(row, prepared, question)
@@ -249,13 +252,17 @@ def compose(agent):
             result, receipt = agent.ask(
                 "draft",
                 "author",
-                prompts.draft_prompt(
-                    data,
-                    question,
-                    notes,
-                    tests=tests,
-                    targets=targets,
-                    prepared=prepared,
+                (
+                    revisions.request(data, notes, question)
+                    if editorial
+                    else prompts.draft_prompt(
+                        data,
+                        question,
+                        notes,
+                        tests=tests,
+                        targets=targets,
+                        prepared=prepared,
+                    )
                 ),
                 prepare,
                 lambda row: cited(row[0]["sources"]),

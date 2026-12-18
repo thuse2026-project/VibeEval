@@ -566,6 +566,7 @@ def enqueue(db, owner, task, key, body):
     action = body.action
     message = body.message
     replacement = None
+    suggestion = None
     if body.discussion_id:
         from app.authoring.dialogue import accepted
 
@@ -577,7 +578,7 @@ def enqueue(db, owner, task, key, body):
             "请明确确认修改并自动复验",
             422,
         )
-        message, replacement, receipt = accepted(db, draft, owner, body)
+        message, replacement, receipt, suggestion = accepted(db, draft, owner, body)
         if replacement:
             data.update(proposal=replacement, plan_receipt=receipt, advice=None)
     if action == "discuss" or (action == "plan" and data.get("document")):
@@ -761,6 +762,8 @@ def enqueue(db, owner, task, key, body):
             decision["question"] = body.question
         if body.discussion_id:
             decision["discussion_id"] = body.discussion_id
+        if suggestion:
+            decision["suggestion"] = suggestion
         if replacement:
             decision["replanned"] = True
             data.pop("adjustment", None)

@@ -418,6 +418,11 @@ def material(data, files, reference, question, result, *, controls=None, observe
             variants["reference"] = reference or apply_edits(
                 files, allowed, patches["reference"]
             )
+    return finish(data, files, doc, variants)
+
+
+def finish(data, files, doc, variants):
+    """Run every draft-level check on both whole proposals and merged edits."""
     for ref in doc.sources.values():
         ref.verify(files)
     require_coverage(data, doc)
@@ -577,6 +582,12 @@ def active_plan(data):
 
 def context(data):
     scope = data["scope"]
+    decision = data["decision"]
+    if (decision or {}).get("suggestion"):
+        decision = {
+            **decision,
+            "priority": "suggestion 是已同意的实施建议，必须服从考官原话 text 的数量、值和范围，绝不放宽。逐项以 text 为准。",
+        }
     return dict(
         goal=data["goal"],
         kind=data["kind"],
@@ -587,7 +598,7 @@ def context(data):
         preflight=scope.get("preflight"),
         prior_question=data.get("original", {}).get("markdown"),
         proposal=active_plan(data),
-        decision=data["decision"],
+        decision=decision,
         examiner_decisions=requirements(data),
     )
 
@@ -689,6 +700,14 @@ def control_matrix(cases, evidence):
     return records
 
 
+def platform_facts():
+    return {
+        "C1": "平台对固定提交、授权清单和快照重新检查。清单由 scope.files 中每个相对路径映射至其 UTF-8 文件内容的 SHA-256 十六进制值。按路径排序，以 ensure_ascii=True、无额外空格的 JSON UTF-8 序列化后取 SHA-256。清单摘要来自平台，不由作者填写。source.json 可核对来源。不是要求考生计算的内容。",
+        "refs": "每个评分项的 refs 是命题者引用的基线源码依据。需涵盖实际决定行为的行，直接事实或已引用范围能证明的逻辑无需重复引用。以文件真实行号为准。",
+        "evidence_required": "仅编程题冻结问答可要求考生本人操作记录或冻结代码。仓库理解与代码审阅必须为 false，仍必须用 refs 引用源码。不要把考生操作记录与命题依据混为一谈。",
+    }
+
+
 def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
     delivery = phase == "final"
     kind = data["kind"]
@@ -737,6 +756,7 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
         if "topics" not in packet:
             packet["prior_issues_to_fix"] = (data.get("advice") or {}).get("issues", [])
     if delivery:
+        packet["platform_rules"].update(platform_facts())
         document = deepcopy(data["document"])
         draft = Draft.model_validate(document)
 
@@ -804,6 +824,13 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
     )
     return (
         header("独立只读审核 Agent")
+        + (
+            "引用 sources 时须逐一用 read 读取所引用的文件，含非代码文件。不得使用未读文件的证据编号。"
+            "对照 platform_rules、scope.files 及实际读取的行，区分平台校验事实和作者负责的内容。"
+            "只把能指出具体冲突或缺失的事实作为阻断项，建议与偏好在结论中说明，勿要求作者自证平台步骤。"
+            if delivery
+            else ""
+        )
         + instructions
         + "考官决定按时间排序，decision 是当前要求，明确的变更优先于旧方案。若有 existing_draft，它是本次修订的旧稿；已要求修正的旧问题不构成无法开始修订的理由。交付复审中若仅某个小问有问题，请标明第几问，使用阿拉伯数字。需要考官取舍时选需考官决定。"
         + "确认时补充的要求覆盖旧方案中的冲突内容，沿用、接受等简短回复不撤销之前的具体决定。考官已批准方案中的默认取舍，未指定的技术细节由作者依源码完善。不要重复征询已确定的条件。仅相互冲突且无法同时满足的目标、需要超出授权边界的取舍交给考官。事实疑点、格式与内容错误应选需核实，指明可执行的修订。"
@@ -1082,6 +1109,7 @@ measured 是固定源码真实运行的逐步观测，planned 是此前作者预
         + specific
         + query
         + schema
+        + "每个 marks.refs 限 1 至 4 项，必须指向决定结论的实际实现，不要只引用导入、入口说明或未覆盖关键分支的行。缺少位置时补 r 前缀证据。文字题的 evidence_required 必须为 false，它指考生本人的操作记录，与命题源码引用无关。"
         + "分值只写在 marks.points，anchor 具体说明得分条件，reference 说明结论、依据及可接受的部分回答，不重复写数字分值。"
         + "平台自动添加阶段标题，first 不重复输出“阶段一公开材料”标题。内容简洁完整，整份返回仅 JSON，无伪代码，不使用占位符；公开材料不要直接给出结论。\n"
         + json_text(packet)

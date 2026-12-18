@@ -143,6 +143,30 @@ def inputs(lease):
                 )
                 .limit(1)
             )
+            if (
+                not previous
+                and (checkpoint.get("cycle") or 0) > 1
+                and draft.revision > 1
+            ):
+                # An editorial change may keep the exact same anonymous
+                # prediction prompt. Restrict reuse to the same decision,
+                # source and identical checks. Actual runs and final review
+                # are always fresh, with independent sessions.
+                prior = records.get_snapshot(db, draft, draft.revision - 1)
+                if same_prediction_inputs(prior, data):
+                    previous = db.scalar(
+                        records.recent_runs(lease.task)
+                        .where(
+                            AuthoringRun.creator == lease.owner,
+                            AuthoringRun.item_key == lease.item,
+                            AuthoringRun.revision == draft.revision - 1,
+                            AuthoringRun.digest == digest(prior),
+                            AuthoringRun.action == "validate",
+                            AuthoringRun.status == "done",
+                            AuthoringRun.checkpoint["blind"].is_not(None),
+                        )
+                        .limit(1)
+                    )
             if previous:
                 checkpoint["prior_blind"] = {
                     "job": previous.id,
@@ -187,6 +211,21 @@ def inputs(lease):
                     },
                 }
         return Inputs(data, files, reference, session, checkpoint)
+
+
+def same_prediction_inputs(prior, data):
+    def checks(snapshot):
+        document = snapshot.get("document") or {}
+        return [q.get("checks") for q in document.get("questions", [])]
+
+    return (
+        all(
+            prior.get(k) == data.get(k) and data.get(k)
+            for k in ("skill", "kind", "decision", "scope")
+        )
+        and any(checks(data))
+        and digest(checks(prior)) == digest(checks(data))
+    )
 
 
 def tool_name(action, target, files):

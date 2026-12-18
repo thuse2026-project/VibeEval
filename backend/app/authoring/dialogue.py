@@ -4,6 +4,7 @@ A suggestion never enters the approved brief on its own. Only a separate,
 explicit draft request can promote a sealed suggestion or replacement plan.
 """
 
+import re
 from copy import deepcopy
 
 from pydantic import Field, model_validator
@@ -27,12 +28,30 @@ class Reply(Strict):
         return self
 
 
-def validate(result, doc):
+def explicit_target(message):
+    """An explicit single-question limit must survive the assistant's paraphrase."""
+    matches = re.findall(
+        r"(?:仅|只|单独)\s*(?:需|需要|想|希望)?\s*(?:改|修改|更新|调整|替换|重写|更换|改动|改写|换掉)?\s*(?:第\s*([一二三四五1-5])\s*问|[qQ]([1-5])\b)",
+        message,
+    )
+    numbers = {n if n else q for n, q in matches}
+    if len(numbers) == 1:
+        n = numbers.pop()
+        return int(n) if n.isdigit() else "一二三四五".index(n) + 1
+    return None
+
+
+def validate(result, doc, message=""):
     reply = Reply.model_validate(result)
     if not set(reply.refs) <= doc["sources"].keys():
         raise ValueError("refs 只能使用 document.sources 中的编号")
     if reply.question and reply.question > len(doc["questions"]):
         raise ValueError("修订建议超出已有题号")
+    target = explicit_target(message)
+    if target and reply.change and reply.question != target:
+        raise ValueError(
+            f"考官限定只改第 {target} 问，请同步核对 change 和 question，不能扩大范围"
+        )
     return reply.model_dump(mode="json")
 
 
@@ -125,18 +144,20 @@ def discuss(agent):
         )
         request = prompts.header("命题顾问，仅讨论当前版本") + """
 先回答最新 message。结合具体题干、试考回答、评分细则和所选真实源码，直接给出简明解释和判断。
+除非要求详细展开，优先在 300 字以内答清楚，避免大段重复原题。refs 选择真正支撑结论的实现行，不能只列入口或无关函数。
 recent 是尚未采纳的讨论，不能替代已确认需求。evidence 仅含当前已有的核验记录，空时不能声称验证过。
 明确区分草稿预期、独立预测、固定源码运行结果和审核意见。证据不足要指出。
 普通咨询、质疑和假设讨论只解释，change 和 question 均为 null。明确希望修订时，在 change 中提供一条
 可单独确认执行的具体改稿要求（保留用户的限定，含需同步修改的评分与核验），仅改一问必须用 question 指定题号，
-整题调整用 null。更换命题方向建议先讨论新方案。你无权更改、发布或承诺操作已完成，不替考官确认。
+整题调整用 null。原话中明确的数量、值、分配和排除项必须严格保留，不得扩大成备选范围。建议只说明必要变更。
+更换命题方向建议先讨论新方案。你无权更改、发布或承诺操作已完成，不替考官确认。
 返回 {"answer":"给考官的自然语言回复","refs":["document.sources 的编号"],"change":null,"question":null}。
 """ + prompts.json_text(packet)
         result, receipt = agent.ask(
             "discuss",
             "discuss",
             request,
-            lambda row: validate(row, doc),
+            lambda row: validate(row, doc, turn["message"]),
             lambda row: {doc["sources"][ref]["path"] for ref in row["refs"]},
         )
         turn["reply"] = result
@@ -181,6 +202,11 @@ def accepted(db, draft, owner, body):
     )
     if "reply" in turn:
         records.check(result.get("change"), "普通咨询没有待执行的修改")
-        return result["change"], None, None
+        limit = explicit_target(turn["message"])
+        records.check(
+            not limit or target == limit,
+            "建议与原话的范围不符，请重新讨论或直接指定修订范围",
+        )
+        return turn["message"], None, None, result["change"]
     records.check(result["id"] == body.decision_id, "请明确确认新的方案")
-    return turn["message"], result, receipt
+    return turn["message"], result, receipt, None
