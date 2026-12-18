@@ -212,6 +212,30 @@ class SourceTests(unittest.TestCase):
             prompts.convert_calls(
                 {"steps": [dict(target="len", store="a", expect={"value": 1})]}
             )
+        with self.assertRaisesRegex(ValueError, r"第 2 步.*update.*getitem"):
+            prompts.convert_calls(
+                {
+                    "steps": [
+                        dict(target="dict", store="x"),
+                        dict(target="$x.__setitem__", args=["A", 1]),
+                    ]
+                }
+            )
+        example_calls = dict(
+            key="mapping",
+            name="读写",
+            steps=[
+                dict(target="dict", store="x"),
+                dict(target="$x.update", args=[{"A": 1}], expect={"value": None}),
+                dict(target="getitem", args=[{"$ref": "x"}, "A"], expect={"value": 1}),
+            ],
+        )
+        prompts.convert_calls(example_calls)
+        Scenario.model_validate(example_calls).check_modules(FILES)
+        self.assertEqual(
+            env["observe"](example_calls["steps"]),
+            {"observations": example_calls["expected"]},
+        )
         with self.assertRaises(ValueError):
             prompts.apply_edits(
                 FILES, ["src/math.py"], [dict(path="README.md", find="A", replace="B")]

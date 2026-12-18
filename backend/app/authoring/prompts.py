@@ -461,6 +461,14 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
 SCENARIO = """每条检查写成 {"key":"小写英文或下划线","name":"简洁名称","steps":[{"target":"模块名.构造器","args":[],"store":"x"},{"target":"$x.方法名","args":[1],"expect":{"value":2}}]}。每一步二选一：store 为唯一的英文变量名（中间对象，不检查），或 expect 为 {"value":实际返回的JSON值} 或 {"raised":"异常类名"}（观测结果，不赋值）。每个用例至少一步带 expect，最后一步应有 expect。不得另写 expected 数组。可以有 args 数组与 kwargs 对象，用 {"$ref":"x"} 引用已保存对象，{"$symbol":"模块.类名"} 传入类。只能调仓库内 Python 模块的函数或构造器、已存实例的公开方法（$实例.方法，恰好一个点，不允许多级属性、下划线开头、链式表达式或访问类属性）、len、list、tuple、dict、getitem(值,下标)、type_name(值) 返回 Python 类型短名、hashable(值) 返回布尔。无其他操作。"""
 
 
+MAPPING_CALLS = (
+    "检查步骤禁止调用 __setitem__、__getitem__ 等特殊方法。对映射先核对源码，"
+    '仅当公开 update 与单次写入语义相符时，可逐次使用 {"target":"$x.update","args":[{"A":1}],"expect":{"value":null}}，'
+    '这里假设已确认返回 None。读取用 {"target":"getitem","args":[{"$ref":"x"},"A"],"expect":{"value":1}}。'
+    "每条准备数据的调用也必须有 store 或 expect。不要合并会影响顺序的操作。"
+)
+
+
 def check_calls(case, files):
     """Flag mistakes in proposals without importing or executing a repository."""
     case.check_modules(files)
@@ -497,9 +505,15 @@ def convert_calls(check):
     if "expected" in check:
         return
     outputs = []
-    for step in check["steps"]:
+    for index, step in enumerate(check["steps"], 1):
+        if str(step.get("target", "")).endswith((".__setitem__", ".__getitem__")):
+            raise ValueError(
+                f"第 {index} 步调用了特殊方法，请检查所有用例。" + MAPPING_CALLS
+            )
         if ("store" in step) == ("expect" in step):
-            raise ValueError("每步必须且只能有 store 或 expect")
+            raise ValueError(
+                f"第 {index} 步格式错误，每步必须且只能有 store 或 expect。请逐项检查所有准备数据的步骤。"
+            )
         if "expect" in step:
             outputs.append(step.pop("expect"))
     if not outputs:
@@ -590,6 +604,7 @@ def draft_prompt(data, question, notes=None, *, tests=None):
         query += (
             "文字题针对能运行的关键行为在相应小问增加 checks 数组，优先给至少一条直接检验易错结论的可运行检查，纯静态事实可留空。不要为了凑数用不相干或重复的检查。每问参考内容包括试考作答，不超过 1200 字符。"
             + SCENARIO
+            + MAPPING_CALLS
         )
         if notes and notes.get("stage") == "observe":
             query += (
