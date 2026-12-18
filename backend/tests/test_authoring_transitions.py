@@ -99,6 +99,9 @@ class TransitionTests(unittest.TestCase):
             )
         self.assertEqual(run.call_args.kwargs["worker"], transitions.DRIVER)
         self.assertEqual(traces["label"][0]["after_line"], [[3, "BIG_Sale"]])
+        self.assertEqual(
+            traces["label"][0]["changed_by"], {"3": "word = word.replace('-', '_')"}
+        )
         self.assertEqual(traces["label"][0]["return_line"], 5)
         prompt = prompts.reconcile_prompt(
             [self.case],
@@ -107,7 +110,11 @@ class TransitionTests(unittest.TestCase):
             traces=traces,
         )
         self.assertIn("BIG_Sale", prompt)
+        self.assertNotIn("private_local", prompt)
+        self.assertNotIn("word.replace('.', '_')", prompt)
+        self.assertIn("word.replace('-', '_')", prompt)
         blind = prompts.predict_prompt([self.case])
+        self.assertNotIn("word.replace", blind)
         self.assertNotIn("BIG_Sale", blind)
         self.assertNotIn("big_sale", blind)
         self.assertNotIn("transitions", blind)

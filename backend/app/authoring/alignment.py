@@ -142,13 +142,68 @@ _MUTATION = re.compile(
 )
 
 
+_SUBSTITUTION = re.compile(
+    r"\x60([^\x60\n]{5,150})\x60\s*[\u4e00-\u9fff]{0,6}替换[，,]?\s*"
+    r"(?:把|将)\s*\x60([^\x60\n]{1,96})\x60\s*(?:变为|改为|替换为|变成)\s*\x60([^\x60\n]{1,96})\x60"
+)
+
+
+def _wrong_substitution(text, lines, traces):
+    # Adjacent assignments to the same parameter. Never execute a pattern
+    # from the repository or treat its order alone as evidence of a match.
+    for pattern, before, after in _SUBSTITUTION.findall(text):
+        matching = [row for row in traces if row.get("input") == before]
+        if len(matching) != 1 or not matching[0].get("after_line"):
+            continue
+        row = matching[0]
+        n, actual = row["after_line"][0]
+        if actual != after or not 2 <= n <= len(lines):
+            continue
+        assignment = re.compile(
+            rf"""^\s*{re.escape(row['parameter'])}\s*=\s*re\.sub\(\s*r(["'])([^"']+)\1\s*,"""
+        )
+        earlier = assignment.match(lines[n - 2])
+        changed = assignment.match(lines[n - 1])
+        if earlier and changed and pattern == earlier[2] and pattern != changed[2]:
+            return (
+                f"实测 {before!r} 在第 {n} 行才变成 {after!r}，说明引用的是第 {n-1} 行的模式。"
+                "请依据实际生效的赋值核对题面、答案、试答和评分。"
+            )
+    return None
+
+
+def _group_count(text):
+    # Explicit enumerations such as "两个团队 ...（团队 A）...（团队 B）".
+    for sentence in re.split(r"[。\n；]", text):
+        labels = {}
+        for group, name in re.findall(
+            r"[（(]([\u4e00-\u9fff]{2,6})\s*([A-Z0-9])[)）]", sentence
+        ):
+            labels.setdefault(group, set()).add(name)
+        for group, names in labels.items():
+            claim = re.match(
+                rf"^\s*([两二三四五2-5])(?:个|家|组|种|位){group}", sentence
+            )
+            if not claim or re.search(
+                r"此外|另外|之外|至少|新增|增加|其他|还有|不含", sentence
+            ):
+                continue
+            n = claim[1].replace("两", "二")
+            expected = int(n) if n.isdigit() else "零一二三四五".index(n)
+            if len(names) > expected:
+                return f"同一句写了 {expected} 个{group}，却标出 {'、'.join(sorted(names))}。请按已确认的数量统一题面与输入归属。"
+    return None
+
+
 def _text_conflict(text, lines, traces):
     for clause in re.split(r"[。；\n]", text):
         if re.search(
             r"误以为|误将|错误示例|反例|不得分|若写|如果|假设|并非|而非", clause
         ):
             continue
-        issue = _claim_conflict(clause, lines, traces)
+        issue = _wrong_substitution(clause, lines, traces) or _claim_conflict(
+            clause, lines, traces
+        )
         if issue:
             return issue
     return None
@@ -225,6 +280,9 @@ def explanation_conflicts(document, files, traces):
     lines = files[paths[0]].splitlines() if len(paths) == 1 else []
     problems = {}
     for i, question in enumerate(document["questions"], 1):
+        count_error = _group_count(question.get("body", ""))
+        if count_error:
+            problems[f"q{i}"] = f"第 {i} 问题面 · {count_error}"
         rows = [
             t
             for check in question.get("checks", [])
@@ -241,6 +299,8 @@ def explanation_conflicts(document, files, traces):
                 label = {"sample": "试考作答", "reference": "参考答案"}.get(
                     field, "评分点"
                 )
-                problems[f"q{i}"] = f"第 {i} 问{label} · {issue}"
+                problems[f"q{i}"] = (
+                    problems.get(f"q{i}", "") + f"第 {i} 问{label} · {issue}"
+                )
                 break
     return problems

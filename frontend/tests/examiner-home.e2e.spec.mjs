@@ -434,7 +434,7 @@ test('new studio keeps a certified version during discussion and scopes any acce
     mode: 'observations', results: { checks: [{ key: 'slug', matches: true, actual: [{ value: 'hello_x' }] }] },
     predictions: { slug: [{ value: 'Hello_X' }] },
     transitions: { slug: [{ step: 1, call: 'shop.format', input: 'Hello-X', parameter: 'text',
-      after_line: [[6, 'Hello_X']], return_line: 7, returned: 'hello_x',
+      after_line: [[6, 'Hello_X']], changed_by: { 6: "word = word.replace('-', '_')" }, return_line: 7, returned: 'hello_x',
       table_entry: { line: 4, source: "('-', '_')", position: 2, total: 4 } }] },
     reconciliation: { slug: { basis: '最后整体转小写', citation: { path: 'shop.py', start: 5, end: 9, quote: 'return text.lower()' } } },
   };
@@ -444,6 +444,7 @@ test('new studio keeps a certified version during discussion and scopes any acce
   const trace = page.locator('.studio-trace');
   await expect(trace.locator('summary')).toHaveText('查看调用过程 · 1 次');
   await trace.locator('summary').click();
+  await expect(trace).toContainText("word = word.replace('-', '_')");
   await expect(trace).toContainText('第 6 行后');
   await expect(trace).toContainText('Hello_X');
   await expect(trace).toContainText('第 7 行');

@@ -198,7 +198,8 @@ function Evidence({ proof, content }: { proof: Proof; content: Content }) {
                 <dl className="studio-results">
                   <dt>传入 {row.parameter}</dt><dd><code>{JSON.stringify(row.input)}</code></dd>
                   {row.after_line.map(([line, value], i) => <div className="studio-trace-step" key={i}>
-                    <dt>第 {line} 行后</dt><dd><code>{JSON.stringify(value)}</code></dd>
+                    <dt>第 {line} 行后</dt><dd><code>{JSON.stringify(value)}</code>
+                      {row.changed_by?.[line] && <><br /><code>{row.changed_by[line]}</code></>}</dd>
                   </div>)}
                   {row.table_entry && <><dt>匹配的表项</dt><dd>第 {row.table_entry.line} 行
                     {row.table_entry.position && <> · 表中第 {row.table_entry.position} 项，共 {row.table_entry.total} 项</>}

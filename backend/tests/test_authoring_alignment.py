@@ -127,6 +127,31 @@ PATTERN = r"(alpha|beta)$"
         )
         self.assertFalse(check(row))
 
+    def test_claims_are_bound_to_a_specific_mutation_and_explicit_group_names(self):
+        question = self.document["questions"][0]
+        question["body"] = "两个团队提交 x（团队 A）、y（团队 B）、z（团队 C）。"
+        question["reference"] = (
+            "用 \x60([0-9])\x60 的前瞻替换，把 \x60ABC\x60 变为 \x60abc\x60。"
+        )
+        files = {
+            "shop.py": '    x = re.sub(r"([0-9])", "", x)\n    x = re.sub(r"([A-Z])", lower, x)'
+        }
+        row = dict(input="ABC", parameter="x", after_line=[[2, "abc"]])
+
+        def check(*rows):
+            return alignment.explanation_conflicts(
+                self.document, files, {self.case.key: rows}
+            )
+
+        issue = check(row)["q1"]
+        self.assertIn("A、B、C", issue)
+        self.assertIn("第 2 行", issue)
+        question["body"] = question["body"].replace("团队 C", "团队 B")
+        self.assertFalse(check(row, row))
+        self.assertFalse(check())
+        question["reference"] = question["reference"].replace("[0-9]", "[A-Z]")
+        self.assertFalse(check(row))
+
     def test_read_only_exam_has_no_runtime_requirement(self):
         for body in (
             "请实际执行以下操作",
