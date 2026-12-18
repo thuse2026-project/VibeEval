@@ -110,6 +110,42 @@ def _conflicts(checks, report, predictions, *, before_blind=False):
             yield check, actual, expected_matches, blind_matches
 
 
+def disputed_observations(doc, checkpoint):
+    """Display a rejected check separately from proof, without exposing a model session."""
+    checks = [c for question in doc.questions for c in question.checks]
+    predictions = checkpoint.get("predictions")
+    try:
+        disputes = list(_conflicts(checks, checkpoint.get("observations"), predictions))
+        if not disputes or not all(matched for _, _, matched, _ in disputes):
+            return []
+        repeated = {
+            c.key: actual
+            for c, actual, _ in measured(
+                [v[0] for v in disputes], checkpoint.get("repeat")
+            )
+        }
+        rows = []
+        for c, actual, _, _ in disputes:
+            predicted = predictions[c.key]
+            if (
+                not isinstance(predicted, list)
+                or len(predicted) != len(actual)
+                or scenarios.encode(repeated[c.key]) != scenarios.encode(actual)
+            ):
+                return []
+            rows.append(
+                dict(
+                    key=c.key,
+                    predicted=predicted,
+                    actual=actual,
+                    repeated=repeated[c.key],
+                )
+            )
+        return rows if sources.safe_material(rows) else []
+    except (TypeError, KeyError, ValueError):
+        return []
+
+
 def compare_independent(checks, report, predictions):
     """Blind answers are immutable before revealing proposed marking criteria."""
     for check, *_ in _conflicts(checks, report, predictions):

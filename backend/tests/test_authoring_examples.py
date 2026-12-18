@@ -408,6 +408,32 @@ class PreparedTests(unittest.TestCase):
         self.assertIn(original, prompts.review_prompt(data, "preliminary"))
         examples.cases(data, files, 2, dict(name="查询", lines=["shop.lookup(3) == 3"]))
 
+    def test_scalar_inputs_must_each_be_exercised_even_for_equal_outputs(self):
+        data = self.data
+        files = {"text.py": "def normalize(x): return x.lower()"}
+        one = dict(name="规范化", lines=[["text.normalize('NAME')", "name"]])
+        topic = "给定两个来源的用户名，写出规范化后的结果。"
+        data["proposal"]["outline"][0] = topic
+        with self.assertRaisesRegex(ValueError, "2 个输入"):
+            examples.cases(data, files, 1, one)
+        both = dict(
+            name="比较", lines=[*one["lines"], ["text.normalize('Name')", "name"]]
+        )
+        examples.cases(data, files, 1, both)
+        examples.cases(
+            data,
+            files,
+            1,
+            dict(name="批量", lines=[["text.normalize(['A', 'B'])", ["a", "b"]]]),
+        )
+        for other in (
+            "给定两个用户名，任选其一",
+            "比较两个方法",
+            "给定两个字符串，分隔后一起处理",
+        ):
+            data["proposal"]["outline"][0] = other
+            examples.cases(data, files, 1, one)
+
     def test_coverage_guard_does_not_guess_an_entry_for_an_ambiguous_topic(self):
         files = {"shop.py": "def read_cart(x): pass\ndef write_cart(x): pass"}
         for title in (

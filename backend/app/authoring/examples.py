@@ -171,6 +171,14 @@ def cases(data, files, number, value):
     if problems:
         raise ValueError("。".join(problems))
     constraints.check_examples(data, number, result)
+    if (
+        data.get("kind") == "repository_understanding"
+        and not previous
+        and data.get("proposal")
+    ):
+        outline = prompts.active_plan(data).get("outline") or []
+        if len(outline) >= number:
+            constraints.check_scalar_count(number, outline[number - 1], result)
     prompts.check_topic(data, files, number, result)
     return result
 

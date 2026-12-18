@@ -1329,8 +1329,20 @@ def current(db, draft):
     if snapshot["document"]:
         from app.authoring.compiler import public
 
-        result["preview"] = public(Draft.model_validate(snapshot["document"]))
+        document = Draft.model_validate(snapshot["document"])
+        result["preview"] = public(document)
         if latest and latest.status == "failed" and latest.revision == draft.revision:
+            if (
+                latest.action == "validate"
+                and latest.digest == draft.digest
+                and latest.error_code == "UNRESOLVED_CHECK"
+                and "proof" not in result
+            ):
+                from app.authoring.verification import disputed_observations
+
+                result["disputed_checks"] = disputed_observations(
+                    document, latest.checkpoint
+                )
             if latest.step == "explanation" and latest.digest == draft.digest:
                 result["explanation_issues"] = [
                     {"question": int(key[1]), "message": message}

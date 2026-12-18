@@ -1758,6 +1758,17 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(detail["repair_limit"], 0)
         self.assertNotIn("proof", detail)
         self.assertFalse(detail["job"]["can_resume"])
+        self.assertEqual(
+            detail["disputed_checks"],
+            [
+                dict(
+                    key=case["key"],
+                    predicted=[dict(value=8)],
+                    actual=[dict(value=2)],
+                    repeated=[dict(value=2)],
+                )
+            ],
+        )
 
     def test_reconciliation_cannot_confirm_wrong_values(self):
         _, lease, case = self.start_repairs()
@@ -1771,6 +1782,7 @@ class StudioTests(unittest.TestCase):
         detail = self.client.get(self.q).raise_for_status().json()
         self.assertTrue(detail["job"]["can_resume"])
         self.assertNotIn("proof", detail)
+        self.assertEqual(detail["disputed_checks"][0]["actual"], case["expected"])
         self.client.post(
             self.q + "/runs",
             json=dict(

@@ -163,6 +163,43 @@ def check_examples(data, number, cases):
         require_size(number, rule["input_list_length"], input_sizes(cases), "用例输入")
 
 
+def check_scalar_count(number, topic, cases):
+    """Check the minimum observation count for separately specified scalar inputs.
+
+    Limit this to initial, explicit lists of scalar inputs. Structured data,
+    intermediate results, batch strings and alternatives need human or model review.
+    """
+    match = re.match(
+        r"^\s*(?:给定|给出|分别传入|对比|分别处理)\s*([两二三四五2-5])\s*(?:个|组|条)"
+        r"(?:[\u4e00-\u9fff]{1,6}的)?(?:[\u4e00-\u9fff]{0,6}名(?:称)?|字符串|文本|输入值)(?=[，、。,\s])",
+        topic,
+    )
+    if not match or re.search(
+        r"任选|选择|或|例如|可选|仅|其中一|同一|相同|一起|批量|拼接|合并|分隔|拆分|解析",
+        topic,
+    ):
+        return
+    steps = [step for case in cases for step in case.steps]
+    if not steps or not all(
+        "." in step.target
+        and not step.target.startswith("$")
+        and not step.store
+        and not step.kwargs
+        and len(step.args) == 1
+        and type(step.args[0]) is str
+        and re.fullmatch(r"[\w.-]{1,96}", step.args[0])
+        for step in steps
+    ):
+        return
+    n = match[1].replace("两", "二")
+    required = int(n) if n.isdigit() else _DIGITS.index(n)
+    if len(steps) < required:
+        raise ValueError(
+            f"第 {number} 问提纲指定了 {required} 个输入，但只有 {len(steps)} 个单参数观测。"
+            "请为每个指定输入分别提交观测。两个输入的输出相同也需要分别验证。"
+        )
+
+
 def check_entry(number, topic, files, cases):
     """Only enforce a single named module function in a behavior question.
 
