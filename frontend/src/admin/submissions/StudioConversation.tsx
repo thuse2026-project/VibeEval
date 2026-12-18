@@ -72,10 +72,15 @@ export default function StudioConversation({ item, readOnly, active, events, pen
   const localOnly = item.stage === 'local';
   const failed = item.job?.revision === item.revision && ['paused', 'failed', 'cancelled'].includes(item.job.status);
   const resume = failed && item.job?.can_resume ? item.job : undefined;
+  const formatIssue = resume?.error_code === 'PROPOSAL_FORMAT' && resume.step.startsWith('reconcile');
+  const missing = data.document?.questions.flatMap((q, i) => q.checks?.length === 0 ? [i + 1] : []) ?? [];
   const needsAnswer = (item.proof?.review ?? data.advice)?.verdict === '需考官决定';
   const proposalNeedsScope = proposed && isCode(item.kind) && !data.scope?.writable.length;
   const editable = !published && !localOnly && !readOnly;
   const canCompose = editable && !current && !!data.scope && !proposalNeedsScope;
+  const offerChecks = canCompose && proposed && item.automatic && !needsAnswer && item.kind === 'repository_understanding' &&
+    data.scope?.files.some(p => p.endsWith('.py')) && missing.length > 0 && !message.trim() &&
+    resume?.action === 'validate' && !resume.question;
   const checks = failed ? item.validation_issues ?? [] : [];
   const targets = [...new Set(checks.filter(check => check.revise).map(check => check.question))];
   const retryBlind = checks.length > 0 && !targets.length;
@@ -142,8 +147,10 @@ export default function StudioConversation({ item, readOnly, active, events, pen
       {!current && resume && <section className="studio-recommend" role="status">
         <h3>{resume.status === 'cancelled' ? '任务已暂停' : '进度已保存'}</h3>
         <p>{resume.status === 'cancelled' ? '可以直接继续，也可以在下方修改要求。' :
+          formatIssue ? '两次运行结果一致，独立复核的回复格式有误。已保留当前草稿，可继续核验。' :
           resume.error_code === 'PROPOSAL_FORMAT' ? 'Agent 未能生成完整材料，继续后会重新处理这一步。' : errorText(resume.error_code ?? '')}</p>
         <small>停在「{stepLabel(resume.step)}」 · {data.document ? '已保留上一份草稿' : '已保留确认的方案'}</small>
+        {offerChecks && <p>第 {missing.join('、')} 问还没有可执行用例。选择补齐后，Agent 会保留已有考点，核对初始条件和异常处理，修订整题并逐问实测。</p>}
         {resume.error_code && <details><summary>查看技术详情</summary><small>{resume.error_code}</small>
           {item.feedback && <p className="studio-preline">{item.feedback}</p>}</details>}
       </section>}
@@ -217,7 +224,11 @@ export default function StudioConversation({ item, readOnly, active, events, pen
             {data.document.questions.map((q, i) => <option key={i} value={String(i + 1)}>仅第 {i + 1} 问 · {q.title}</option>)}
           </select>
         </label>}
-        {resume && !message.trim() ? <button className="studio-primary" disabled={busy || resume.error_code === 'BUDGET'}
+        {offerChecks && proposed && <button className="studio-primary" disabled={busy} onClick={() => void run({
+          action: 'draft', confirm: true, auto_repair: true, require_checks: true, decision_id: proposed.id,
+          message: '保留已确认的考点与最新要求，补齐第 ' + missing.join('、') + ' 问的可执行用例，逐问实测。明确初始值、操作顺序、异常发生后是否继续，统一题面、参考答案、试考答案和评分规则。保留已有有效用例。',
+        })}>补齐用例并复验</button>}
+        {resume && !message.trim() ? <button className={offerChecks ? 'studio-text' : 'studio-primary'} disabled={busy || resume.error_code === 'BUDGET'}
           onClick={() => void run({ action: resume.action, resume_id: resume.id })}>按原要求继续</button> : proposed ? <>
           {message.trim() && <button disabled={busy} onClick={() => void compose(false)}>先重新讨论方案</button>}
           <button className="studio-primary"

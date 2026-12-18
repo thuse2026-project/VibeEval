@@ -107,12 +107,38 @@ def json_text(value):
     )
 
 
-def parse(raw):
+def _unique_fields(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("JSON 对象中有重复字段")
+    return dict(pairs)
+
+
+def parse(raw, *, reconciliation=False):
     if raw.startswith("\x60\x60\x60") and raw.endswith("\x60\x60\x60"):
         raw = raw.partition("\n")[2][:-3]
     if not raw or len(raw) > 100_000 or not sources.visible_text(raw):
         raise ValueError("输出为空、过长或包含凭据")
-    data = json.loads(raw)
+    if reconciliation:
+        # A single case sometimes ends one brace early, leaving its outputs
+        # beside it and the final brace unmatched. Never infer missing values.
+        text = raw.strip()
+        data, end = json.JSONDecoder(object_pairs_hook=_unique_fields).raw_decode(text)
+        tail = text[end:].strip()
+        if (
+            isinstance(data, dict)
+            and set(data) == {"case1", "outputs"}
+            and isinstance(data["case1"], dict)
+            and set(data["case1"]) == {"basis", "verdict", "evidence"}
+            and isinstance(data["outputs"], list)
+            and tail in ("", "}")
+        ):
+            data["case1"]["outputs"] = data.pop("outputs")
+        elif tail:
+            raise ValueError(
+                "复核记录后有多余内容。outputs 必须放在对应 case 对象内部。"
+            )
+    else:
+        data = json.loads(raw)
     if (
         not isinstance(data, dict)
         or not sources.safe_material(data)
@@ -267,6 +293,7 @@ def material(data, files, reference, question, result, *, controls=None, observe
             )
     for ref in doc.sources.values():
         ref.verify(files)
+    require_coverage(data, doc)
     for case in (
         doc.tests.criteria
         if doc.coding
@@ -288,6 +315,19 @@ def material(data, files, reference, question, result, *, controls=None, observe
     doc = apply_coding_rules(doc)
     compiler.public(doc)
     return doc.model_dump(mode="json"), variants
+
+
+def require_coverage(data, doc):
+    if doc.kind == "repository_understanding" and (data.get("decision") or {}).get(
+        "require_checks"
+    ):
+        missing = [str(i) for i, q in enumerate(doc.questions, 1) if not q.checks]
+        if missing:
+            raise ValueError(
+                "考官已要求逐问实测，请补齐第 "
+                + "、".join(missing)
+                + " 问的 checks，不能留空。"
+            )
 
 
 def review(result, kind, refs, phase):
@@ -379,7 +419,12 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
             "技术事实仍不明时选需核实；目标冲突或需要改变需求时选需考官决定并给出简短选择。"
         )
     if not delivery and data.get("document"):
-        if question is not None:
+        if question is None and (data.get("decision") or {}).get("require_checks"):
+            packet["existing_draft"] = data["document"]
+            packet["scope_of_change"] = (
+                "逐问补齐和复核可执行用例，保留已有考点及有效检查。题面初始条件或异常处理不清时，在稿件中澄清。"
+            )
+        elif question is not None:
             packet["existing_draft"] = data["document"]
             packet["scope_of_change"] = f"只修订第 {question} 问，保留其余问题和评分。"
         else:
@@ -439,6 +484,14 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
                     "请独立读源码核对每条分歧解释是否成立，结论以实际调用和源码为准。"
                     "若解释牵强、用例未覆盖题意或文字与实测有冲突，不能通过。"
                 )
+        if draft.kind == "repository_understanding":
+            packet["questions_without_checks"] = [
+                i for i, q in enumerate(draft.questions, 1) if not q.checks
+            ]
+            packet["coverage_review"] = (
+                "若考官要求逐问实测，缺少任一小问的对应检查或用例与该问题面不符均不能通过。"
+                "逐问核实初始值、操作次序和异常后的执行路径。未说明捕获异常时不得假定程序会继续。"
+            )
         packet.update(document=document, evidence=evidence)
     instructions = (
         "交付前复审。actual_operations 是从归档测试生成的等义 Python 展示，赋值只执行一次，print 表达式是实际观测，can_hash_without_TypeError 表示 hash 未抛 TypeError。以 document 为本次交付正文。请准确引用有问题的具体原句。检查所有题型项、题面与参考答案逐项一致性、真实验证、评分口径、材料泄露、冻结权限与可答性。平台另行渲染模板，执行打包、试考、考官确认，无需在此重复要求这些下游步骤。"
@@ -590,7 +643,14 @@ def draft_prompt(data, question, notes=None, *, tests=None):
     if tests:
         packet["approved_tests"] = tests
     if kind == "repository_understanding":
-        specific = """探索页给方向不泄露后续题目，五问各 20 分，每问含 2 至 4 个可分开判分的点和可接受等价解释。"""
+        specific = """探索页给方向不泄露后续题目，五问各 20 分，每问含 2 至 4 个可分开判分的点和可接受等价解释。核对每问初始值、执行次序与异常处理。若异常后仍有操作，题面须明确捕获后继续，或说明异常导致中止。"""
+        if (data.get("decision") or {}).get("require_checks"):
+            specific += (
+                "每问必须有针对该问的非空 checks。各独立分支必须分别从指定初始状态建立对象，不能沿用另一分支的操作结果。"
+                "逐项重算旧稿结论，尤其区分已有键更新和新增键。观测最终状态或顺序，不能只核验写入调用的返回值。"
+                "检查器捕获异常后继续，真实题面必须说明相同的处理方式。用例简短，按实际模块路径导入。"
+                "每问的题面、参考答案和试考作答言简意赅，避免重复冗长推导。"
+            )
     elif kind == "code_review":
         specific = """阅读阶段给合同及范围，不泄露缺陷数、触发或根因。第二阶段只有一题，要求结构化报告位置、触发、实际、预期、根因及不确定选项。私有 reference 要把每个发现写全。该小问必须额外提交 findings 数组作为已知问题的满分试考答案，每项形如 {"location":"位置","trigger":"触发条件","actual":"实际","expected":"预期","cause":"根因"}，每项五个字段合计最多 1200 字符。marks 按位置、触发、实际与预期、根因合计 100，重复根因不重复计分，合理新发现允许复核。"""
     else:

@@ -71,7 +71,7 @@ export type Progress = {
   data: { step?: string; tool?: string; target?: string; sample?: string; code?: string; action?: string };
 };
 export type Change = Partial<Form> & { document?: Document; variants?: Variants; transfer?: string; restore?: number };
-export type Action = { resume_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; auto_repair?: boolean };
+export type Action = { resume_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; auto_repair?: boolean; require_checks?: boolean };
 export type Submit = (body: Action) => Promise<boolean>;
 export type Save = (changes: Change) => Promise<boolean>;
 

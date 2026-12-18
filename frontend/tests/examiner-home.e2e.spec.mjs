@@ -166,7 +166,8 @@ test('automatic authoring offers a checkpoint or changed instructions after a pa
       content: { goal: '分析', conversation: [], decision: paused ? { text: '采用当前建议' } : null,
         proposal: { id: 'plan', phases: [], title: '工单队列', suggestion: '按优先级出队',
           summary: '队列行为', question: '是否包含空队列？' },
-        scope: { repository: 'demo', version: '12345678', files: [], writable: [] } } } });
+        document: job.action === 'validate' ? { questions: [{ title: '问一', checks: [] }, { title: '问二', checks: [{}] }] } : null,
+        scope: { repository: 'demo', version: '12345678', files: ['queue.py'], writable: [] } } } });
   });
   await page.goto('/admin/r2/authoring/' + id + '/studio?item=q1');
   await expect(page.locator('.studio-materials')).toContainText('按优先级出队');
@@ -192,6 +193,15 @@ test('automatic authoring offers a checkpoint or changed instructions after a pa
   expect(posts[2]).toMatchObject({ action: 'draft', revision: 3, decision_id: 'plan', confirm: true,
     message: '空队列指定默认值', auto_repair: true });
   expect(posts[2]).not.toHaveProperty('resume_id');
+  Object.assign(job, { action: 'validate', step: 'reconcile_repair_repair', status: 'failed', error_code: 'PROPOSAL_FORMAT' });
+  await page.reload();
+  await expect(page.getByText(/第 1 问还没有可执行用例/)).toBeVisible();
+  await expect(page.getByText(/两次运行结果一致/)).toBeVisible();
+  await page.getByRole('button', { name: '补齐用例并复验' }).click();
+  await expect.poll(() => posts.length).toBe(4);
+  expect(posts[3]).toMatchObject({ action: 'draft', revision: 3, confirm: true, auto_repair: true, require_checks: true });
+  expect(posts[3]).not.toHaveProperty('resume_id');
+  expect(posts[3]).not.toHaveProperty('question');
 });
 
 test('a failed validation can target one wrong question without rewriting a correct blind disagreement', async ({ page }) => {

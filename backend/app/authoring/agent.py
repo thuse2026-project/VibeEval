@@ -270,7 +270,9 @@ class Agent:
 
     def ask(self, step, role, prompt, validate, references=lambda value: ()):
         def checked(trace, tools):
-            result = validate(prompts.parse(trace["result"]))
+            result = validate(
+                prompts.parse(trace["result"], reconciliation=step == "reconcile")
+            )
             require_tools(tools, references(result))
             return result, dict(
                 input_hash=digest(prompt),
@@ -316,4 +318,6 @@ class Agent:
                 return checked(trace, tools)
             except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
                 note = repair_note(exc)
+                if step == "reconcile":
+                    note += " 每个 case 对象内部同时写 verdict、evidence、outputs、basis。先写 outputs，再用 80 至 200 字简要说明 basis，禁止在外层补写 outputs。"
         raise Rejected("PROPOSAL_FORMAT", note)

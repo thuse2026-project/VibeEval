@@ -310,6 +310,37 @@ class SourceTests(unittest.TestCase):
                     {"kind": "bug_fix", "scope": {"writable": ["src/math.py"]}}, wrong
                 )
 
+    def test_single_reconciliation_can_recover_displaced_outputs_only(self):
+        case = Scenario(
+            key="one",
+            name="加一",
+            steps=[dict(target="src.math.increment", args=[1])],
+            expected=[{"value": 2}],
+        )
+        entry = dict(
+            verdict="已解释",
+            evidence=dict(path="src/math.py", start=1, end=2),
+            basis="读取调用实现后确认这里返回输入加一",
+        )
+        raw = json.dumps({"case1": entry, "outputs": [{"value": 3}]})
+        for text in [raw, raw + "}"]:
+            row = prompts.parse(text, reconciliation=True)
+            finding = prompts.reconcile_results([case], FILES, row)["one"]
+            self.assertEqual(finding["outputs"], [{"value": 3}])
+        with self.assertRaises(ValueError):
+            prompts.parse(raw + "}")
+        for bad in (
+            raw + "}}",
+            raw + " extra",
+            raw.replace('"outputs":', '"outputs": [], "outputs":'),
+            json.dumps({"case1": entry, "case2": entry, "outputs": []}) + "}",
+            json.dumps({"case1": dict(entry, outputs=[]), "outputs": []}) + "}",
+        ):
+            with self.assertRaises(ValueError):
+                prompts.parse(bad, reconciliation=True)
+        with self.assertRaises(ValueError):
+            prompts.reconcile_results([case], FILES, {"case1": entry})
+
     def test_blind_evidence_must_reference_retrievable_code_and_anonymous_checks(self):
         case = Scenario(
             key="misleading_name",
@@ -877,6 +908,38 @@ class StudioTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "new request"):
                 writer.ask("preliminary", "preliminary", brief, lambda v: v)
         current.fail("BUDGET")
+
+    def test_explicit_per_question_checks_cannot_be_omitted(self):
+        self.compose_initial(self.confirm_plan())
+        lease = jobs.claim(self.factory)
+        lease.fail("PROPOSAL_FORMAT", "格式错误")
+        data = self.client.get(self.q).json()["content"]
+        action = dict(
+            action="draft",
+            revision=4,
+            request_key=key(),
+            message="逐问核对",
+            confirm=True,
+            decision_id=data["proposal"]["id"],
+            auto_repair=True,
+            require_checks=True,
+        )
+        self.assertEqual(
+            self.client.post(
+                self.q + "/runs", json={**action, "question": 1}
+            ).status_code,
+            422,
+        )
+        self.client.post(self.q + "/runs", json=action).raise_for_status()
+        new = jobs.claim(self.factory)
+        material = agent.inputs(new)
+        self.assertTrue(material.data["decision"]["require_checks"])
+        self.assertIsNone(material.checkpoint["feedback_for_revision"])
+        doc = Draft.model_validate(material.data["document"])
+        with self.assertRaisesRegex(ValueError, "第 1、3、4、5 问"):
+            prompts.require_coverage(material.data, doc)
+        prompts.require_coverage(data, doc)
+        new.fail("BUDGET")
 
     def test_initial_decision_required_stops_chain(self):
         lease = self.confirm_plan()

@@ -17,6 +17,10 @@ from app.grading import python_scenarios as scenarios
 def workspace(material):
     data = material.data
     doc = Draft.model_validate(data["document"])
+    try:
+        prompts.require_coverage(data, doc)
+    except ValueError as exc:
+        raise Rejected("MATERIALS", str(exc)) from None
     if (
         doc.kind != data["kind"]
         or data["proposal"]["id"] != data["decision"]["id"]

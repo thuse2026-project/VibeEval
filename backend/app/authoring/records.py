@@ -115,6 +115,7 @@ class Action(Strict):
     proof_hash: str | None = Field(None, pattern="^[0-9a-f]{64}$")
     confirm: bool = False
     auto_repair: bool = False
+    require_checks: bool = False
     resume_id: str | None = Field(None, pattern=r"^job_[0-9a-f]{32}$")
     question: int | None = Field(None, ge=1, le=5)
 
@@ -531,7 +532,9 @@ def enqueue(db, owner, task, key, body):
     )
     # Preserve request fingerprints from clients predating explicit repair consent.
     excluded = {
-        name for name in ("auto_repair", "resume_id") if not getattr(body, name)
+        name
+        for name in ("auto_repair", "resume_id", "require_checks")
+        if not getattr(body, name)
     }
     fingerprint = digest(body.model_dump(mode="json", exclude=excluded))
     if prior:
@@ -550,6 +553,15 @@ def enqueue(db, owner, task, key, body):
     job_id = "job_" + uuid4().hex
     action = body.action
     check(not body.auto_repair or action == "draft", "请在确认方案或修订时授权", 422)
+    if body.require_checks:
+        check(
+            action == "draft"
+            and not body.resume_id
+            and not body.question
+            and data["kind"] == "repository_understanding",
+            "逐问实测需要确认整道仓库理解题",
+            422,
+        )
     previous = db.scalar(recent_runs(task).where(AuthoringRun.item_key == key).limit(1))
     if body.resume_id:
         check(
@@ -611,6 +623,10 @@ def enqueue(db, owner, task, key, body):
         if (
             previous
             and previous.status == "failed"
+            and not (
+                previous.action == "validate"
+                and previous.error_code == "PROPOSAL_FORMAT"
+            )
             and previous.checkpoint.get("feedback")
         ):
             feedback = {
@@ -671,6 +687,8 @@ def enqueue(db, owner, task, key, body):
         check(
             len(data["conversation"]) < 80, "本题对话已达上限，请整理需求后重新确认范围"
         )
+        if body.require_checks or (data.get("decision") or {}).get("require_checks"):
+            decision["require_checks"] = True
         data["decision"] = decision
         data.pop("preliminary", None)
         data["conversation"].append({"role": "examiner", "text": decision["text"]})
