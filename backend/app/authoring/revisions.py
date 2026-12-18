@@ -15,7 +15,7 @@ def applicable(data, feedback, checkpoint):
         and data["kind"] in ("repository_understanding", "code_review")
         and (
             (feedback or {}).get("verdict") == "需核实"
-            or (feedback or {}).get("stage") in ("permissions", "explanation")
+            or (feedback or {}).get("stage") in ("permissions", "explanation", "trial")
         )
         and ((checkpoint.get("cycle") or 0) > 1 or checkpoint.get("continue_review"))
         and not checkpoint.get("revision_issues")
@@ -92,6 +92,12 @@ def request(data, feedback, question):
         packet["review_cautions"] = cautions
     if feedback.get("transitions"):
         packet["transition_note"] = transitions.INSTRUCTION
+    if feedback.get("contrast"):
+        packet["grading_note"] = (
+            "隔离试考暴露了判分歧义。contrast.probe 中 before 为原文，equivalent 和 mistake 是两种替换，"
+            "先独立核对它们是否真的等价或有误。只对所选评分点补足实质判据、可接受的等价说明及部分分边界。"
+            "不要把试考原文或变体当成给分关键词，不可为了试考通过改分值或泄露答案。"
+        )
     # The prompt's call notation is intentionally not a runnable Scenario.
     packet["required_updates"] = review_targets(data["document"], feedback, question)
     packet["must_change"] = list(required_changes(data["document"], feedback))

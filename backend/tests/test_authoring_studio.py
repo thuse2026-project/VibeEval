@@ -1689,6 +1689,77 @@ class StudioTests(unittest.TestCase):
             )
             self.assertEqual(denied.status_code, 409)
 
+    def test_failed_trial_retains_scores_and_targets_only_the_disputed_criterion(self):
+        _, lease, case = self.start_repairs()
+        self.complete_check(lease, case, "通过", [])
+        row = self.client.get(self.q).raise_for_status().json()
+        body = dict(
+            request_key=key(),
+            action="release",
+            revision=row["revision"],
+            proof_hash=row["proof"]["hash"],
+            confirm=True,
+        )
+        with patch.object(records, "releases_enabled", return_value=True):
+            self.client.post(self.q + "/runs", json=body).raise_for_status()
+            publish = jobs.claim(self.factory)
+            publish.step("grading", sample="mistake")
+            contrast = dict(
+                criterion="q2.result",
+                maximum=20,
+                probe=row["proof"]["verification"]["contrast"],
+            )
+            trials = [
+                dict(
+                    sample=name,
+                    answers_hash=name,
+                    total=total,
+                    scores={"q2.result": score},
+                )
+                for name, total, score in zip(
+                    trial.TEXT_SAMPLES,
+                    [100, 20, 0, 100, 100],
+                    [20, 0, 0, 20, 20],
+                    strict=True,
+                )
+            ]
+            with self.assertRaises(jobs.Rejected) as caught:
+                trial.discriminate(publish, trials, contrast)
+            exc = caught.exception
+            self.assertEqual(exc.code, "TRIAL_CONTRAST")
+            publish.fail(exc.code, exc.feedback, repair=True)
+            failed = self.client.get(self.q).raise_for_status().json()
+            self.assertEqual(failed["stage"], "draft")
+            self.assertEqual(failed["repair_limit"], 3)
+            self.assertNotIn("proof", failed)
+            self.assertIn("第 2 问第 1 个评分点", failed["feedback"])
+            self.assertIn("关键误解得 20 分", failed["feedback"])
+            self.assertIsNone(jobs.claim(self.factory))
+            retry = dict(
+                action="draft",
+                decision_id=row["content"]["proposal"]["id"],
+                confirm=True,
+                auto_repair=True,
+                revision=row["revision"],
+                request_key=key(),
+            )
+            self.assertEqual(
+                self.client.post(
+                    self.q + "/runs", json={**retry, "question": 3}
+                ).status_code,
+                422,
+            )
+            self.client.post(self.q + "/runs", json=retry).raise_for_status()
+            next_job = jobs.claim(self.factory)
+            checkpoint = agent.inputs(next_job).checkpoint
+            self.assertTrue(checkpoint["continue_review"])
+            self.assertEqual(checkpoint["limit_question"], 2)
+            self.assertEqual(
+                checkpoint["feedback_for_revision"]["contrast"]["scores"]["mistake"], 20
+            )
+            self.assertNotIn("trial_result", checkpoint)
+            self.assertIsNone(checkpoint["proof_hash"])
+
     def discussion(
         self, message, *, action="discuss", result=None, cancel=False, fail=False
     ):

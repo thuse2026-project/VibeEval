@@ -569,6 +569,30 @@ def retire(resources, sid, version):
         row.sandbox_id, row.status = None, "frozen"
 
 
+def discriminate(lease, trials, contrast):
+    """Only compare completed, locked trial submissions on the chosen point."""
+    ensure(
+        trials[0]["total"] > trials[1]["total"] > trials[2]["total"],
+        "三份试卷的得分区分度",
+    )
+    criterion = contrast["criterion"]
+    check = dict(
+        criterion=criterion, maximum=contrast["maximum"], digest=digest(contrast)
+    )
+    if distinguished(trials, check):
+        return check
+    probe = contrast["probe"]
+    scores = {t["sample"]: t["scores"][criterion] for t in trials}
+    lease.save(contrast_failure=dict(**check, probe=probe, scores=scores))
+    raise Rejected(
+        "TRIAL_CONTRAST",
+        f"第 {probe['question'][1:]} 问第 {probe['mark'][1:]} 个评分点满分 {check['maximum']} 分。"
+        f"试考中参考答案得 {scores['reference']} 分，等义表达得 {scores['equivalent']} 分，"
+        f"关键误解得 {scores['mistake']} 分。前两份应在该点评满分，第三份应扣分。"
+        "请结合源码核对评分条件和试答表述，保留考点和分值，修订后重新验证。",
+    )
+
+
 def run(lease, compiled, manifest, fingerprint, files, changes, contrast=None):
     username = "trial_" + uuid4().hex[:20]
     secret = secrets.token_urlsafe(32)
@@ -637,25 +661,7 @@ def run(lease, compiled, manifest, fingerprint, files, changes, contrast=None):
                     client.close()
                     if sid:
                         retire(app.state.stage_resources, sid, version)
-        discrimination = None
-        if contrast:
-            ensure(
-                trials[0]["total"] > trials[1]["total"] > trials[2]["total"],
-                "三份试卷的得分区分度",
-            )
-            discrimination = dict(
-                criterion=contrast["criterion"],
-                maximum=contrast["maximum"],
-                digest=digest(contrast),
-            )
-            if not distinguished(trials, discrimination):
-                lease.save(contrast_failure=discrimination)
-                raise Rejected(
-                    "TRIAL_CONTRAST",
-                    "试考中等义答案和易错答案未能按预期区分。请调整评分点 "
-                    + contrast["criterion"]
-                    + " 的判分条件后重新验证。",
-                )
+        discrimination = discriminate(lease, trials, contrast) if contrast else None
         return seal, dict(
             protocol=ADMISSION,
             contrast=discrimination,

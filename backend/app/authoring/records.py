@@ -533,6 +533,18 @@ def edit_feedback(evidence):
 
 def technical_feedback(job):
     checkpoint = job.checkpoint
+    if (
+        job.action == "release"
+        and job.error_code == "TRIAL_CONTRAST"
+        and checkpoint.get("contrast_failure")
+    ):
+        failure = checkpoint["contrast_failure"]
+        return dict(
+            stage="trial",
+            issues=[checkpoint["feedback"]],
+            conflicts={failure["probe"]["question"]: checkpoint["feedback"]},
+            contrast=failure,
+        )
     if job.step == "explanation" and checkpoint.get("explanation_conflicts"):
         return dict(
             stage=job.step,
@@ -551,6 +563,20 @@ def can_repair(db, draft, data, last):
         return bool(proof and proof.evidence["public"]["review"]["verdict"] == "需核实")
     if last.status not in ("failed", "paused", "cancelled"):
         return False
+    if last.action == "release" and last.error_code == "TRIAL_CONTRAST":
+        target = (
+            (last.checkpoint.get("contrast_failure") or {})
+            .get("probe", {})
+            .get("question")
+        )
+        scope = (data.get("decision") or {}).get("question")
+        return bool(
+            last.digest == draft.digest
+            and draft.status == "draft"
+            and target
+            and (not scope or target == f"q{scope}")
+            and last.checkpoint.get("feedback")
+        )
     if last.action == "validate" and last.error_code in CORRECTABLE:
         return bool(last.checkpoint.get("feedback"))
     if (
@@ -728,6 +754,14 @@ def enqueue(db, owner, task, key, body):
             )
             if (data.get("advice") or {}).get("verdict") == "需考官决定":
                 check(bool(message), "请先回答待确认的问题")
+            if not message and previous and previous.error_code == "TRIAL_CONTRAST":
+                number = int(
+                    previous.checkpoint["contrast_failure"]["probe"]["question"][1:]
+                )
+                check(
+                    body.question in (None, number), "请保留试考发现问题的小问范围", 422
+                )
+                body = body.model_copy(update={"question": number})
         if (
             previous
             and previous.status == "failed"
@@ -930,7 +964,7 @@ def enqueue(db, owner, task, key, body):
                 and feedback
                 and (
                     feedback.get("verdict") == "需核实"
-                    or feedback.get("stage") in ("explanation", "permissions")
+                    or feedback.get("stage") in ("explanation", "permissions", "trial")
                 )
                 and data.get("document")
             ),

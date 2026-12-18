@@ -394,7 +394,11 @@ def contrast(doc, audit):
         raise ValueError("必须给出两个不同且均有实际变化的替换文本")
     key = "findings" if q.findings else probe.question
     return dict(
-        answer_id=key, criterion=key + "." + mark.key, maximum=mark.points, **variants
+        answer_id=key,
+        criterion=key + "." + mark.key,
+        maximum=mark.points,
+        probe=probe.model_dump(),
+        **variants,
     )
 
 
