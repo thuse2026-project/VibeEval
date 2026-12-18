@@ -63,6 +63,70 @@ class AlignmentTests(unittest.TestCase):
             mark["anchor"] = line
             self.assertEqual(prompts.delivery_conflicts(self.document), {}, line)
 
+    def test_explicit_prose_claims_are_checked_without_guessing_about_other_calls(self):
+        files = {
+            "shop.py": """def normalize(word):
+    word = word.replace("-", "_")
+    word = word.replace(".", "_")
+    return word.lower()
+PATTERN = r"(alpha|beta)$"
+"""
+        }
+        rows = {
+            self.case.key: [
+                dict(
+                    call="shop.normalize",
+                    input="Alpha-Beta",
+                    parameter="word",
+                    after_line=[[2, "Alpha_Beta"]],
+                    return_line=4,
+                )
+            ]
+        }
+
+        def check(text, traces=rows):
+            self.document["questions"][0]["reference"] = text
+            return alignment.explanation_conflicts(self.document, files, traces)
+
+        self.assertIn("实际为 C", check("`ABC` 的末位 `B`")["q1"])
+        self.assertIn("正则", check("第 5 行规则 `(alpha|beta)s$`")["q1"])
+        claim = "`normalize('Alpha-Beta')` 由第 3 行把两段分开"
+        self.assertIn("没有记录", check(claim)["q1"])
+        self.assertFalse(check(claim, {}))
+        for line in (
+            "误将 `ABC` 的末位 `B` 作为结论不得分",
+            "第 5 行规则 `(alpha|beta)$`",
+            claim.replace("3", "2"),
+            claim.replace("Alpha-Beta", "Alpha.Beta"),
+            claim.replace("把", "没有把"),
+        ):
+            self.assertFalse(check(line), line)
+
+    def test_literal_claim_distinguishes_stored_return_from_intermediate_assignment(
+        self,
+    ):
+        q = self.document["questions"][0]
+        q["reference"] = "结论：`normalize('Alpha-Beta')` 返回 `Alpha_Beta`"
+        row = dict(
+            call="shop.normalize",
+            input="Alpha-Beta",
+            single_input=True,
+            returned="alpha_beta",
+        )
+
+        def check(*rows):
+            return alignment.explanation_conflicts(
+                self.document, {}, {self.case.key: rows}
+            )
+
+        self.assertIn("最终返回值", check(row)["q1"])
+        self.assertFalse(check(row, row))
+        self.assertFalse(check(dict(row, single_input=False)))
+        q["reference"] = (
+            "中间值为 `Alpha_Beta`，`normalize('Alpha-Beta')` 返回 `alpha_beta`"
+        )
+        self.assertFalse(check(row))
+
     def test_read_only_exam_has_no_runtime_requirement(self):
         for body in (
             "请实际执行以下操作",

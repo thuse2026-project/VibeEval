@@ -4,6 +4,7 @@ import time
 
 from app.admin.authoring_package import PackageError, question_version_id, read_package
 from app.authoring import (
+    alignment,
     compiler,
     examples,
     images,
@@ -11,6 +12,7 @@ from app.authoring import (
     records,
     revisions,
     sources,
+    transitions,
     verification,
 )
 from app.authoring.agent import require_tools
@@ -156,7 +158,9 @@ def reconcile(agent, compiled, files, issues, behavior):
     cases, measured, repeat = repeat_checks(
         agent, compiled, files, issues, behavior["results"]
     )
-    prompt = prompts.reconcile_prompt(cases, behavior["predictions"], measured)
+    prompt = prompts.reconcile_prompt(
+        cases, behavior["predictions"], measured, traces=behavior.get("transitions")
+    )
     prior = None
     if behavior["blind"].get("reused_from"):
         prior = prior_resolution(
@@ -292,6 +296,38 @@ def verify_behavior(agent, compiled, files):
         repeat_checks(agent, compiled, files, wrong, report)
         lease.save(before_blind=True)
         raise Rejected("DISAGREEMENT", "\n".join(v["message"] for v in wrong)[:1600])
+    traces = {}
+    if doc.kind == "repository_understanding":
+        prepared = agent.inputs.data.get("preparation") or {}
+        measured = {row["key"]: row["actual"] for row in report["checks"]}
+        if (
+            prepared.get("transition_driver") == digest(transitions.DRIVER)
+            and prepared.get("image") == compiled.spec.image_ref
+        ):
+            # validate() already bound every prepared call to this revision.
+            traces = {
+                k: v
+                for k, v in prepared.get("transitions", {}).items()
+                if k in measured
+                and scenarios.encode(measured[k])
+                == scenarios.encode(prepared["actual"].get(k))
+            }
+        else:
+            traces = transitions.collect(
+                checks,
+                measured,
+                files,
+                compiled.spec.image_ref,
+                agent.cfg.docker_url,
+                lease.check,
+            )
+        conflicts = alignment.explanation_conflicts(
+            doc.model_dump(mode="json"), files, traces
+        )
+        if conflicts:
+            lease.step("explanation")
+            lease.save(explanation_conflicts=conflicts, transitions=traces)
+            raise Rejected("MATERIALS", "\n".join(conflicts.values())[:1600])
     checkpoint = agent.inputs.checkpoint
     prompt = prompts.predict_prompt(checks, retry=bool(checkpoint.get("cycle")))
     prior = prior_prediction(checks, files, prompt, checkpoint.get("prior_blind"))
@@ -323,6 +359,9 @@ def verify_behavior(agent, compiled, files):
         "predictions": predictions,
         "blind": receipt,
     }
+    if traces:
+        behavior["transitions"] = traces
+        behavior["transition_driver"] = digest(transitions.DRIVER)
     if issues:
         reconcile(agent, compiled, files, issues, behavior)
     return behavior
@@ -465,4 +504,11 @@ def validate(agent):
                 if len(numbers) == 1 and "first" not in numbers
                 else None
             )
-            records.follow_up(db, draft, job, "draft", question=target, feedback=review)
+            records.follow_up(
+                db,
+                draft,
+                job,
+                "draft",
+                question=target,
+                feedback=records.edit_feedback(public),
+            )

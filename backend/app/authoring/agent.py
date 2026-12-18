@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 from pydantic import ValidationError
 
 from app.authoring import opencode, prompts, records, sources, verification
-from app.authoring.corrections import DraftParts, Parts
+from app.authoring.corrections import DraftParts, Parts, TitlePart
 from app.authoring.images import files_hash
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import RunError
@@ -596,6 +596,8 @@ class Agent:
                 require_tools(tools, references(result))
                 return sealed(trace, tools, result)
             except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+                if isinstance(exc, TitlePart):
+                    proposal = exc.proposal
                 if isinstance(exc, Parts):
                     parts = exc
                 note = repair_note(exc)

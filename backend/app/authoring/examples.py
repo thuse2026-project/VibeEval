@@ -8,7 +8,14 @@ fresh run, anonymous predictions, and independent review of the written answers.
 import re
 from copy import deepcopy
 
-from app.authoring import call_notation, constraints, images, prompts, verification
+from app.authoring import (
+    call_notation,
+    constraints,
+    images,
+    prompts,
+    transitions,
+    verification,
+)
 from app.authoring.corrections import Parts
 from app.authoring.opencode import RunError
 from app.exam_flow.types import digest
@@ -32,17 +39,50 @@ def targets(data, checkpoint):
     return sorted(required)
 
 
+def modules(files):
+    return {
+        p: p[:-3].replace("/", ".").removesuffix(".__init__")
+        for p in files
+        if p.endswith(".py") and not p.startswith("tests/")
+    }
+
+
+def bind_module(steps, files):
+    """Bind the old notation's literal placeholder only at a single unambiguous entry.
+
+    Do not guess an import, edit arguments or load Python. Run the normal
+    module policy, fixed snapshot execution and approval checks afterwards.
+    """
+    paths = modules(files)
+    if "module" in paths.values():
+        return
+    for step in steps:
+        prefix, _, name = step["target"].rpartition(".")
+        if prefix != "module":
+            continue
+        if len(paths) == 1:
+            path, entry = next(iter(paths.items()))
+            if re.search(rf"^(?:def|class)\s+{re.escape(name)}\b", files[path], re.M):
+                step["target"] = entry + "." + name
+                continue
+        raise ValueError(
+            "请把 module 替换成实际定义该接口的模块名。可选模块为 "
+            + "、".join(sorted(paths.values()))[:320]
+        )
+
+
 def request(data, numbers, *, feedback=None):
     plan = prompts.active_plan(data)
     packet = prompts.context(data)
-    packet["available_modules"] = sorted(
-        {
-            p[:-3].replace("/", ".").removesuffix(".__init__")
-            for p in data["scope"]["files"]
-            if p.endswith(".py") and not p.startswith("tests/")
-        }
-    )
+    available = sorted(set(modules(data["scope"]["files"]).values()))
+    packet["available_modules"] = available
     packet["topics"] = {f"q{i}": plan["outline"][i - 1] for i in numbers}
+    if len(numbers) > 1:
+        packet["grouping"] = (
+            "顶层并列写出 "
+            + "、".join(packet["topics"])
+            + "，按同号考点各给一个对象。禁止把整套用例合成第一问的数组。"
+        )
     if feedback:
         packet["previous_format_problem"] = feedback
         packet["instruction"] = (
@@ -61,22 +101,26 @@ def request(data, numbers, *, feedback=None):
     return (
         prompts.header("命题 Agent 的用例设计环节，独立查源码")
         + prompts.read_manifest(data)
+        + (
+            f"\n本题唯一可用的仓库模块为 {available[0]}，仓库函数调用以 {available[0]}. 开头。\n"
+            if len(available) == 1
+            else ""
+        )
         + """
 现在只设计将被实际执行的最小行为检查，题面和参考答案稍后根据这些完全相同的输入起草。
 严格遵照考官最新限定，不附加难度或旧提案中的扩展考点。previous 仅用于定位旧稿，改变数据时按 decision.text 和 exact_requirements 确定实际数量与值。
 reviewed_scope 是起草前审核对考点的澄清，按其中核实的原意处理提纲偏差，考官原话始终优先。每个操作须符合考官指定的数据类型、调用次数、效果与排除项。
-每问一个短用例，尽量只用一两个核心调用。可以有多步准备及观测。不要穷举无关分支。必须调用至少一个 available_modules 中的真实仓库模块接口，参数用具体、简短、易懂的业务数据。
-多个对照可以在同一条中分别建立独立初始数据。不能用未经定义的变量，不能在用例之间引用对象。
-用简短的 Python 调用记法，平台只提取操作与字面值，不执行文本。语法例子：
-{"q1":{"name":"更新后保留原配置","lines":["cfg = {'count': 2}", "other = module.update(cfg, 3, inplace=False)", "cfg['count'] == 2", "other['count'] == 3"]}}
-每行只能是英文变量首次赋值、调用 == 预期值 或 raises(KeyError, module.get(obj, 'absent'))。最后一行必须为观测。
-字符串用单引号，布尔与空值写 True、False、None。赋值右边可以是调用或字面值。字典键是字符串。
-只支持 JSON 类型的预期值。相同状态的同一变量只观测一次，对照要分别观察不同输入的结果。已保存的变量可用连续下标读取，如 cfg['stores'][0]['count'] == 2。嵌套调用优先拆成多次赋值。
+每问一个短用例，除非考官明确要求或提纲必须的多个操作，每问 1 至 3 个观测即可。不要穷举无关分支。必须调用至少一个 available_modules 中的真实仓库模块接口，参数用具体、简短、易懂的业务数据。
+要求对比多个来源时，每个来源都要有独立输入和观测。不能只验证其中一个。提纲中的输入限定要落实到对应调用。要求给出中间结果时，保存并观测返回值，再用它继续调用。不能用未经定义的变量，不能在用例之间引用对象。
+用简短的 Python 调用记法，平台只提取操作与字面值，不执行文本。
+优先直接写观测，每个观测单独一个两项数组 ["真实模块名.实际函数名('输入')", "预期字符串"]。第一项只写调用表达式，第二项填你推演的最终 JSON 值。不要写等式，不要比较两个变量，不要把表达式当成预期。
+只有必须复用结果时才额外写单个赋值字符串 "x = 实际调用"。首次赋值用单个 =，随后观测已保存的变量可写 ["x", "预期字符串"]。纯语法示例 ["cfg = {'items': [3]}", ["cfg['items'][0]", 3]]，正式用例必须有仓库调用。预期抛异常时才用单个字符串 "raises(异常类名, 真实调用)"。
+调用内字符串用单引号，布尔与空值写 True、False、None。预期值直接填 JSON 类型，布尔和空值为 true、false、null。字典键是字符串。最后一行必须为观测。同一变量只观测一次，多个对照要分别观测不同输入。
 可用 len、list、dict、tuple、getitem、setitem、delitem、hashable、type_name。不要 import、注释、打印或条件循环。
 只能用模块.函数、模块.构造器或已保存实例的单个公开方法，禁止 模块.类.方法、私有成员、属性访问。使用模块名以 available_modules 为准。
 返回顶层恰好含以下编号的对象："""
         + prompts.json_text([f"q{i}" for i in numbers])
-        + """。每个编号的值是 {"name":"检查主题","lines":["操作","调用 == 预期值"]}，key 由平台填写。确需多个独立用例可用数组。
+        + """。每个编号的值是 {"name":"检查主题","lines":[["调用表达式","预期值"]]}，key 由平台填写。
 只调评分或措辞而不变更原场景时，若有 previous 可以在本问写 {"reuse":true} 沿用原检查。不得猜测或伪造实测结果。
 """
         + prompts.json_text(packet)
@@ -111,6 +155,7 @@ def cases(data, files, number, value):
                 if set(row) != {"key", "name", "lines"}:
                     raise ValueError("使用 lines 时不要添加其他格式的调用或预期值")
                 row["steps"] = call_notation.lower(row.pop("lines"))
+                bind_module(row["steps"], files)
             prompts.convert_calls(row)
             case = Scenario.model_validate(row)
             prompts.check_calls(case, files)
@@ -178,6 +223,19 @@ def prepare(agent, numbers):
     def validate(row):
         if set(row) - expected:
             raise ValueError("仅提交指定编号 " + "、".join(sorted(expected)))
+        if len(expected) > 1 and len(row) == 1:
+            only = next(iter(row.values()))
+            if isinstance(only, list) and len(only) > 1:
+                # The order of an unlabelled array is not authoritative. Never
+                # run it as question 1 and then run the same cases again.
+                keys = sorted(expected)
+                raise Parts(
+                    {
+                        k: "多问不能合到一个编号下。按提纲拆分，提交本问独立的 name、lines 对象"
+                        for k in keys
+                    },
+                    {k: (k,) for k in keys},
+                )
         parsed = {}
         errors = {}
         for i in numbers:
@@ -255,6 +313,22 @@ def prepare(agent, numbers):
         driver=digest(DRIVER),
         receipt=receipt,
     )
+    if data["kind"] == "repository_understanding":
+        traces = transitions.collect(
+            [
+                Scenario.model_validate(row)
+                for group in designed.values()
+                for row in group
+            ],
+            observations,
+            files,
+            image,
+            cfg.docker_url,
+            lease.check,
+        )
+        if traces:
+            prepared["transitions"] = traces
+            prepared["transition_driver"] = digest(transitions.DRIVER)
     lease.save(example_digest=digest(prepared))
     return prepared
 
@@ -275,6 +349,11 @@ def packet(prepared):
                     row["expected"], prepared["actual"][row["key"]]
                 ),
                 measured=prepared["actual"][row["key"]],
+                **(
+                    {"transitions": prepared["transitions"][row["key"]]}
+                    if row["key"] in prepared.get("transitions", {})
+                    else {}
+                ),
             )
             for row in items
         ]

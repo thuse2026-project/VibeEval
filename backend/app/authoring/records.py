@@ -5,6 +5,7 @@ these locks while calling a model, building a workspace or running an exam.
 """
 
 import os
+import re
 import time
 from copy import deepcopy
 from typing import Annotated, Literal
@@ -510,6 +511,24 @@ def proof_for(db, draft, role):
     )
 
 
+def edit_feedback(evidence):
+    review = evidence["review"]
+    traces = (evidence.get("behavior") or {}).get("transitions")
+    return {**review, "transitions": traces} if traces else review
+
+
+def technical_feedback(job):
+    checkpoint = job.checkpoint
+    if job.step == "explanation" and checkpoint.get("explanation_conflicts"):
+        return dict(
+            stage=job.step,
+            issues=list(checkpoint["explanation_conflicts"].values()),
+            conflicts=checkpoint["explanation_conflicts"],
+            transitions=checkpoint.get("transitions", {}),
+        )
+    return dict(stage=job.step, issues=[checkpoint["feedback"]])
+
+
 def can_repair(db, draft, data, last):
     if not data.get("document") or not last or last.revision != draft.revision:
         return False
@@ -704,14 +723,11 @@ def enqueue(db, owner, task, key, body):
             )
             and previous.checkpoint.get("feedback")
         ):
-            feedback = {
-                "stage": previous.step,
-                "issues": [previous.checkpoint["feedback"]],
-            }
+            feedback = technical_feedback(previous)
         elif draft.status == "blocked" and (
             proof := proof_for(db, draft, "validation")
         ):
-            feedback = proof.evidence["public"]["review"]
+            feedback = edit_feedback(proof.evidence["public"])
         if feedback and not sources.safe_material(feedback):
             feedback = None
     check(
@@ -898,7 +914,10 @@ def enqueue(db, owner, task, key, body):
                 and body.auto_repair
                 and not message
                 and feedback
-                and feedback.get("verdict") == "需核实"
+                and (
+                    feedback.get("verdict") == "需核实"
+                    or feedback.get("stage") in ("explanation", "permissions")
+                )
                 and data.get("document")
             ),
             proof_hash=body.proof_hash,
@@ -1043,9 +1062,7 @@ def repair_validation(db, draft, job):
     elif job.error_code in CORRECTABLE:
         reason = job.checkpoint.get("feedback")
         if reason and sources.safe_material(reason):
-            follow_up(
-                db, draft, job, "draft", feedback=dict(stage=job.step, issues=[reason])
-            )
+            follow_up(db, draft, job, "draft", feedback=technical_feedback(job))
 
 
 def cancel(db, owner, task, key, jid):
@@ -1314,6 +1331,14 @@ def current(db, draft):
 
         result["preview"] = public(Draft.model_validate(snapshot["document"]))
         if latest and latest.status == "failed" and latest.revision == draft.revision:
+            if latest.step == "explanation" and latest.digest == draft.digest:
+                result["explanation_issues"] = [
+                    {"question": int(key[1]), "message": message}
+                    for key, message in sorted(
+                        latest.checkpoint.get("explanation_conflicts", {}).items()
+                    )
+                    if re.fullmatch(r"q[1-5]", key)
+                ]
             issues = validation_issues(db, draft, snapshot)
             if issues:
                 result["validation_issues"] = [

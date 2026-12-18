@@ -3,7 +3,7 @@
 import re
 from copy import deepcopy
 
-from app.authoring import examples, prompts
+from app.authoring import alignment, examples, prompts, transitions
 from app.authoring.corrections import Parts
 from app.authoring.draft import Draft, Question
 from app.exam_flow.types import digest
@@ -15,7 +15,7 @@ def applicable(data, feedback, checkpoint):
         and data["kind"] in ("repository_understanding", "code_review")
         and (
             (feedback or {}).get("verdict") == "需核实"
-            or (feedback or {}).get("stage") == "permissions"
+            or (feedback or {}).get("stage") in ("permissions", "explanation")
         )
         and ((checkpoint.get("cycle") or 0) > 1 or checkpoint.get("continue_review"))
         and not checkpoint.get("revision_issues")
@@ -32,7 +32,10 @@ def review_targets(document, feedback, question=None):
         for number in numbers:
             if int(number) <= count and (not question or int(number) == question):
                 targets.setdefault(f"q{number}", [])
-    for key, issue in prompts.delivery_conflicts(document).items():
+    for key, issue in {
+        **feedback.get("conflicts", {}),
+        **prompts.delivery_conflicts(document),
+    }.items():
         if not question or key == f"q{question}":
             targets.setdefault(key, []).append(issue)
     return targets
@@ -65,6 +68,8 @@ def request(data, feedback, question):
         ]
     packet = prompts.context(data)
     packet.update(previous=current, feedback=feedback, rules=prompts.platform_facts())
+    if feedback.get("transitions"):
+        packet["transition_note"] = transitions.INSTRUCTION
     # The prompt's call notation is intentionally not a runnable Scenario.
     packet["required_updates"] = review_targets(data["document"], feedback, question)
     scope = (
@@ -83,6 +88,7 @@ def request(data, feedback, question):
 previous 是现稿。只交必要变更，不要重写整份题，未提交的字段及检查会原样保留。修好后平台将进行全量复验与独立复审。
 平台已按确认的范围维护 C2，U2 和 U3 将随题目同步更新，勿提交这些字段。检查 C5 等评分说明，不能把平台实测写成要求或允许考生自行运行。独立预测或复核的理由不属于题稿，勿模仿或修改，平台会重新核验。
 逐问处理 feedback.issues，required_updates 列出不能遗漏的题号及平台补充检查。空列表也要处理该问的审核意见。先核对每个变量经赋值后的真实输入，再说明调用效果与具体命中分支，不要只改结果数字。平台负责运行，文字题只要求考生阅读源码、推演和作答。
+纠正所有受影响的表述，但不要添加未经要求的中间状态、逐字符解读、源码行号或整段正则转录。用简短、准确、足以解释给分依据的事实。区分对当前输入成立与对任意输入成立。引用行号写在 sources，放在 refs 中供核对。
 若整条小问的审核意见均有事实错误，本问完全无需修改，可以交 {"q2":{"keep":{"basis":"保留理由，指出原文、源码或实测中可复核的具体依据","refs":["s1"]}}}。keep 必须单独使用，引用已有证据，交给独立审核再次判断。权限不符必须修正，不接受 keep。
 """
         + scope
@@ -94,7 +100,7 @@ qN 可单独交 refs（已有评分键到引用数组的映射），或交完整
 多问修订的结构为 {"q2":{"reference":"完整内容","sample":"完整内容"},"q3":{"reference":"完整内容"}}。正则或代码中的反斜杠一律转义为双反斜杠。只写有实际变动的字段。
 已有检查由平台保留。除非输入或行为本身错误、无法体现已确认的考点，严禁额外添加用例或重写检查。
 确需替换操作时，必须在该问同时提交完整的 body、reference、marks、sample 或 findings 和 examples 数组。
-examples 每条是 {"name":"检查主题","lines":["cfg = {'count': 2}","module.get(cfg, 'count') == 2"]}，一次仅一个调用，使用真实模块，不要返回 checks。
+examples 每条是 {"name":"检查主题","lines":[["真实仓库调用","字面预期值"]]}，按 previous 中的真实模块名写具体 Python 调用，预期值填 JSON 值，不要返回 checks。
 输出单个变更 JSON 对象，禁止输出 questions 数组。C1、C2、C4 和仓库理解 U2、U3 由平台维护。
 """
         + prompts.json_text(packet)
@@ -178,7 +184,18 @@ def reviewed_patch(data, files, row, question, feedback):
         i = int(key[1:]) - 1
         if doc["questions"][i] == data["document"]["questions"][i]:
             errors[key] = "本问没有实质变更。复核后补交实际修改的字段或有依据的 keep"
-    for key, reason in prompts.delivery_conflicts(doc).items():
+    previous = {c["key"]: c for q in data["document"]["questions"] for c in q["checks"]}
+    traces = {
+        c["key"]: feedback["transitions"][c["key"]]
+        for q in doc["questions"]
+        for c in q["checks"]
+        if c["key"] in feedback.get("transitions", {}) and previous.get(c["key"]) == c
+    }
+    discrepancies = {
+        **alignment.explanation_conflicts(doc, files, traces),
+        **prompts.delivery_conflicts(doc),
+    }
+    for key, reason in discrepancies.items():
         if not question or key == f"q{question}":
             errors[key] = (
                 reason + " 请替换本问完整变更对象。" if key != "first" else reason

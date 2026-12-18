@@ -63,6 +63,12 @@ def path(node):
 
 
 def call(node, names, argument=value):
+    if isinstance(node, ast.Name) and node.id not in names:
+        saved = "、".join(sorted(names)) or "无"
+        raise ValueError(
+            f"变量 {node.id} 未赋值，当前用例已保存的变量为 {saved}。"
+            "首次赋值用单个 =，调用或已保存的变量与字面预期对照才用 =="
+        )
     if isinstance(node, ast.Name) and node.id in names:
         # Read the saved object without coercing its type or invoking methods.
         # The existing driver can do this as a lookup in a one-element list.
@@ -127,6 +133,24 @@ def lower_lookup(node, names, prefix, reserved):
 
 
 def statement(line, names, prefix, reserved, literals, last):
+    if isinstance(line, list):
+        # Separate the observed expression and JSON prediction. Neither part
+        # can refer to the other. Use the exact same restricted AST checks.
+        if (
+            len(line) != 2
+            or not isinstance(line[0], str)
+            or len(line[0]) > 1600
+            or not sources.safe_material(line)
+        ):
+            raise ValueError(
+                "观测写成两项数组，第一项是调用表达式，第二项是预期 JSON 值"
+            )
+        expression, expected = line
+        try:
+            ast.parse(expression.strip(), mode="eval")
+        except (SyntaxError, RecursionError, OverflowError):
+            raise ValueError("只写调用或已定义的变量。不要在数组中赋值") from None
+        line = expression.strip() + " == " + repr(expected)
     if (
         not isinstance(line, str)
         or not 1 <= len(line) <= 1600
@@ -175,7 +199,8 @@ def statement(line, names, prefix, reserved, literals, last):
         if isinstance(expected, ast.Name):
             if expected.id not in literals:
                 raise ValueError(
-                    "右侧必须是确定的字面预期，不能用运行结果作为它自己的答案"
+                    "右侧必须是确定的字面预期，不能用运行结果作为它自己的答案。"
+                    "去掉变量相互比较，分别观测两个变量的具体返回值"
                 )
             planned = literals[expected.id]
         else:
@@ -214,7 +239,8 @@ def lower(lines):
     steps = []
     names = set()
     literals = {}
-    raw = " ".join(s for s in lines if isinstance(s, str) and len(s) <= 1600)
+    expressions = [s[0] if isinstance(s, list) and s else s for s in lines]
+    raw = " ".join(s for s in expressions if isinstance(s, str) and len(s) <= 1600)
     identifiers = set(re.findall(NAME, raw))
     reserved = (f"path{i}" for i in count() if f"path{i}" not in identifiers)
     for index, line in enumerate(lines, 1):

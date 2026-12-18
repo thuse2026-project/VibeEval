@@ -127,6 +127,28 @@ class DraftFormatTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 parse(bad)
 
+    def test_new_title_requires_explicit_short_confirmation_before_validating(self):
+        self.data["document"] = dict(questions=[{"title": "旧甲"}, {"title": "乙"}])
+        raw = trace({}, self.tools)
+        raw["result"] = (
+            '{"q1":{"reference":"说明"},"title":"新甲"},"q2":{"sample":"答复"}}'
+        )
+        self.author.turn = Mock(side_effect=[raw, trace({"q1": "确认甲"}, [])])
+        verify = Mock(side_effect=lambda row: row)
+        result, _ = self.author.ask("draft", "author", "修订", verify)
+        self.assertEqual(
+            result,
+            {"q1": {"reference": "说明", "title": "确认甲"}, "q2": {"sample": "答复"}},
+        )
+        verify.assert_called_once_with(result)
+        self.assertIn('{"q1":"本问最终标题"}', self.author.turn.call_args.args[2])
+        with self.assertRaises(Parts) as due:
+            prompts.parse(raw["result"], drafting=True, question_titles=["旧甲", "乙"])
+        with self.assertRaises(ValueError):
+            due.exception.apply(
+                due.exception.proposal, {"q1": "确认甲", "q2": "顺便改"}
+            )
+
     def test_one_small_repair_preserves_questions_even_after_an_early_brace(self):
         self.row["fields"]["C3"]["refs"] = ["r1"]
         self.row["fields"]["r1"] = dict(value="位置", source="源码", refs=["r1"])

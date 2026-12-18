@@ -41,6 +41,34 @@ def entry(i):
 
 
 class ResponseTests(unittest.TestCase):
+    def test_discussion_explains_failed_recheck_instead_of_the_old_approval(self):
+        from unittest.mock import patch
+
+        draft = Mock(
+            status="draft", revision=7, digest="this", task_id="task", item_key="q1"
+        )
+        db = Mock()
+        last = db.scalar.return_value
+        last.configure_mock(
+            status="failed",
+            revision=7,
+            digest="this",
+            action="validate",
+            step="explanation",
+            error_code="MATERIALS",
+            checkpoint={"feedback": "复核第三问"},
+        )
+        with (
+            patch.object(dialogue, "history", return_value=[]),
+            patch.object(dialogue.records, "proof_for") as proof,
+        ):
+            info = dialogue.context(db, draft)
+            self.assertIsNone(info["evidence"])
+            self.assertEqual(info["interruption"]["feedback"], "复核第三问")
+            proof.assert_not_called()
+            last.digest = "old"
+            self.assertIsNone(dialogue.context(db, draft)["interruption"])
+
     def setUp(self):
         self.checks = [
             Scenario(

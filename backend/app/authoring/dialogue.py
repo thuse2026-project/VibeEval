@@ -82,7 +82,30 @@ def history(db, draft, *, current_only=False):
 
 def context(db, draft):
     recent = history(db, draft, current_only=True)
-    proof = records.proof_for(db, draft, "validation")
+    # The same revision can be checked again. A previously approved report
+    # does not describe the current state if that new attempt has failed.
+    proof = (
+        records.proof_for(db, draft, "validation")
+        if draft.status in ("review", "blocked", "published")
+        else None
+    )
+    latest = db.scalar(records.recent_work(draft.task_id, draft.item_key).limit(1))
+    interruption = None
+    if (
+        latest
+        and latest.revision == draft.revision
+        and latest.digest == draft.digest
+        and latest.status in ("failed", "paused", "cancelled")
+    ):
+        interruption = dict(
+            action=latest.action,
+            step=latest.step,
+            status=latest.status,
+            code=latest.error_code,
+        )
+        note = latest.checkpoint.get("feedback")
+        if isinstance(note, str) and sources.visible_text(note):
+            interruption["feedback"] = note[:1600]
     evidence = None
     if proof and digest(proof.evidence) == proof.evidence_hash:
         public = proof.evidence["public"]
@@ -97,6 +120,7 @@ def context(db, draft):
             for r in recent
         ],
         evidence=evidence,
+        interruption=interruption,
     )
 
 
@@ -129,17 +153,22 @@ def discuss(agent):
             **conversation,
             message=turn["message"],
         )
-        request = prompts.header("命题顾问，仅讨论当前版本") + """
+        request = (
+            prompts.header("命题顾问，仅讨论当前版本")
+            + """
 先回答最新 message。结合具体题干、试考回答、评分细则和所选真实源码，直接给出简明解释和判断。
 除非要求详细展开，优先在 300 字以内答清楚，避免大段重复原题。refs 选择真正支撑结论的实现行，不能只列入口或无关函数。
 recent 是尚未采纳的讨论，不能替代已确认需求。evidence 仅含当前已有的核验记录，空时不能声称验证过。
+interruption 是本版最近一次未完成的操作。问到进度时用考官易懂的话说明当前停在哪里、哪些已保留、能否按原要求继续。只解释反馈，不自行执行或声称已修好。
 明确区分草稿预期、独立预测、固定源码运行结果和审核意见。证据不足要指出。
 普通咨询、质疑和假设讨论只解释，change 和 question 均为 null。明确希望修订时，在 change 中提供一条
 可单独确认执行的具体改稿要求（保留用户的限定，含需同步修改的评分与核验），仅改一问必须用 question 指定题号，
 整题调整用 null。原话中明确的数量、值、分配和排除项必须严格保留，不得扩大成备选范围。建议只说明必要变更。
 更换命题方向建议先讨论新方案。你无权更改、发布或承诺操作已完成，不替考官确认。
 返回 {"answer":"给考官的自然语言回复","refs":["document.sources 的编号"],"change":null,"question":null}。
-""" + prompts.json_text(packet)
+"""
+            + prompts.json_text(packet)
+        )
         result, receipt = agent.ask(
             "discuss",
             "discuss",

@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from app.authoring import examples, jobs, prompts, records, revisions, verification
 from app.authoring.agent import Agent, inputs
+from app.authoring.draft import Draft
 from app.authoring.opencode import MODEL, RunError
 from app.llm.config import LLMSettings
 
@@ -295,7 +296,15 @@ def compose(agent):
                 prepare,
                 lambda row: cited(row[0]["sources"]),
             )
-            data.pop("preparation", None)
+            previous = data.pop("preparation", None)
+            if (
+                editorial
+                and previous
+                and examples.matches(previous, Draft.model_validate(result[0]), agent)
+            ):
+                # Unchanged, still-bound operations keep their original
+                # expectations and source trace. Validation reruns them.
+                prepared = previous
             if editorial and result[2]:
                 receipt["review_responses"] = result[2]
             if prepared:

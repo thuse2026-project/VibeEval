@@ -125,3 +125,122 @@ def marking_conflict(question):
                             "按实际赋值核对题面、参考答案、试考作答与判分依据。"
                         )
     return None
+
+
+_EDGE = re.compile(
+    r"\x60([A-Za-z0-9_]{2,80})\x60\s*的\s*(首|末|第一|最后一)(?:位|个字符|字母|个字母)\s*(?:是|为)?\s*\x60([A-Za-z0-9_])\x60"
+)
+_PATTERN = re.compile(
+    r"第\s*(\d{1,5})\s*行(?:的)?(?:规则|正则(?:表达式)?)?\s*(?:是|为)?\s*\x60([^\x60\n]{5,180}\$)\x60"
+)
+_DIRECT = re.compile(
+    r"\x60([A-Za-z][\w.]*)\(['\x22]([^\x22'\n\x60]{1,96})['\x22]\)\x60"
+    r"\s*(?:由|在|经|先由|先在)\s*(第[^。；\n]{1,200})"
+)
+_MUTATION = re.compile(
+    r"第\s*(\d{1,5})\s*行(?:把|将|在)([^，。、；\n]{1,56}?)(?:断开|拆开|分开|插入|替换为|替换成|改为|变成|改写为)"
+)
+
+
+def _text_conflict(text, lines, traces):
+    for clause in re.split(r"[。；\n]", text):
+        if re.search(
+            r"误以为|误将|错误示例|反例|不得分|若写|如果|假设|并非|而非", clause
+        ):
+            continue
+        issue = _claim_conflict(clause, lines, traces)
+        if issue:
+            return issue
+    return None
+
+
+def _claim_conflict(text, lines, traces):
+    for call, claimed in _CLAIM.findall(
+        re.sub(r"^(?:结论|答案|输出)[：:]\s*", "", text)
+    ):
+        # Check only direct string literals with a unique, single-input
+        # invocation. Stored intermediate returns are not print positions.
+        found = re.fullmatch(
+            r"""([A-Za-z][\w.]*)\((['"])([^'"\x60\\]{1,96})\2\)""", call
+        )
+        if not found:
+            continue
+        matches = [
+            row
+            for row in traces
+            if row.get("single_input")
+            and "returned" in row
+            and row["input"] == found[3]
+            and found[1] in (row["call"], row["call"].rsplit(".", 1)[-1])
+        ]
+        if len(matches) == 1 and claimed != matches[0]["returned"]:
+            return f"{call} 实际返回 {matches[0]['returned']!r}，说明写成了 {claimed!r}。请区分中间值与最终返回值。"
+    for word, where, letter in _EDGE.findall(text):
+        expected = word[0] if where in ("首", "第一") else word[-1]
+        if expected != letter:
+            return f"文字把 {word} 的{where}位写成 {letter}，实际为 {expected}。请核对字符位置及前后边界。"
+    for number, pattern in _PATTERN.findall(text):
+        n = int(number)
+        if not 1 <= n <= len(lines) or "..." in pattern or "…" in pattern:
+            continue
+        line = lines[n - 1]
+        if (
+            "$" in line
+            and pattern not in line
+            and ("|" in pattern or "[" in pattern)
+            and ("|" in line or "[" in line)
+        ):
+            return f"所引第 {n} 行的正则与固定源码原文不同。请核对实际匹配条件和结果，可用准确的中文说明并引用原文。"
+    for name, arg, claim in _DIRECT.findall(text):
+        matches = [
+            row
+            for row in traces
+            if row["input"] == arg
+            and name in (row["call"], row["call"].rsplit(".", 1)[-1])
+        ]
+        if len(matches) != 1:
+            continue
+        trace = matches[0]
+        for line, description in _MUTATION.findall(claim):
+            n = int(line)
+            if (
+                not 1 <= n <= len(lines)
+                or n >= trace["return_line"]
+                or re.search(r"未|不|无|没有|不会|假设|如果|若", description)
+                or not re.match(
+                    rf"\s*{re.escape(trace['parameter'])}\s*=(?!=)", lines[n - 1]
+                )
+            ):
+                continue
+            if n not in {step[0] for step in trace["after_line"]}:
+                return f"{name} 对 {arg!r} 的额外执行没有记录到第 {n} 行改变参数。请根据实际变更逐项核对说明和试答，不能把未发生的变化写成已发生。"
+    return None
+
+
+def explanation_conflicts(document, files, traces):
+    """Narrow literal checks. Ambiguous sources/claims stay with the reviewer."""
+    if document["kind"] != "repository_understanding":
+        return {}
+    paths = [p for p in files if p.endswith(".py") and not p.startswith("tests/")]
+    lines = files[paths[0]].splitlines() if len(paths) == 1 else []
+    problems = {}
+    for i, question in enumerate(document["questions"], 1):
+        rows = [
+            t
+            for check in question.get("checks", [])
+            for t in traces.get(check["key"], [])
+        ]
+        fields = [
+            ("reference", question.get("reference")),
+            ("sample", question.get("sample")),
+        ]
+        fields.extend(("marks." + m["key"], m["anchor"]) for m in question["marks"])
+        for field, text in fields:
+            issue = _text_conflict(text or "", lines, rows)
+            if issue:
+                label = {"sample": "试考作答", "reference": "参考答案"}.get(
+                    field, "评分点"
+                )
+                problems[f"q{i}"] = f"第 {i} 问{label} · {issue}"
+                break
+    return problems

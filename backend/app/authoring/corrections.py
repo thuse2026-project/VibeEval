@@ -33,6 +33,29 @@ class Parts(ValueError):
         return updated
 
 
+class TitlePart(Parts):
+    """Do not silently attach an unfamiliar top-level title to a question."""
+
+    def __init__(self, proposal, key):
+        self.proposal = proposal
+        self.key = key
+        super().__init__(
+            {key: "标题写到了小问外，需单独确认该问题名"},
+            {key: (key, "title")},
+        )
+
+    def instruction(self):
+        return (
+            f'只返回 {{"{self.key}":"本问最终标题"}}。'
+            "若不需改标题，请填本问原标题。其他修改已保留，勿重发。"
+        )
+
+    def apply(self, original, patch):
+        if not isinstance(patch.get(self.key), str):
+            raise ValueError("只提交题号对应的标题字符串")
+        return super().apply(original, patch)
+
+
 class DraftParts(Parts):
     """Keep the entire draft, except the exact unverified metadata slots."""
 

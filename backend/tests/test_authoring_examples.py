@@ -200,6 +200,48 @@ class PreparedTests(unittest.TestCase):
         self.assertIn("/job/repository/items.py", manifest)
         self.assertNotIn("notice.txt", prompts.read_manifest(self.data))
 
+    def test_paired_calls_keep_literal_values_separate_from_expressions(self):
+        files = {"items.py": "def item(x): return x['key']"}
+
+        def parse(lines):
+            return examples.cases(self.data, files, 1, dict(name="商品", lines=lines))[
+                0
+            ]
+
+        expected = dict(valid=True, items=["a'b", False, None], escaped="1\\2")
+        case = parse(
+            [
+                "cfg = {'key': 3}",
+                ["items.item(cfg)", 3],
+                ["items.item({'key': 'abc'})", expected],
+            ]
+        )
+        self.assertEqual(case.expected, [dict(value=3), dict(value=expected)])
+        self.assertEqual(case.steps[1].args, [{"$ref": "cfg"}])
+        self.assertEqual(
+            parse([["items.item({'key': 4})", 4]]),
+            parse(["items.item({'key': 4}) == 4"]),
+        )
+        for bad in (
+            ["a = items.item(2)", 2],
+            ["items.item(2) == 2", True],
+            ["items.item(2)"],
+            ["unknown", 1],
+            ["os.system('echo')", 1],
+            ["items.item(2)", {"$ref": "x"}],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse([bad])
+
+    def test_misgrouped_questions_are_split_before_any_probe(self):
+        with self.assertRaisesRegex(Parts, "多问不能合到一个编号下") as exc:
+            self.prepare({"q1": list(self.row.values())}, [])
+        self.assertEqual(set(exc.exception.paths), {"q1", "q2"})
+        self.agent.lease.step.assert_not_called()
+        replacement = exc.exception.apply({"q1": list(self.row.values())}, self.row)
+        self.assertEqual(replacement, self.row)
+        self.assertIn("顶层并列写出 q1、q2", examples.request(self.data, [1, 2]))
+
     def test_disappearing_contrast_is_returned_to_the_designer_before_drafting(self):
         row = deepcopy(self.row)
         row["q2"] = dict(
@@ -294,6 +336,33 @@ class PreparedTests(unittest.TestCase):
         self.assertNotIn('"甲"', rendered)
         self.assertIn('"丙"', rendered)
         self.assertEqual(self.data["proposal"]["outline"], list("甲乙丙丁戊"))
+
+    def test_single_entry_can_resolve_an_old_placeholder_without_guessing(self):
+        files = {"shop/__init__.py": "def total(x): return x"}
+        row = dict(name="订单数量", lines=["module.total(3) == 3"])
+        result = examples.cases(self.data, files, 1, row)
+        self.assertEqual(result[0].steps[0].target, "shop.total")
+        self.assertEqual(row["lines"], ["module.total(3) == 3"])
+        for other in (
+            {"shop.py": "def another(x): return x"},
+            {**files, "alt.py": "def total(x): return x"},
+        ):
+            with self.assertRaisesRegex(ValueError, "实际定义"):
+                examples.cases(self.data, other, 1, row)
+        real = examples.cases(
+            self.data, {**files, "module.py": "def total(x): return x"}, 1, row
+        )
+        self.assertEqual(real[0].steps[0].target, "module.total")
+        with self.assertRaisesRegex(ValueError, "price 未赋值.*price_old"):
+            examples.cases(
+                self.data,
+                files,
+                1,
+                dict(name="未赋值", lines=["price_old = shop.total(3)", "price == 3"]),
+            )
+        prompt = examples.request(self.data, [1])
+        self.assertNotIn("module.", prompt)
+        self.assertIn("以 items. 开头", prompt)
 
     def test_verification_option_is_not_a_topic_edit_even_after_old_acknowledgement(
         self,
