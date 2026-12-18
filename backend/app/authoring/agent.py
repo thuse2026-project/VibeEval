@@ -3,7 +3,7 @@
 import json
 import re
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 
 from pydantic import ValidationError
@@ -408,23 +408,38 @@ class Agent:
         if material.session:
             self.sessions["author"] = material.session
 
+    def model_for(self, role):
+        return self.cfg.audit_model if role == "audit" else opencode.MODEL
+
     def turn(self, step, role, prompt):
         lease = self.lease
+        model = self.model_for(role)
+        if model not in opencode.MODELS:
+            raise RunError("MODEL_CONFIGURATION")
         request = digest(prompt)
-        trace = self.journal.setdefault(step, dict(request=request))
-        if trace["request"] != request:
+        trace = self.journal.setdefault(
+            step, dict(request=request, model=model, role=role)
+        )
+        if (
+            trace["request"] != request
+            or trace.get("model", opencode.MODEL) != model
+            or trace.get("role", role) != role
+        ):
             raise RunError("CHECKPOINT_MISMATCH")
         previous = self.sessions.get(role, {})
+        if previous.get("model", opencode.MODEL) != model:
+            previous = {}
         scope = previous.get("scope") or digest(
-            [lease.owner, lease.task, lease.item, lease.id, role]
+            [lease.owner, lease.task, lease.item, lease.id, role, model]
         )
+        scope = trace.get("scope", scope)
         session = trace.get("session") or previous.get("session")
         if session:
-            self.sessions[role] = dict(scope=scope, session=session)
+            self.sessions[role] = dict(scope=scope, session=session, model=model)
         if trace.get("result"):
             return trace
         recover = bool(trace.get("session"))
-        lease.step(step, recover=recover, resume=bool(session))
+        lease.step(step, recover=recover, resume=bool(session), model=model)
         key = digest([lease.id, step])
 
         def note(row):
@@ -447,7 +462,7 @@ class Agent:
         answer = opencode.run_turn(
             self.cfg.engine,
             self.cfg.cli,
-            self.cfg.llm,
+            replace(self.cfg.llm, model=model),
             scope=scope,
             files=self.files,
             source=self.source,
@@ -457,13 +472,13 @@ class Agent:
             recover=recover,
             notify=note,
             check=lease.check,
-            reserve=lease.reserve,
+            reserve=lambda size, limit: lease.reserve(size, limit, model=model),
             usage=lease.meter,
             timeout=self.cfg.timeout,
         )
         if not sources.visible_text(answer.text) or len(answer.text) > 100000:
             raise RunError("UNSAFE_OUTPUT")
-        self.sessions[role] = dict(scope=scope, session=answer.session)
+        self.sessions[role] = dict(scope=scope, session=answer.session, model=model)
         trace.update(
             result=answer.text,
             tools=[
@@ -476,6 +491,7 @@ class Agent:
     def ask(self, step, role, prompt, validate, references=lambda value: ()):
         def sealed(trace, tools, result):
             return result, dict(
+                model=trace.get("model", opencode.MODEL),
                 input_hash=digest(prompt),
                 output_hash=digest(result),
                 session_hash=digest([trace["scope"], trace["session"]]),

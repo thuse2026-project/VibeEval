@@ -233,12 +233,39 @@ def statement(line, names, prefix, reserved, literals, last):
     raise ValueError("观测请写 调用 == 预期值，或 raises(异常类名, 调用)")
 
 
+def operation(item):
+    """Lower an explicit operation through the same restricted AST as legacy lines."""
+    if not isinstance(item, dict):
+        return item
+    expr = item.get("call")
+    if not isinstance(expr, str) or not expr.strip() or len(expr) > 1600:
+        raise ValueError("call 只能填写一个短表达式")
+    if set(item) == {"call", "expect"}:
+        return [expr, item["expect"]]
+    for field in ("let", "raises"):
+        if set(item) == {"call", field}:
+            symbol = item[field]
+            if not isinstance(symbol, str) or not re.fullmatch(NAME, symbol):
+                raise ValueError(field + " 需要单个英文标识符")
+            if field == "let":
+                return f"{symbol} = {expr}"
+            return f"raises({symbol}, {expr})"
+    raise ValueError("call 必须配一个 let、expect 或 raises")
+
+
 def lower(lines):
     if not isinstance(lines, list) or not 1 <= len(lines) <= 32:
         raise ValueError("lines 应为 1 至 32 条简短操作")
     steps = []
     names = set()
     literals = {}
+    normalized = []
+    for i, entry in enumerate(lines, 1):
+        try:
+            normalized.append(operation(entry))
+        except ValueError as exc:
+            raise ValueError(f"第 {i} 条操作的{exc}") from None
+    lines = normalized
     expressions = [s[0] if isinstance(s, list) and s else s for s in lines]
     raw = " ".join(s for s in expressions if isinstance(s, str) and len(s) <= 1600)
     identifiers = set(re.findall(NAME, raw))

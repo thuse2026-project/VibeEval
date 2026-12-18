@@ -11,12 +11,94 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from app.authoring import guest
+from app.authoring import agent, call_notation, guest, prompts
 from app.authoring import opencode as oc
 from app.authoring.skill import KIT_FILES, skill_files
+from app.llm.config import LLMSettings
 
 
 class RelayTests(unittest.TestCase):
+    def test_role_selection_is_worker_owned_and_rejects_stale_or_wrong_models(self):
+        pro = "deepseek-v4-pro"
+        self.assertEqual(list(oc.policy(pro)["providers"]["deepseek"]["models"]), [pro])
+        with self.assertRaisesRegex(oc.RunError, "MODEL_CONFIGURATION"):
+            oc.policy("other")
+        cfg = SimpleNamespace(
+            audit_model=pro, llm=LLMSettings("http://localhost", "x", oc.MODEL)
+        )
+        member = agent.Agent(
+            Mock(),
+            cfg,
+            agent.Inputs(
+                {
+                    "scope": {"repository": "example/demo", "version": "abc"},
+                    "model": "other",
+                },
+                {"main.py": "x"},
+                {},
+                {},
+                {},
+            ),
+        )
+        self.assertEqual(member.model_for("audit"), pro)
+        self.assertEqual(member.model_for("author"), oc.MODEL)
+        member.journal["audit"] = {
+            "model": oc.MODEL,
+            "request": agent.digest("test"),
+            "role": "audit",
+        }
+        with self.assertRaisesRegex(oc.RunError, "CHECKPOINT_MISMATCH"):
+            member.turn("audit", "audit", "test")
+        with patch.object(oc.httpx, "Client") as client:
+            response = Mock(status_code=200)
+            client.return_value.__enter__.return_value.stream.return_value.__enter__.return_value = (
+                response
+            )
+            response.iter_lines.return_value = ['data: {"model":"deepseek-v4-pro"}']
+            with self.assertRaisesRegex(oc.RunError, "MODEL_MISMATCH"):
+                oc.relay(
+                    cfg.llm,
+                    Mock(),
+                    dict(model=oc.MODEL, stream=True, messages=[]),
+                    Mock(),
+                    Mock(),
+                )
+
+    def test_explicit_operations_and_single_line_citations_preserve_limits(self):
+        self.assertEqual(
+            call_notation.lower(
+                [
+                    {"let": "x", "call": "shop.new()"},
+                    {"expect": False, "call": "x.available()"},
+                    {"raises": "ValueError", "call": "x.get(0)"},
+                ]
+            ),
+            call_notation.lower(
+                [
+                    "x = shop.new()",
+                    ["x.available()", False],
+                    "raises(ValueError, x.get(0))",
+                ]
+            ),
+        )
+        for item in [
+            {"let": "x", "call": "shop.new()", "expect": 0},
+            {"let": "x; exit()", "call": "shop.new()"},
+            {"call": "x = shop.new()", "expect": 0},
+            {"call": "shop.new()"},
+        ]:
+            with self.assertRaisesRegex(ValueError, "第 1 条操作"):
+                call_notation.lower([item])
+        source = {"main.py": "line one\nline two"}
+        ref = prompts.Quote.model_validate({"path": "main.py", "line": 2}).locate(
+            source
+        )
+        self.assertEqual((ref.start, ref.end, ref.quote), (2, 2, "line two"))
+        with self.assertRaises(ValueError):
+            prompts.Quote.model_validate({"path": "main.py", "line": 2, "end": 3})
+        with self.assertRaises(ValueError):
+            prompts.Quote.model_validate({"path": "main.py", "line": 3}).locate(source)
+
     def test_immutable_input_archive_and_path_rules(self):
         paths = skill_files()
         self.assertEqual(len(paths), 5)

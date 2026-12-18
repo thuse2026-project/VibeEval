@@ -17,7 +17,7 @@ from app.authoring import (
 from app.authoring.agent import require_tools
 from app.authoring.draft import Draft
 from app.authoring.jobs import Rejected
-from app.authoring.opencode import RunError
+from app.authoring.opencode import MODEL, RunError
 from app.db.models import AuthoringProof
 from app.exam_flow.types import digest
 from app.grading import python_scenarios as scenarios
@@ -119,6 +119,7 @@ def prior_resolution(cases, files, prompt, prior, blind, image, measured):
         receipt = prior["receipt"]
         if (
             not prior["job"]
+            or receipt.get("model", MODEL) != MODEL
             or prior["job"] != blind.get("reused_from")
             or prior["image"] != image
             or not receipt["session_hash"]
@@ -219,7 +220,11 @@ def prior_prediction(checks, files, prompt, prior):
         return None
     try:
         receipt = prior["receipt"]
-        if not receipt["session_hash"] or receipt["input_hash"] != digest(prompt):
+        if (
+            not receipt["session_hash"]
+            or receipt["input_hash"] != digest(prompt)
+            or receipt.get("model", MODEL) != MODEL
+        ):
             return None
         row = {
             f"case{i}": {

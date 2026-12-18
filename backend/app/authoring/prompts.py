@@ -36,6 +36,15 @@ class Quote(Strict):
     start: int | None = Field(None, ge=1)
     end: int | None = Field(None, ge=1)
 
+    @model_validator(mode="before")
+    @classmethod
+    def one_line(cls, value):
+        # A single exact line is a complete citation. Never guess either
+        # endpoint of an invalid range or shorten the author's selection.
+        if isinstance(value, dict) and set(value) == {"path", "line"}:
+            return dict(path=value["path"], start=value["line"], end=value["line"])
+        return value
+
     def locate(self, files):
         text = "\n".join(files.get(self.path, "").splitlines())
         if self.start and self.end:
@@ -1891,6 +1900,6 @@ def predict_prompt(checks, *, retry=False):
         "同一对象的多个数据结构可能不同步，不能假定代码会修复未更新的字段。依据中要指出关键写入和读取位置，批量返回须保持输入顺序和重复项。"
         "只对 print 记结果，赋值不输出。逐项检查集合与数组中所有元素。结果保留原始数据类型，不转成字符串。"
         + extra
-        + """\n按编号返回一个 JSON 对象，例如 {"case1":{"evidence":{"path":"文件路径","start":1,"end":5},"outputs":[{"value":1}],"basis":"决定返回值的具体代码行为"}}。每条引文最多 80 行。basis 仅概括可复查的源码事实，建议 50 至 160 字符，最多 1600 字符，不写逐步推理过程。若某行抛出异常，该项只用 raised 写异常类名，捕获后继续下一条调用。每个编号只对应自己的输入。\n\n"""
+        + """\n按编号返回一个 JSON 对象，例如 {"case1":{"outputs":[{"value":1}],"evidence":{"path":"文件路径","line":5},"basis":"决定返回值的具体代码行为"}}。line 只选最关键的单行，涉及多个函数时在 basis 里补充其他行号。basis 仅概括可复查的源码事实，建议 50 至 160 字符，最多 1600 字符，不写逐步推理过程。若某行抛出异常，该项只用 raised 写异常类名，捕获后继续下一条调用。每个编号只对应自己的输入。\n\n"""
         + "\n\n".join(snippets)
     )

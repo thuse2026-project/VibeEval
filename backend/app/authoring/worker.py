@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from app.authoring import examples, jobs, prompts, records, revisions, verification
 from app.authoring.agent import Agent, inputs
 from app.authoring.draft import Draft
-from app.authoring.opencode import MODEL, RunError
+from app.authoring.opencode import MODEL, MODELS, RunError
 from app.llm.config import LLMSettings
 
 
@@ -27,6 +27,7 @@ class Settings:
     llm: LLMSettings
     budget: jobs.Budget
     timeout: int = 600
+    audit_model: str = MODEL
 
 
 def model_settings():
@@ -61,6 +62,9 @@ def configured():
     if not records.enabled():
         raise RunError("DISABLED")
     llm = model_settings()
+    audit_model = os.getenv("VIBEEVAL_AUTHORING_AUDIT_MODEL", MODEL)
+    if audit_model not in MODELS:
+        raise RunError("MODEL_CONFIGURATION")
     base = os.getenv("VIBEEVAL_AUTHORING_BASE_IMAGE", "")
     cli = os.getenv("VIBEEVAL_AUTHORING_CLI_IMAGE", "")
     if any(not re.fullmatch("sha256:[0-9a-f]{64}", image) for image in (cli, base)):
@@ -80,7 +84,16 @@ def configured():
             cleanup.callback(engine.close)
             return engine
 
-        yield Settings(client(agent_url), client(url), url, cli, base, llm, budget)
+        yield Settings(
+            client(agent_url),
+            client(url),
+            url,
+            cli,
+            base,
+            llm,
+            budget,
+            audit_model=audit_model,
+        )
 
 
 def cited(refs):

@@ -27,6 +27,7 @@ from app.exam_flow.types import digest
 
 NAME = "vibeeval-question-authoring"
 MODEL = "deepseek-flash"
+MODELS = {MODEL: "DeepSeek Flash", "deepseek-v4-pro": "DeepSeek Pro"}
 GUEST = Path(__file__).with_name("guest.py")
 LIMIT = 2 * 1024 * 1024
 
@@ -39,7 +40,9 @@ class RunError(Exception):
         self.code = code
 
 
-def policy():
+def policy(model=MODEL):
+    if model not in MODELS:
+        raise RunError("MODEL_CONFIGURATION")
     return {
         "permissions": [
             dict(action="*", resource="*", effect="deny"),
@@ -55,18 +58,18 @@ def policy():
         "providers": {
             "deepseek": {
                 "settings": {"baseURL": "http://127.0.0.1:4097/v1"},
-                "models": {MODEL: {"name": "DeepSeek Flash"}},
+                "models": {model: {"name": MODELS[model]}},
             }
         },
     }
 
 
-def job_tree(files, source):
+def job_tree(files, source, model=MODEL):
     mapping = {
         ".agents/skills/" + NAME + "/" + name: data
         for name, data in skill_files().items()
     }
-    mapping["opencode.json"] = json.dumps(policy()).encode()
+    mapping["opencode.json"] = json.dumps(policy(model)).encode()
     mapping["source.json"] = json.dumps(source, ensure_ascii=False).encode()
     if (
         not files
@@ -167,13 +170,13 @@ def reap(engine, image, scope, source):
 
 
 @contextmanager
-def isolated(engine, image, scope, files, source):
+def isolated(engine, image, scope, files, source, model=MODEL):
     if (
         not re.fullmatch("sha256:[0-9a-f]{64}", image)
         or engine.images.get(image).id != image
     ):
         raise RunError("IMAGE_MISMATCH")
-    tree = job_tree(files, source)
+    tree = job_tree(files, source, model)
     key = digest([scope, image, skill_digest(), source])
     labels = {"vibeeval.authoring": key}
     state_name = "vbe-oc-" + key
@@ -283,7 +286,11 @@ class Answer:
 
 
 def relay(settings, channel, payload, usage, reserve, *, retry=True):
-    if payload.get("model") != MODEL or settings.model != MODEL or not settings.api_key:
+    if (
+        settings.model not in MODELS
+        or payload.get("model") != settings.model
+        or not settings.api_key
+    ):
         raise RunError("MODEL_CONFIGURATION")
     if not payload.get("stream") or not isinstance(payload.get("messages"), list):
         raise RunError("MODEL_PROTOCOL")
@@ -331,6 +338,8 @@ def relay(settings, channel, payload, usage, reserve, *, retry=True):
                     raise RunError("MODEL_SIZE")
                 if line.startswith("data:") and line[5:].strip() != "[DONE]":
                     part = json.loads(line[5:])
+                    if part.get("model") and part["model"] != settings.model:
+                        raise RunError("MODEL_MISMATCH")
                     if part.get("usage"):
                         meter = part["usage"]
                 channel.send(chunk=base64.b64encode((line + "\n").encode()).decode())
@@ -378,9 +387,12 @@ def run_turn(
         check()
 
     guard()
-    with isolated(engine, image, scope, files, source) as connection:
+    model = settings.model if settings is not None else MODEL
+    with isolated(engine, image, scope, files, source, model) as connection:
         channel = Channel(connection, guard)
-        channel.send(prompt=prompt, key=key, session=session, recover=recover)
+        channel.send(
+            prompt=prompt, key=key, session=session, recover=recover, model=model
+        )
         ready = False
         current = None
         while True:

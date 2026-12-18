@@ -148,9 +148,12 @@ def messages(api, base):
 
 
 def turn(api, job):
+    selected = job.get("model", MODEL)
+    if selected not in (MODEL, "deepseek-v4-pro"):
+        raise ValueError("unexpected model")
     sid = job.get("session")
     if not sid:
-        model = dict(providerID="deepseek", id=MODEL, variant="none")
+        model = dict(providerID="deepseek", id=selected, variant="none")
         sid = api("session", dict(title="VibeEval", agent="build", model=model))[
             "data"
         ]["id"]
@@ -198,7 +201,7 @@ def turn(api, job):
                 break
             if msg["type"] != "assistant":
                 continue
-            if msg["model"]["id"] != MODEL:
+            if msg["model"]["id"] != selected:
                 raise ValueError("unexpected model")
             for part in reversed(msg["content"]):
                 if part["type"] == "text" and not answer:
