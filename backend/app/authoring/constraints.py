@@ -12,6 +12,30 @@ _QUESTION = r"(?:第\s*([一二三四五1-5])\s*(?:小问|问|小题)|[qQ]([1-5]
 _LIMIT = r"(?<![不非])(?:只|仅|单独)\s*(?:需要|需|想|希望)?\s*(?:修改|更新|调整|替换|重写|更换|改动|改写|换掉|改|调)?\s*"
 _MARKS = r"(?:的)?(?:评分(?:标准|规则|细则|点)?|判分(?:标准|规则|细则)?|给分(?:标准|点)?|分值|分配比例|分数)"
 
+_EVERY = r"(?:逐问|每一?小?问|(?<![第0-9])[五5]小?问|全部小?问|所有小?问)"
+_RUN = r"(?:实测|实际(?:执行|运行)|跑一遍|可执行(?:验证)?用例)"
+_COVERAGE = re.compile(_EVERY + r"[^，,。；;！？\n]{0,24}?" + _RUN)
+
+
+def all_checks_requested(*messages):
+    """Recognize only explicit universal requests, not questions or options.
+
+    A later static exception leaves coverage to the updated proposal. Do not
+    remove checks already bound to an approved revision.
+    """
+    required = False
+    for message in messages:
+        for phrase in re.findall(r"[^，,。；;！？?\n]+[？?]?", message):
+            if phrase.endswith(("?", "？")):
+                continue
+            if "静态" in phrase and not re.search("不允许|不能|不要|不用", phrase):
+                required = False
+            if _COVERAGE.search(phrase) and not re.search(r"第\s*[5五]小?问", phrase):
+                required = not re.search(
+                    r"不|无须|无需|可选|是否|能否|如果|或|建议|尽量", phrase
+                )
+    return required
+
 
 def scoped_target(message):
     """Narrow only an explicit, single-question instruction."""

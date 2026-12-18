@@ -103,6 +103,10 @@ class PreparedTests(unittest.TestCase):
     def test_repeat_and_author_acknowledgement_do_not_certify_a_draft(self):
         seq = [[dict(value=x)] for x in (4, 9, 9)]
         prepared = self.prepare(self.row, seq)
+        self.data["decision"]["require_checks"] = True
+        prompt = prompts.draft_prompt(self.data, None, prepared=prepared)
+        self.assertIn("本轮不得返回 checks", prompt)
+        self.assertNotIn("每问必须有针对该问的非空 checks", prompt)
         self.assertEqual(prepared["repeat"], {"q2_case1": seq[1]})
         self.assertEqual(examples.packet(prepared)["q2"][0]["planned"], [dict(value=4)])
         self.assertEqual(
@@ -241,6 +245,103 @@ class PreparedTests(unittest.TestCase):
         self.assertNotIn('"甲"', rendered)
         self.assertIn('"丙"', rendered)
         self.assertEqual(self.data["proposal"]["outline"], list("甲乙丙丁戊"))
+
+    def test_review_sees_what_changed_and_clarifies_the_examples(self):
+        data = self.data
+        data["decision"].update(id="approved", amend=True, text="只保留后一项")
+        data["amendment_outline"] = ["扩容或插入", *list("乙丙丁戊")]
+        data["adjustment"] = dict(outline=["错误地保留了扩容", *list("乙丙丁戊")])
+        request = prompts.review_prompt(data, "preliminary")
+        for text in (
+            "扩容或插入",
+            "错误地保留了扩容",
+            "只保留后一项",
+            "original_outline",
+        ):
+            self.assertIn(text, request)
+        data["preliminary"] = dict(
+            verdict="通过", decision="approved", conclusion="按原意保留插入"
+        )
+        self.assertIn("按原意保留插入", examples.request(data, [1]))
+        data["preliminary"]["decision"] = "earlier"
+        self.assertNotIn("按原意保留插入", examples.request(data, [1]))
+        data["decision"]["question"] = 1
+        self.assertNotIn("扩容或插入", prompts.review_prompt(data, "preliminary"))
+
+    def test_repair_only_the_missing_or_invalid_source_table(self):
+        data = self.data
+        data["scope"]["selected_hash"] = "x"
+        plan = dict(
+            kind=data["kind"],
+            title="读取",
+            summary="读取参数",
+            suggestion="查值",
+            audience="初学者",
+            difficulty="入门",
+            outline=list("甲乙丙丁戊"),
+        )
+        sources = dict(s1=dict(path="items.py", start=1, end=1))
+        files = self.agent.inputs.files
+        for row in (
+            plan,
+            {**plan, "sources": {}},
+            {**plan, "sources": {"s1": dict(path="missing", start=1, end=2)}},
+        ):
+            with self.subTest(row=row), self.assertRaises(Parts) as fault:
+                prompts.plan(data, files, row, online=True)
+            self.assertEqual(fault.exception.paths, {"sources": ("sources",)})
+            with self.assertRaises(ValueError):
+                fault.exception.apply(
+                    row, dict(sources=sources, outline=list("甲乙丙丁戊"))
+                )
+            patched = fault.exception.apply(row, dict(sources=sources))
+            proposal = prompts.plan(data, files, patched, online=True)
+            self.assertEqual(proposal["outline"], plan["outline"])
+            self.assertEqual(proposal["sources"]["s1"]["quote"], files["items.py"])
+        with self.assertRaises(ValueError) as extra:
+            prompts.plan(data, files, dict(**plan, bypass=True), online=True)
+        self.assertNotIsInstance(extra.exception, Parts)
+
+    def test_explicit_execution_cannot_turn_into_a_static_exception(self):
+        text = "五问都请你在固定源码上跑一遍。"
+        for message in (
+            text,
+            "每一问都需要真实的可执行验证用例",
+            "全部小问都要实际执行",
+            "逐问实测",
+        ):
+            self.assertTrue(constraints.all_checks_requested(message), message)
+        for message in (
+            "不要求逐问实测",
+            "第五问实测",
+            "只要求第 5 问实际运行",
+            "每问都实测吗？",
+            "每问可选实测",
+            "能否逐问实测",
+            "只实测第一问",
+        ):
+            self.assertFalse(constraints.all_checks_requested(message), message)
+        self.assertFalse(constraints.all_checks_requested(text, "第 3 问改成静态分析"))
+        data = self.data
+        data["scope"]["selected_hash"] = "x"
+        data["conversation"] = [{"role": "examiner", "text": text}]
+        row = dict(
+            kind=data["kind"],
+            title="读取",
+            summary="读取参数",
+            suggestion="查值",
+            audience="初学者",
+            difficulty="入门",
+            outline=list("甲乙丙丁戊"),
+            sources={"s1": dict(path="items.py", start=1, end=1)},
+            static={"3": "静态阅读即可"},
+        )
+        with self.assertRaises(Parts) as exc:
+            prompts.plan(data, self.agent.inputs.files, row, online=True)
+        self.assertEqual(set(exc.exception.paths), {"static", "outline"})
+        patched = exc.exception.apply(row, dict(outline=list("甲乙新丁戊"), static={}))
+        approved = prompts.plan(data, self.agent.inputs.files, patched, online=True)
+        self.assertEqual(approved["check_questions"], [1, 2, 3, 4, 5])
 
 
 class CallNotationTests(unittest.TestCase):

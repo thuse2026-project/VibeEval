@@ -109,6 +109,9 @@ def compose(agent):
         )
         data.pop("control_receipts", None)
         data.pop("previous_plan", None)
+        data.pop("adjustment", None)
+        data.pop("adjustment_receipt", None)
+        data.pop("amendment_outline", None)
         data.pop("preliminary", None)
         data.pop("author_receipt", None)
         data["conversation"].append(

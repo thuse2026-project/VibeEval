@@ -910,12 +910,13 @@ class StudioTests(unittest.TestCase):
             request_key=key(),
             confirm=True,
             decision_id=old["proposal"]["id"],
-            message="第五问改为负数",
+            message="第五问改为负数，逐问实测",
             auto_repair=True,
         )
         self.client.post(self.q + "/runs", json=changed).raise_for_status()
         new = jobs.claim(self.factory)
         self.assertEqual(agent.inputs(new).data["decision"]["text"], changed["message"])
+        self.assertTrue(agent.inputs(new).data["decision"]["require_checks"])
         with self.assertRaises(jobs.Stale):
             initial.save(test=True)
         new.fail("MODEL_UNAVAILABLE")
@@ -931,6 +932,33 @@ class StudioTests(unittest.TestCase):
         body = dict(action="draft", revision=4, request_key=key(), resume_id=new.id)
         self.client.post(self.q + "/runs", json=body).raise_for_status()
         self.assertEqual(jobs.claim(self.factory).revision, 4)
+
+    def test_new_plan_clears_the_previous_amendment_without_losing_its_context(self):
+        self.create()
+        with self.factory.begin() as db:
+            draft = records.get_draft(db, self.task, "q1")
+            data = records.get_snapshot(db, draft)
+            data.update(
+                proposal={"title": "尝试", "outline": list("甲乙丙丁戊")},
+                adjustment={"outline": list("新乙丙丁戊")},
+                amendment_outline=list("甲乙丙丁戊"),
+                adjustment_receipt={"session_hash": "old"},
+            )
+            records.save_revision(
+                db, draft, data, "blocked", "decision", write_key=key()
+            )
+        self.client.post(
+            self.q + "/runs",
+            json=dict(
+                action="plan", revision=2, request_key=key(), message="换个考点再讨论"
+            ),
+        ).raise_for_status()
+        data = agent.inputs(jobs.claim(self.factory)).data
+        self.assertEqual(prompts.active_plan(data)["outline"], list("新乙丙丁戊"))
+        for name in ("adjustment", "amendment_outline", "adjustment_receipt"):
+            self.assertNotIn(name, data)
+        data["proposal"] = {"outline": list("春夏秋冬季")}
+        self.assertEqual(prompts.active_plan(data)["outline"], list("春夏秋冬季"))
 
     def test_resume_rechecks_only_completed_matching_preliminary_evidence(self):
         initial = self.confirm_plan()

@@ -716,7 +716,14 @@ def enqueue(db, owner, task, key, body):
             "本题对话已达上限，请整理需求后重新确认范围",
         )
         if data.get("proposal"):
-            data["previous_plan"] = data["proposal"]
+            data["previous_plan"] = {
+                **data["proposal"],
+                **(data.get("adjustment") or {}),
+            }
+        # A replacement proposal gets its own outline and receipt. Carry
+        # earlier instructions as context, never as an overlay on the result.
+        for name in ("adjustment", "adjustment_receipt", "amendment_outline"):
+            data.pop(name, None)
         data.update(
             decision=None, proposal=None, document=None, variants={}, advice=None
         )
@@ -765,7 +772,16 @@ def enqueue(db, owner, task, key, body):
         check(
             len(data["conversation"]) < 80, "本题对话已达上限，请整理需求后重新确认范围"
         )
-        if body.require_checks or (data.get("decision") or {}).get("require_checks"):
+        if (
+            body.require_checks
+            or (data.get("decision") or {}).get("require_checks")
+            or (
+                not body.question
+                and data["kind"] == "repository_understanding"
+                and any(preflight.editable(p) for p in data["scope"]["files"])
+                and constraints.all_checks_requested(message)
+            )
+        ):
             decision["require_checks"] = True
         if "check_questions" in data["proposal"]:
             decision["check_questions"] = list(data["proposal"]["check_questions"])
@@ -780,6 +796,7 @@ def enqueue(db, owner, task, key, body):
             decision["discussion_id"] = body.discussion_id
         if suggestion:
             decision["suggestion"] = suggestion
+        data.pop("amendment_outline", None)
         if replacement:
             decision["replanned"] = True
             data.pop("adjustment", None)
@@ -788,6 +805,10 @@ def enqueue(db, owner, task, key, body):
             draft.session = {}
         elif message and data["proposal"].get("outline"):
             decision["amend"] = True
+            if not body.question:
+                data["amendment_outline"] = list(
+                    (data.get("adjustment") or data["proposal"])["outline"]
+                )
         data["decision"] = decision
         data.pop("preliminary", None)
         data["conversation"].append(

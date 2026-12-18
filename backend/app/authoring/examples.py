@@ -42,6 +42,13 @@ def request(data, numbers):
         }
     )
     packet["topics"] = {f"q{i}": plan["outline"][i - 1] for i in numbers}
+    review = data.get("preliminary") or {}
+    if (
+        review.get("verdict") == "通过"
+        and review.get("decision") == data["decision"].get("id")
+        and review.get("conclusion")
+    ):
+        packet["reviewed_scope"] = review["conclusion"]
     if data.get("document") and data["decision"].get("question"):
         packet["previous"] = data["document"]["questions"][numbers[0] - 1]
     return (
@@ -50,6 +57,7 @@ def request(data, numbers):
         + """
 现在只设计将被实际执行的最小行为检查，题面和参考答案稍后根据这些完全相同的输入起草。
 严格遵照考官最新限定，不附加难度或旧提案中的扩展考点。previous 仅用于定位旧稿，改变数据时按 decision.text 和 exact_requirements 确定实际数量与值。
+reviewed_scope 是起草前审核对考点的澄清，按其中核实的原意处理提纲偏差，考官原话始终优先。每个操作须符合考官指定的数据类型、调用次数、效果与排除项。
 每问一个短用例，尽量只用一两个核心调用，
 可以有多步准备及观测。必须调用至少一个 available_modules 中的真实仓库模块接口，参数用具体、简短、易懂的业务数据。
 多个对照可以在同一条中分别建立独立初始数据。不能用未经定义的变量，不能在用例之间引用对象。
