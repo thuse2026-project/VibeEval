@@ -45,6 +45,14 @@ class PaperBindingError(ValueError):
         super().__init__(f"{code}: {field}")
         self.code, self.field = code, field
 
+    @property
+    def failed(self):
+        return self.code in {
+            "MATERIAL_MISMATCH",
+            "VERSION_CONFLICT",
+            "GRADING_UNAVAILABLE",
+        }
+
 
 def require_match(condition, field):
     if not condition:
@@ -91,7 +99,7 @@ def resolve_bound_versions(db, visible_ready_ids):
     return result
 
 
-def _approved_materials(app, key):
+def _published_materials(app, key):
     definition = getattr(app.state, "datasette_definition", None)
     resources = app.state.stage_resources
     stage = (
@@ -114,10 +122,6 @@ def _approved_materials(app, key):
         questions = provider.published_questions(
             stage.task_version, stage.phases[1].question_ref
         )
-        source = json.loads(os.environ["VIBEEVAL_DATASETTE_PAPER_SOURCES"])[
-            stage.task_version
-        ]
-        repo, commit = source["repository_id"], source["source_commit"]
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise PaperBindingError("RELEASE_UNAVAILABLE", "workspace") from exc
     if (
@@ -129,7 +133,25 @@ def _approved_materials(app, key):
         )
     ):
         raise PaperBindingError("RELEASE_UNAVAILABLE", "candidate")
-    return stage, spec, repo, commit, task, questions
+    return stage, spec, task, questions
+
+
+def _approved_materials(app, key):
+    stage, spec, task, questions = _published_materials(app, key)
+    try:
+        source = json.loads(os.environ["VIBEEVAL_DATASETTE_PAPER_SOURCES"])[
+            stage.task_version
+        ]
+        return (
+            stage,
+            spec,
+            source["repository_id"],
+            source["source_commit"],
+            task,
+            questions,
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PaperBindingError("RELEASE_UNAVAILABLE", "source.commit") from exc
 
 
 def _test_methods(sources):
@@ -160,6 +182,8 @@ def _check_facet_cap(objective, public_module):
 def _objective_for(stage_key, spec, task):
     public_module = f"{stage_key}-public.py"
     private_module = f"{stage_key}-private.py"
+    if not os.getenv("VIBEEVAL_DATASETTE_GRADING_BUNDLE"):
+        raise PaperBindingError("RELEASE_UNAVAILABLE", "grading")
     try:
         objective = load_rule(
             os.environ["VIBEEVAL_DATASETTE_GRADING_BUNDLE"],
@@ -190,9 +214,10 @@ def _objective_for(stage_key, spec, task):
             raise ValueError("inconsistent grading resources")
         if stage_key == "facet-pagination":
             _check_facet_cap(objective, public_module)
+    except OSError as exc:
+        raise PaperBindingError("RELEASE_UNAVAILABLE", "grading") from exc
     except (
         KeyError,
-        OSError,
         ValueError,
         TypeError,
         AttributeError,
@@ -238,6 +263,82 @@ def bind_datasette_version(db, app, imported: DatasetteImport) -> PaperStageDefi
         data.public_test_sha256 == objective["modules"][f"{stage.key}-public.py"],
         "candidate.public_test",
     )
+    metadata = data.model_dump(
+        include={
+            "question_version_id",
+            "title",
+            "kind",
+            "repository_id",
+            "source_commit",
+        }
+    )
+    return _archive_code(
+        db, app, stage, spec, task, questions, objective, metadata, fingerprint
+    )
+
+
+def bind_release(db, app, kind, *, version=None, title=None, package=None):
+    """Pin a trusted release snapshot independently of any upstream Git identity."""
+    key = DATASETTE_STAGES[kind]
+    stage, spec, task, questions = _published_materials(app, key)
+    objective = _objective_for(key, spec, task)
+    snapshot = "sha256:" + digest(
+        {
+            path: hashlib.sha256(content.encode()).hexdigest()
+            for path, content in objective["baseline"].items()
+        }
+    )
+    if package is not None:
+        require_match(package["source"] == snapshot, "source.commit")
+        if reference := package.get("reference"):
+            require_match(reference.repository_id == "datasette", "source.repository")
+            require_match(
+                sorted(reference.files) == sorted(spec.files), "workspace.files"
+            )
+            require_match(
+                sorted(reference.writable) == sorted(spec.writable),
+                "workspace.writable",
+            )
+            require_match(
+                reference.grading_profile == objective["rule_version"],
+                "grading.profile",
+            )
+        require_match(
+            package["task"] == task.body.replace("\r\n", "\n"), "candidate.task"
+        )
+        require_match(
+            package["interview"]
+            == tuple(q.body.replace("\r\n", "\n") for q in questions),
+            "candidate.interview",
+        )
+        require_match(
+            package["test"] == objective["modules"][key + "-public.py"],
+            "candidate.public_test",
+        )
+    metadata = {
+        "kind": kind,
+        "repository_id": "datasette",
+        "source_commit": snapshot,
+        "title": title or stage.title,
+    }
+    return _archive_code(
+        db, app, stage, spec, task, questions, objective, metadata, version=version
+    )
+
+
+def _archive_code(
+    db,
+    app,
+    stage,
+    spec,
+    task,
+    questions,
+    objective,
+    metadata,
+    fingerprint=None,
+    *,
+    version=None,
+):
     answers = [q.model_dump(mode="json") for q in questions]
     marking = PaperRule(
         questions_sha256=digest(answers),
@@ -254,6 +355,20 @@ def bind_datasette_version(db, app, imported: DatasetteImport) -> PaperStageDefi
             for key, c in criteria.items()
         ),
     )
+    if fingerprint is None:
+        fingerprint = digest(
+            [
+                stage.model_dump(mode="json"),
+                spec.model_dump(mode="json"),
+                metadata,
+                task.model_dump(mode="json"),
+                marking.fingerprint,
+            ]
+        )
+        metadata["question_version_id"] = version or "release-" + fingerprint
+        previous = existing_binding(db, metadata["question_version_id"], fingerprint)
+        if previous is not None:
+            return previous
     return save_binding(
         db,
         app,
@@ -264,15 +379,7 @@ def bind_datasette_version(db, app, imported: DatasetteImport) -> PaperStageDefi
             stage.phases[0].key: [task.model_dump(mode="json")],
             stage.phases[1].key: answers,
         },
-        metadata=data.model_dump(
-            include={
-                "question_version_id",
-                "title",
-                "kind",
-                "repository_id",
-                "source_commit",
-            }
-        ),
+        metadata=metadata,
         fingerprint=fingerprint,
         objective=objective,
         test_profile="datasette_unittest_v1",

@@ -173,7 +173,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
     }
     const label = importNotice(result, source);
     if (result.binding_status === 'failed') setError(label + '，资源绑定失败。请核对导入记录。');
-    else setNotice(label + (result.selectable ? '，可以组卷。' : '，待绑定资源。'));
+    else setNotice(label + (result.selectable ? '，可以组卷。' : '，请查看校验结果。'));
     if (uploadInput.current) uploadInput.current.value = '';
     setFileName('');
   }

@@ -28,7 +28,7 @@
 .question-title[aria-expanded=true] svg, .chosen-question[open] svg { transform: rotate(180deg); }
 .bank-repo, .bank-kind { color: var(--muted); }
 .bank-status[data-status=failed], .bank-issue[data-failed=true] { color: var(--danger); }
-.bank-status[data-status=validating], .bank-issue { color: var(--warning); }
+.bank-status[data-status=fixed_only], .bank-status[data-status=validating], .bank-issue { color: var(--warning); }
 .bank-add { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .bank-add small { font-size: var(--text-12); }
 .bank-add .text-action { white-space: nowrap; margin-right: -7px; }

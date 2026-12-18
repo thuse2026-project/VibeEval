@@ -11,7 +11,12 @@ from sqlalchemy import select
 
 from app.admin import authoring
 from app.admin.authoring_package import VERSION_PREFIX, question_version_id
-from app.admin.paper_binding import resolve_bound_versions
+from app.admin.paper_binding import (
+    DATASETTE_STAGES,
+    PaperBindingError,
+    bind_release,
+    resolve_bound_versions,
+)
 from app.admin.papers import check_archived_resources
 from app.admin.router import current_session
 from app.core.security import require_browser_header
@@ -54,7 +59,7 @@ def _catalogue_rows(db, query):
 
 
 class FixedPaperCatalogue:
-    """Advertise existing fixed-paper questions while their custom bindings are pending."""
+    """Expose only explicitly published or verified fixed-paper versions."""
 
     @classmethod
     def from_exam(cls, definition, specs):
@@ -103,12 +108,31 @@ class FixedPaperCatalogue:
                     "repository_id": repository.lower(),
                     "repository_name": repository,
                     "source_commit": revision or stage.task_version,
-                    "import_status": "validating",
+                    "import_status": "fixed_only",
+                    "message": "可使用原固定卷。单题尚未归档。",
                 }
             )
         self.public_versions = json.loads(
             os.getenv("VIBEEVAL_PUBLIC_PAPER_VERSIONS", "{}")
         )
+
+    def bind_published_code(self, app):
+        for item in self.items:
+            key = item["question_id"]
+            if key in self.public_versions or key not in DATASETTE_STAGES.values():
+                continue
+            try:
+                with app.state.entry.factory.begin() as db:
+                    stage = bind_release(db, app, item["kind"])
+                self.public_versions[key] = stage.question_version_id
+            except PaperBindingError as error:
+                item["message"] = f"题目资源绑定未完成（{error.code} · {error.field}）"
+                item["import_status"] = "failed" if error.failed else "validating"
+            except (ValueError, KeyError, TypeError):
+                item.update(
+                    import_status="failed",
+                    message="发布题面与评分规则不匹配，请核对版本。",
+                )
 
     def _bound(self, db, keys):
         ids = {self.public_versions[key] for key in keys if key in self.public_versions}
@@ -129,6 +153,13 @@ class FixedPaperCatalogue:
                     "source_commit": stage.source_commit,
                     "title": stage.title,
                     "import_status": "ready",
+                }
+                item.pop("message", None)
+            elif item["question_id"] in self.public_versions:
+                item = {
+                    **item,
+                    "import_status": "failed",
+                    "message": authoring.ARCHIVE_WARNING,
                 }
             result.append(item)
         return result
@@ -251,6 +282,7 @@ SUMMARY_FIELDS = (
     "repository_name",
     "source_commit",
     "import_status",
+    "message",
 )
 
 
@@ -271,6 +303,15 @@ def _private_summary(item, stage):
         "source_commit": stage.source_commit if stage else item.source_version,
         "import_status": status,
         "scope": "mine",
+        **(
+            {
+                "message": item.message
+                if item.binding_status != "ready"
+                else authoring.ARCHIVE_WARNING
+            }
+            if not stage
+            else {}
+        ),
     }
 
 
@@ -278,13 +319,36 @@ def _private_summary(item, stage):
 def questions(
     scope: Literal["public", "mine"],
     request: Request,
-    import_status: Literal["ready", "validating", "failed"] | None = None,
+    import_status: Literal["ready", "fixed_only", "validating", "failed"] | None = None,
     examiner=Depends(current_session),
 ):
+    bank = request.app.state.imported_question_bank
+    if (
+        scope == "public"
+        and isinstance(bank.base, FixedPaperCatalogue)
+        and os.getenv("VIBEEVAL_R2_RELEASE")
+    ):
+        bank.base.bind_published_code(request.app)
     with authoring.factory(request)() as db:
-        items = request.app.state.imported_question_bank.list_versions(
-            db, examiner.username, scope, import_status
+        items = bank.list_versions(db, examiner.username, scope, None)
+        versions = [
+            item["question_version_id"]
+            for item in items
+            if item["import_status"] == "ready"
+        ]
+        stages = (
+            bank.resolve_versions(db, examiner.username, versions) if versions else {}
         )
+        issues = authoring.resource_issues(
+            db, request.app.state.stage_resources, {v: stages.get(v) for v in versions}
+        )
+        for item in items:
+            if item["import_status"] != "ready":
+                continue
+            if issue := issues.get(item["question_version_id"]):
+                item.update(import_status=issue[0], message=issue[1])
+        if import_status:
+            items = [item for item in items if item["import_status"] == import_status]
         return authoring.response({"items": items})
 
 

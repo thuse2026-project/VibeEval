@@ -21,6 +21,7 @@ from app.admin.authoring_package import (
     read_package,
 )
 from app.admin.paper_binding import PaperBindingError, resolve_bound_versions
+from app.admin.papers import check_archived_resources, unavailable_images
 from app.admin.router import current_session
 from app.core.security import require_browser_header
 from app.db.models import AuthoringItem, AuthoringTask
@@ -81,10 +82,47 @@ def ready_stages(db, items):
     return resolve_bound_versions(db, ready) if ready else {}
 
 
-def item_summaries(db, items):
+def resource_issues(db, resources, stages):
+    issues, by_image = {}, {}
+    for version, stage in stages.items():
+        if stage is None:
+            issues[version] = ("failed", ARCHIVE_WARNING)
+            continue
+        try:
+            for image in check_archived_resources(
+                db, None, [stage], check_images=False
+            ):
+                by_image.setdefault(image, []).append(version)
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+            issues[version] = (
+                "failed",
+                str(exc.detail).replace("第 1 题的", "本题的", 1),
+            )
+    for image in unavailable_images(resources, by_image):
+        for version in by_image[image]:
+            issues[version] = (
+                "validating",
+                "运行镜像或沙箱暂不可用，恢复后请刷新题库。",
+            )
+    return issues
+
+
+def item_summaries(db, items, resources):
     items = list(items)
     stages = ready_stages(db, items)
-    return [_item_summary(item, stages) for item in items]
+    issues = resource_issues(db, resources, stages)
+    summaries = [_item_summary(item, stages) for item in items]
+    for summary in summaries:
+        if issue := issues.get(summary["question_version_id"]):
+            status, message = issue
+            summary.update(
+                binding_status="pending" if status == "validating" else status,
+                selectable=False,
+                message=message,
+            )
+    return summaries
 
 
 def _item_summary(item, stages):
@@ -139,7 +177,9 @@ def list_tasks(request: Request, examiner=Depends(current_session)):
             {
                 "tasks": list(summaries.values()),
                 "questions": item_summaries(
-                    db, (i for i in items if i.status == "imported")
+                    db,
+                    (i for i in items if i.status == "imported"),
+                    request.app.state.stage_resources,
                 ),
             }
         )
@@ -196,7 +236,7 @@ def detail(task_id: str, request: Request, examiner=Depends(current_session)):
         return response(
             {
                 **task_summary(task),
-                "items": item_summaries(db, items),
+                "items": item_summaries(db, items, request.app.state.stage_resources),
             }
         )
 
@@ -208,7 +248,7 @@ def _try_binding(db, app, item, manifest, fingerprint, data):
         with db.begin_nested():
             stage = bind_import(db, app, manifest, fingerprint, data)
     except PaperBindingError as error:
-        if error.code in {"MATERIAL_MISMATCH", "VERSION_CONFLICT"}:
+        if error.failed:
             item.binding_status = "failed"
         item.message = (
             ARCHIVE_WARNING
@@ -247,7 +287,7 @@ def store_upload(db_factory, task_id, examiner, data, app):
                 item.content_sha256 = fingerprint
             if fingerprint and item.binding_status != "ready":
                 _try_binding(db, app, item, manifest, fingerprint, data)
-            return item_summaries(db, [item])[0]
+            return item_summaries(db, [item], app.state.stage_resources)[0]
         if item is None:
             item = AuthoringItem(
                 task_id=task_id,
@@ -272,7 +312,7 @@ def store_upload(db_factory, task_id, examiner, data, app):
         item.binding_status = "pending"
         if fingerprint:
             _try_binding(db, app, item, manifest, fingerprint, data)
-        return item_summaries(db, [item])[0]
+        return item_summaries(db, [item], app.state.stage_resources)[0]
 
 
 @router.post("/{task_id}/items")

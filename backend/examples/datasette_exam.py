@@ -130,6 +130,8 @@ def create_app():
     app.state.imported_question_bank.base = FixedPaperCatalogue.from_exam(
         definition, specs
     )
+    if os.getenv("VIBEEVAL_R2_RELEASE") and interview_path:
+        app.state.imported_question_bank.base.bind_published_code(app)
     return app
 
 

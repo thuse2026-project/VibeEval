@@ -5,7 +5,7 @@ export const questionKinds: Record<string, string> = {
   bug_fix: '历史 Bug 修复',
 };
 export const questionStatuses: Record<string, string> = {
-  ready: '可组卷', validating: '待绑定资源', failed: '资源绑定失败',
+  ready: '可组卷', fixed_only: '仅固定卷可用', validating: '待完善', failed: '校验失败',
 };
 
 // Some backends only supply a display message. Keep the original in the
@@ -22,7 +22,11 @@ export function bindingMessage(message?: string) {
   const [, code, field] = match;
   switch (code) {
     case 'SANDBOX_UNAVAILABLE': return '运行环境暂不可用。恢复后可重新校验。';
-    case 'RELEASE_UNAVAILABLE': return field === 'binding.manifest'
+    case 'RELEASE_UNAVAILABLE': return field === 'grading'
+      ? '缺少评分文件，请补齐发布目录后重新校验。'
+      : field === 'source.commit'
+      ? '尚缺发布版本的源码来源，请核对提交或发布快照。'
+      : field === 'binding.manifest'
       ? '平台尚未登记此版本的运行资源。登记完成后可重新校验。'
       : '本题的运行材料暂不可用。请核对发布版本后重新校验。';
     case 'GRADING_UNAVAILABLE': return '评分材料暂不可用。请核对评分版本后重新校验。';

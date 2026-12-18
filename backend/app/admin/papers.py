@@ -10,6 +10,7 @@ from app.admin.paper_binding import PaperBindingError, check_image_available
 from app.exam_flow.types import ExamDefinition, Identifier, PaperStageDefinition, digest
 from app.grading.datasette import matches_archived_rule
 from app.grading.paper_rules import archived_binding
+from app.sandbox.runtime import SandboxOperationFailed
 
 
 class PaperItem(BaseModel):
@@ -31,8 +32,8 @@ class QuestionBank(Protocol):
         ...
 
 
-def check_archived_resources(db, resources, stages):
-    checked = set()
+def check_archived_resources(db, resources, stages, *, check_images=True):
+    images = {}
     for ordinal, stage in enumerate(stages, start=1):
         if not stage.resource_ref.startswith("paper-resource:"):
             continue
@@ -62,14 +63,31 @@ def check_archived_resources(db, resources, stages):
         ):
             raise HTTPException(409, f"第 {ordinal} 题的工作区配置与题目版本不匹配")
         image = spec["image_ref"]
-        if image not in checked:
-            try:
-                check_image_available(resources, image)
-            except PaperBindingError as exc:
-                raise HTTPException(
-                    409, f"第 {ordinal} 题的沙箱镜像或运行环境暂不可用"
-                ) from exc
-            checked.add(image)
+        images.setdefault(image, ordinal)
+    if check_images:
+        missing = unavailable_images(resources, images)
+        for image, ordinal in images.items():
+            if image in missing:
+                raise HTTPException(409, f"第 {ordinal} 题的沙箱镜像或运行环境暂不可用")
+    return images
+
+
+def unavailable_images(resources, images):
+    if not images:
+        return set()
+    batch = getattr(getattr(resources, "sandbox", None), "check_paper_images", None)
+    if callable(batch):
+        try:
+            return set(images).difference(batch(images))
+        except (SandboxOperationFailed, TimeoutError, OSError):
+            return set(images)
+    missing = set()
+    for image in images:
+        try:
+            check_image_available(resources, image)
+        except PaperBindingError:
+            missing.add(image)
+    return missing
 
 
 def build_exam(paper: Paper, bank: QuestionBank | None, db, examiner: str):

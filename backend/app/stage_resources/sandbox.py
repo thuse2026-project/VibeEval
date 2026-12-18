@@ -5,11 +5,13 @@ import io
 import json
 import tarfile
 
-from docker.errors import APIError, NotFound
+import docker
+from docker.errors import APIError, DockerException, NotFound
+from requests.exceptions import RequestException
 
 from app.sandbox.bound_adapter import BoundSandboxAdapter
 from app.sandbox.execution import stop_bound_executions
-from app.sandbox.runtime import SandboxRuntime
+from app.sandbox.runtime import SandboxOperationFailed, SandboxRuntime
 from app.sandbox.safe_save import remove_writer
 from app.submissions.storage import SnapshotFile
 from app.workspace.archive import read_file_archive
@@ -118,6 +120,18 @@ class StageSandboxAdapter(BoundSandboxAdapter):
         return image.id == image_ref and "runsc" in self.client.info().get(
             "Runtimes", {}
         )
+
+    def check_paper_images(self, images):
+        if "runsc" not in self.client.info().get("Runtimes", {}):
+            return []
+        ready = []
+        for image in images:
+            try:
+                if self.client.images.get(image).id == image:
+                    ready.append(image)
+            except NotFound:
+                continue
+        return ready
 
     def validate_path(self, path, *, write=False):
         return validate_file(self.view, path, write=write)
@@ -426,8 +440,21 @@ def _operate(pipe, settings, method, view, args):
 
 
 class StageSandboxRuntime(SandboxRuntime):
+    def check_paper_images(self, images):
+        # Only read local daemon metadata. Starting a fresh Python worker for
+        # every catalogue request can exhaust memory on a small preview host.
+        url, backend, timeout = self.settings
+        try:
+            client = docker.DockerClient(base_url=url, timeout=min(timeout, 3))
+            try:
+                return StageSandboxAdapter(client, backend).check_paper_images(images)
+            finally:
+                client.close()
+        except (DockerException, RequestException, OSError, ValueError) as exc:
+            raise SandboxOperationFailed("image metadata unavailable") from exc
+
     def check_paper_image(self, image_ref):
-        return self._call("check_paper_image", image_ref)
+        return image_ref in self.check_paper_images([image_ref])
 
     def _call(self, method, view, *args):
         # Reuse the bounded process runner, selecting only a trusted adapter.
