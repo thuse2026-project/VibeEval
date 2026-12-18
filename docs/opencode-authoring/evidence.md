@@ -44,3 +44,7 @@ OpenCode 以一次请求一次预留的方式计量，已返回的截断内容�
 ## 复查
 
 在隔离测试环境运行 `python3 -m unittest discover -s tests -p "test_authoring*.py" -v`，并启用专用 PostgreSQL、工作区与 gVisor 开关做全套回归。前端 `examiner-home.e2e.spec.mjs` 包含浏览器模拟接口测试。真实新题验收单独记录，不能从上述测试推断真实模型、考试或部署已通过。
+
+[四题型隔离试考回归](../../backend/tests/test_authoring_trial_runtime.py) 仅在显式启用时执行。使用两个已迁移的独立测试库。第二个库会持有隔离提交及评分记录，不能指向在用的体验库或业务库。还需本机带 runsc 的 Docker 引擎和命题基础镜像。启用 `VIBEEVAL_RUN_AUTHORING_TRIAL_TESTS=1`，通过 `POSTGRES_DB`、`VIBEEVAL_TEST_TRIAL_DB`、`SANDBOX_DOCKER_URL` 和 `VIBEEVAL_AUTHORING_BASE_IMAGE` 分别指定两个测试库、Unix socket 和不可变镜像 ID。
+
+此回归只替换评分客户端，用合成材料跑原打包、阶段权限、真实工作区、封卷、Worker、复核与发布锁定路径。编程题的三实现客观评分在沙箱真实执行。用例不提交到新题库，也不能用于估计真实模型的答对率。诊断输出不应包含模型密钥或私有考官密码。
