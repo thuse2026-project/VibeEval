@@ -69,6 +69,7 @@ export type Proof = {
 };
 export type Detail = Item & {
   automatic?: boolean; draft_count?: number; retain_original_topics?: boolean;
+  verified_summary?: string | null;
   discussions?: Discussion[]; requirements?: string[];
   repair_limit?: number;
   content: Content; sequence: number; release_enabled?: boolean; feedback?: string; job: Run | null; proof?: Proof;
@@ -78,7 +79,9 @@ export type Detail = Item & {
 };
 export function confirmedPlan(item: Detail) {
   const { proposal, adjustment } = item.content;
-  return proposal && (item.retain_original_topics ? proposal : { ...proposal, ...adjustment });
+  if (!proposal) return proposal;
+  const plan = item.retain_original_topics ? proposal : { ...proposal, ...adjustment };
+  return item.verified_summary ? { ...plan, summary: item.verified_summary } : plan;
 }
 export type Progress = {
   sequence: number; item_key: string; kind: string; job_id: string | null; created_at: number;
@@ -100,6 +103,7 @@ export const steps: Record<string, string> = {
   examples: '设计逐问验证用例', probe: '在固定源码上预跑用例',
   reuse_adjustment: '已核对当前执行方案', reuse_examples: '已核对并复跑本版用例',
   reuse_draft: '已复跑用例，恢复上次起草的材料',
+  permissions: '核对评分依据与考生权限',
   auto_draft: '按验证反馈修订', auto_validate: '重新验证修订稿',
   queued: '排队中', start: '准备隔离环境', resume: '恢复已记录的进度', plan: '阅读源码，整理方案',
   clarify: '核实方案疑点', preliminary: '独立审核命题方案', draft: '起草题面和评分细则', snapshot: '核对源码，构建工作区',
@@ -131,6 +135,7 @@ const errors: Record<string, string> = {
   INTERRUPTED: '会话中断，平台没有重复发送未确认的请求。可以手动继续。',
   TIMEOUT: '本轮运行超时，草稿已保留。', STALE_APPROVAL: '确认的版本已过期，请重新验证。',
   PROPOSAL_FORMAT: 'Agent 的回复仍缺少必要信息。已有材料已保存，可重新处理这一步。',
+  WORKER: '后台处理意外中断，已保存当前进度。服务恢复后可以继续，若再次中断请联系管理员。',
   MODEL_USAGE: '模型服务没有返回完整的用量记录。已保留进度，请核对剩余额度后再继续。',
   MATERIALS: '生成材料中的题面、用例或评分需要核对，可以交给 Agent 修订。',
   REVIEW_REQUIRED: '独立审核凭据不完整，请重新核对本版方案与材料。',

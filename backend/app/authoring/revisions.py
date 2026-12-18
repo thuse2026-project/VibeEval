@@ -1,5 +1,6 @@
 """Apply small independent review fixes without regenerating unchanged checks."""
 
+import re
 from copy import deepcopy
 
 from app.authoring import examples, prompts
@@ -12,25 +13,60 @@ def applicable(data, feedback, checkpoint):
     return bool(
         data.get("document")
         and data["kind"] in ("repository_understanding", "code_review")
-        and (feedback or {}).get("verdict") == "需核实"
-        and (checkpoint.get("cycle") or 0) > 1
+        and (
+            (feedback or {}).get("verdict") == "需核实"
+            or (feedback or {}).get("stage") == "permissions"
+        )
+        and ((checkpoint.get("cycle") or 0) > 1 or checkpoint.get("continue_review"))
         and not checkpoint.get("revision_issues")
         and not checkpoint.get("questions")
     )
 
 
+def review_targets(document, feedback, question=None):
+    """Group prior review findings without widening a scoped edit."""
+    count = len(document["questions"])
+    targets = {}
+    for issue in feedback.get("issues", []):
+        numbers = re.findall(r"第\s*([1-5])\s*问", issue)
+        for number in numbers:
+            if int(number) <= count and (not question or int(number) == question):
+                targets.setdefault(f"q{number}", [])
+    for key, issue in prompts.delivery_conflicts(document).items():
+        if not question or key == f"q{question}":
+            targets.setdefault(key, []).append(issue)
+    return targets
+
+
+def editable_document(data, question):
+    doc = deepcopy(data["document"])
+    summary = prompts.verified_summary(data) if not question else None
+    if summary:
+        field = doc["fields"]["C2"]
+        prefix = prompts.KIND_NAMES[data["kind"]] + " · "
+        original = (prefix + data["proposal"]["summary"])[:1600]
+        if field == dict(value=original, source="考官", refs=[]):
+            field["value"] = (prefix + summary)[:1600]
+    return doc
+
+
 def request(data, feedback, question):
-    current = deepcopy(data["document"])
+    current = editable_document(data, question)
     # The existing behavior is expressed as calls so the writer doesn't
     # mistake a serialized scenario for a request to recreate every step.
     draft = Draft.model_validate(current)
     for q, raw in zip(draft.questions, current["questions"], strict=True):
         raw["checks"] = [
-            dict(operations=prompts.operations(c), expected=c.expected)
+            dict(
+                operations=prompts.operations(c, observed=c.expected),
+                expected=c.expected,
+            )
             for c in q.checks
         ]
     packet = prompts.context(data)
     packet.update(previous=current, feedback=feedback, rules=prompts.platform_facts())
+    # The prompt's call notation is intentionally not a runnable Scenario.
+    packet["required_updates"] = review_targets(data["document"], feedback, question)
     scope = (
         f"本次只修订第 {question} 问，只能交 q{question} 和该问需要新增的 sources。"
         if question
@@ -45,6 +81,9 @@ def request(data, feedback, question):
         + """
 逐项重新 read 核对 feedback。遵循已确认考点和题量。审核意见也可能出错，以实际源码和平台规则为准。
 previous 是现稿。只交必要变更，不要重写整份题，未提交的字段及检查会原样保留。修好后平台将进行全量复验与独立复审。
+平台已按确认的范围维护 C2，U2 和 U3 将随题目同步更新，勿提交这些字段。检查 C5 等评分说明，不能把平台实测写成要求或允许考生自行运行。独立预测或复核的理由不属于题稿，勿模仿或修改，平台会重新核验。
+逐问处理 feedback.issues，required_updates 列出不能遗漏的题号及平台补充检查。空列表也要处理该问的审核意见。先核对每个变量经赋值后的真实输入，再说明调用效果与具体命中分支，不要只改结果数字。平台负责运行，文字题只要求考生阅读源码、推演和作答。
+若整条小问的审核意见均有事实错误，本问完全无需修改，可以交 {"q2":{"keep":{"basis":"保留理由，指出原文、源码或实测中可复核的具体依据","refs":["s1"]}}}。keep 必须单独使用，引用已有证据，交给独立审核再次判断。权限不符必须修正，不接受 keep。
 """
         + scope
         + """
@@ -91,9 +130,68 @@ def change_question(data, files, number, old, patch):
     return Question.model_validate({**old, **patch}).model_dump(mode="json")
 
 
-def apply(data, files, row, question):
+def reviewed_patch(data, files, row, question, feedback):
+    """A partial response must not consume a full validation cycle."""
+    targets = review_targets(data["document"], feedback, question)
+    public_errors = prompts.reading_conflicts(data["document"])
+    changes = deepcopy(row)
+    retained = {}
+    errors = {}
+    for key, mandatory in targets.items():
+        patch = changes.get(key)
+        if not patch:
+            errors[key] = "遗漏审核意见，请补交本问需改的字段或有证据的 keep"
+        elif key == "first":
+            if not isinstance(patch, str):
+                errors[key] = "需提交完整的第一阶段材料字符串"
+        elif isinstance(patch, dict) and "keep" in patch:
+            keep = patch["keep"]
+            if (
+                mandatory
+                or set(patch) != {"keep"}
+                or not isinstance(keep, dict)
+                or set(keep) != {"basis", "refs"}
+                or not isinstance(keep["basis"], str)
+                or not 12 <= len(keep["basis"].strip()) <= 600
+                or not isinstance(keep["refs"], list)
+                or not 1 <= len(keep["refs"]) <= 4
+                or not all(
+                    isinstance(k, str) and k in data["document"]["sources"]
+                    for k in keep["refs"]
+                )
+            ):
+                errors[key] = (
+                    "请改正本问，或仅在没有平台检查冲突时用 keep 提交 12 至 600 字的具体依据和已核实的 refs"
+                )
+            else:
+                retained[key] = changes.pop(key)["keep"]
+        if (
+            key in public_errors
+            and (not isinstance(patch, dict) or "body" not in patch)
+            and key != "first"
+        ):
+            errors[key] = public_errors[key] + " 请补交含完整 body 的本问变更。"
+    if errors:
+        raise Parts(errors, {k: (k,) for k in errors})
+    doc, variants = apply(data, files, changes, question, allow_retained=bool(retained))
+    for key in targets.keys() - retained.keys() - {"first"}:
+        i = int(key[1:]) - 1
+        if doc["questions"][i] == data["document"]["questions"][i]:
+            errors[key] = "本问没有实质变更。复核后补交实际修改的字段或有依据的 keep"
+    for key, reason in prompts.delivery_conflicts(doc).items():
+        if not question or key == f"q{question}":
+            errors[key] = (
+                reason + " 请替换本问完整变更对象。" if key != "first" else reason
+            )
+    if errors:
+        raise Parts(errors, {k: (k,) for k in errors})
+    response = dict(retained=retained, issues=feedback["issues"]) if retained else None
+    return doc, variants, response
+
+
+def apply(data, files, row, question, *, allow_retained=False):
     before = data["document"]
-    doc = deepcopy(before)
+    doc = editable_document(data, question)
     changes = deepcopy(row)
     extra = changes.pop("sources", {})
     if (
@@ -135,6 +233,6 @@ def apply(data, files, row, question):
     if set(extra) - used:
         raise ValueError("新增源码范围必须用于本次修订的源码依据")
     result = prompts.finish(data, files, draft, data["variants"])
-    if digest(before) == digest(result[0]):
+    if digest(before) == digest(result[0]) and not allow_retained:
         raise ValueError("没有变更，请按核实后的实际问题修订")
     return result

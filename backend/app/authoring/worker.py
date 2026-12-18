@@ -211,7 +211,7 @@ def compose(agent):
             if resolved:
                 notes = {**(notes or {}), "source_clarification": resolved}
             editorial = revisions.applicable(data, notes, subject.checkpoint)
-            numbers = examples.targets(data, subject.checkpoint)
+            numbers = [] if editorial else examples.targets(data, subject.checkpoint)
             prepared = examples.prepare(agent, numbers) if numbers else None
             if prepared and (notes or {}).get("stage", "").startswith(
                 ("draft", "examples")
@@ -246,7 +246,9 @@ def compose(agent):
 
             def prepare(row):
                 if editorial:
-                    return revisions.apply(data, subject.files, row, question)
+                    return revisions.reviewed_patch(
+                        data, subject.files, row, question, notes
+                    )
                 raw = row
                 row = prompts.question_patch(raw, question)
                 if prepared:
@@ -294,6 +296,8 @@ def compose(agent):
                 lambda row: cited(row[0]["sources"]),
             )
             data.pop("preparation", None)
+            if editorial and result[2]:
+                receipt["review_responses"] = result[2]
             if prepared:
                 data["preparation"] = prepared
             data.update(

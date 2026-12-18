@@ -1,6 +1,5 @@
 """Evidence gate. Only an exact, independently reviewed revision can be tried."""
 
-import re
 import time
 
 from app.admin.authoring_package import PackageError, question_version_id, read_package
@@ -10,6 +9,7 @@ from app.authoring import (
     images,
     prompts,
     records,
+    revisions,
     sources,
     verification,
 )
@@ -418,6 +418,12 @@ def validate(agent):
     )
     raw = None
     if review["verdict"] == "通过":
+        conflicts = prompts.delivery_conflicts(data["document"])
+        if conflicts:
+            lease.step("permissions")
+            raise Rejected(
+                "MATERIALS", "；".join(f"{k} {v}" for k, v in conflicts.items())
+            )
         lease.step("package")
         summary = "\n\n".join(
             [
@@ -453,8 +459,10 @@ def validate(agent):
         draft.updated_at = int(time.time())
         lease.complete(db, job)
         if review["verdict"] == "需核实" and job.checkpoint.get("auto_repair"):
-            numbers = set(re.findall(r"第\s*([1-5])\s*问", " ".join(review["issues"])))
-            target = int(next(iter(numbers))) if len(numbers) == 1 else None
-            if target and target > len(doc.questions):
-                target = None
+            numbers = revisions.review_targets(data["document"], review)
+            target = (
+                int(next(iter(numbers))[1:])
+                if len(numbers) == 1 and "first" not in numbers
+                else None
+            )
             records.follow_up(db, draft, job, "draft", question=target, feedback=review)

@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from app.authoring import compiler, constraints, sources
+from app.authoring import alignment, compiler, constraints, sources
 from app.authoring.corrections import DraftParts, Parts, question_parts
 from app.authoring.draft import (
     KIND_NAMES,
@@ -615,6 +615,25 @@ def material(data, files, reference, question, result, *, controls=None, observe
             variants["reference"] = reference or apply_edits(
                 files, allowed, patches["reference"]
             )
+    conflicts = reading_conflicts(doc.model_dump(mode="json"))
+    if conflicts:
+        if question and f"q{question}" in conflicts:
+            raise ValueError(conflicts[f"q{question}"])
+        if not question:
+            raise Parts(
+                {
+                    key: reason + " 只交对应的题面字符串。"
+                    for key, reason in conflicts.items()
+                },
+                {
+                    key: (
+                        ("first",)
+                        if key == "first"
+                        else ("questions", int(key[1:]) - 1, "body")
+                    )
+                    for key in conflicts
+                },
+            )
     return finish(data, files, doc, variants)
 
 
@@ -762,6 +781,16 @@ def require_coverage(data, doc, files=None):
 
 
 def review(result, kind, refs, phase, *, data=None):
+    # Extra commentary cannot create a positive review or authorize a
+    # change. Preserve it in the transcript, but do not throw away an
+    # otherwise valid rejection because the reviewer echoed our checklist.
+    if result.get("verdict") == "需核实":
+        result = dict(result)
+        if result.get("choice_omitted") is True and result.get("choice") is None:
+            result.pop("choice_omitted")
+        coverage = result.get("coverage_review")
+        if isinstance(coverage, str) and 0 < len(coverage) <= 1600:
+            result.pop("coverage_review")
     row = Review.model_validate(result)
     expected = set(required(kind)) if phase == "final" else {"C1", "C2", "C4"}
     if (
@@ -780,8 +809,56 @@ def review(result, kind, refs, phase, *, data=None):
         if len(row.issues) != 1 or len(row.issues[0]) > 360:
             raise ValueError("请只把最关键的一个取舍和建议写进 issues，限 360 字。")
     elif row.choice and row.verdict != "需考官决定":
-        raise ValueError("仅需考官决定时填写 choice")
+        if row.verdict == "需核实" and re.search(
+            r"(?:无需|不用|不需要|无须)(?:再|再次|请求)?考官", row.choice.consequence
+        ):
+            # This is still a rejection with mandatory fixes. A redundant
+            # non-choice supplies no permission to change scope.
+            row.choice = None
+        else:
+            raise ValueError(
+                "仅需考官决定时填写 choice。必须由考官取舍时明确写需考官决定，否则删除 choice 字段"
+            )
     return row.model_dump(exclude_none=True)
+
+
+def reading_conflicts(document):
+    """Only flag affirmative execution requirements in a read-only exam."""
+    if document["kind"] not in ("repository_understanding", "code_review"):
+        return {}
+    errors = {}
+    items = [("first", document["first"])] + [
+        (f"q{i}", q["body"]) for i, q in enumerate(document["questions"], 1)
+    ]
+    for key, text in items:
+        for clause in re.split(r"[。！？；\n]", text):
+            if re.search(
+                r"(?:无需|无须|不用|不需要|不必|不能|不要|禁止|没法|无法|不得|不可)",
+                clause,
+            ):
+                continue
+            if re.search(
+                r"(?:请|务必|必须|考生需要|要求你|需要你)[^。！？；\n]{0,52}"
+                r"(?:实际(?:执行|运行|调用|使用)|亲自(?:运行|执行)|(?:终端|命令行)(?:里|中)?(?:运行|执行)|运行(?:测试|脚本|代码))"
+                r"(?!结果|效果|顺序|流程|路径|时|后|的(?:结果|返回|行为|过程))",
+                clause,
+            ):
+                errors[key] = (
+                    "考生无终端，不能要求实际运行。保留题面中的输入、调用与顺序，改为要求按源码推演、写出结果和依据。"
+                )
+                break
+    return errors
+
+
+def delivery_conflicts(document):
+    problems = reading_conflicts(document)
+    if document["kind"] == "repository_understanding":
+        for number, item in enumerate(document["questions"], 1):
+            mismatch = alignment.marking_conflict(item)
+            if mismatch:
+                key = f"q{number}"
+                problems[key] = problems.get(key, "") + mismatch
+    return problems
 
 
 def header(role):
@@ -827,6 +904,33 @@ def legacy_check_request(data):
     return False
 
 
+def verified_summary(data):
+    """Use the agreed outline for questions promoted from review to execution.
+
+    An older free-form synopsis can exclude something explicitly listed in
+    the outline. Do not change the original plan, an examiner's amendment,
+    or the scope of an edit to a single question.
+    """
+    plan = data.get("proposal") or {}
+    decision = data.get("decision") or {}
+    if (
+        data.get("kind") != "repository_understanding"
+        or not decision.get("require_checks")
+        or decision.get("question")
+        or not plan.get("static")
+        or len(plan.get("outline") or []) != 5
+        or (data.get("adjustment") and not legacy_check_request(data))
+    ):
+        return None
+    audience = " · ".join(
+        plan[k] for k in ("title", "audience", "difficulty") if plan.get(k)
+    )
+    return (audience + "。" if audience else "") + (
+        "考查范围以确认的五问提纲和考官明确的要求为准。"
+        "平台逐问在固定源码上实测。考生阅读源码并推演，无需修改或执行代码。"
+    )
+
+
 def active_plan(data):
     original = data["proposal"] or data.get("previous_plan")
     if not original:
@@ -838,6 +942,9 @@ def active_plan(data):
         "kind"
     ] == "repository_understanding":
         plan = {**plan, "check_questions": sorted(required_checks(data)), "static": {}}
+        summary = verified_summary(data)
+        if summary:
+            plan["summary"] = summary
     return plan
 
 
@@ -1068,7 +1175,7 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
     if kind == "repository_understanding":
         packet["platform_rules"][
             "submission"
-        ] = "固定五问各20分。第二阶段同时开放，每问独立文本答案。各题独立数据、独立用例指各自给定输入，与阶段数和权限无关。"
+        ] = "固定五问各20分。第二阶段同时开放，每问独立文本答案，可查看只读笔记及选定源码，没有终端。所有用例由平台运行，考生只推演。各题独立数据、独立用例指各自给定输入，与阶段数和权限无关。"
     if doubts:
         packet["open_questions"] = doubts
         packet["review_task"] = (
@@ -1106,6 +1213,17 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
     if delivery:
         packet["platform_rules"].update(platform_facts())
         document = deepcopy(data["document"])
+        conflicts = delivery_conflicts(document)
+        if conflicts:
+            packet["platform_conflicts"] = conflicts
+            packet["required_review"] = (
+                "逐题核实 platform_conflicts，检查是否误用早先的输入、是否对考生提出了超出权限的要求。需要修正时选需核实。"
+            )
+        if replies := data.get("author_receipt", {}).get("review_responses"):
+            packet["disputed_issues"] = replies
+            packet["recheck"] = (
+                "作者请求保留部分原文。逐条核对原问题、现稿和引用源码，自行判断。作者的说明不能替代证据，仍存疑时不要通过。"
+            )
         draft = Draft.model_validate(document)
 
         def shown(check):
@@ -1133,10 +1251,17 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
             facts = evidence["behavior"]
             measured = {r["key"]: r["actual"] for r in facts["results"]["checks"]}
             resolved = facts.get("reconciliation", {})
-            for question_row in document["questions"]:
-                for case in question_row["checks"]:
+            for question_row, original in zip(
+                document["questions"], draft.questions, strict=True
+            ):
+                for case, scenario in zip(
+                    question_row["checks"], original.checks, strict=True
+                ):
                     key = case["key"]
                     case["measured"] = measured[key]
+                    case["actual_operations"] = operations(
+                        scenario, observed=measured[key]
+                    )
                     if key in resolved:
                         case["rechecked"] = {
                             "citation": resolved[key]["citation"],
@@ -1192,7 +1317,7 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
         + "独立推演，不采信作者自述通过。给出可复查的理由。只审核已有数据，禁止代签。字段编号为 "
         + json_text(keys)
         + ("，须覆盖全部。" if delivery else "，至少覆盖 C1、C2、C4。")
-        + """返回 {"verdict":"通过 或 需核实 或 需考官决定","conclusion":"简明依据","fields":["核对过的编号"],"refs":["使用的 sources 键"],"issues":["具体缺口和修订方法"]}。通过时 issues 必须是空数组。仅当确实需考官决定时，issues 写唯一一个简明取舍问题与可选建议（360 字以内），并额外返回 "choice":{"reason":"需求冲突 或 授权不足 或 环境不支持 或 关键取舍","quote":"逐字引用 goal 或 examiner_decisions 中无法自行解决的考官原话","consequence":"为何既定规则、合理默认与源码都不足以解决"}。\n"""
+        + """返回 {"verdict":"通过 或 需核实 或 需考官决定","conclusion":"简明依据","fields":["核对过的编号"],"refs":["使用的 sources 键"],"issues":["具体缺口和修订方法"]}。通过时 issues 必须是空数组。通过和需核实都只写这五个字段，不返回 choice、遗漏标记或其他检查表。需核实时每问分开写一条，以“第 N 问”开头，指出具体冲突，修订建议不能改变考点。仅当确实需考官决定时，issues 写唯一一个简明取舍问题与可选建议（360 字以内），并额外返回 "choice":{"reason":"需求冲突 或 授权不足 或 环境不支持 或 关键取舍","quote":"逐字引用 goal 或 examiner_decisions 中无法自行解决的考官原话","consequence":"为何既定规则、合理默认与源码都不足以解决"}。\n"""
         + json_text(packet)
     )
 
@@ -1468,7 +1593,7 @@ measured 是固定源码真实运行的逐步观测，数组第 n 项对应输�
         schema = (
             """返回 {"title":"题目名称","first":"第一阶段考生材料","fields":{"C3":{"value":"必备信息的具体值","source":"源码","refs":["s1"]}},"sources":{},"questions":[小问对象]}。fields 要有 """
             + json_text(keys)
-            + """，只能出现这些键，其余由平台生成。source 为 源码、方案、默认 或 考官。C3 和所有源码项需要引用依据。fields 中禁止定义源码位置。优先复用以下源编号，写进 refs，不要重新定义 """
+            + """，只能出现这些键，其余由平台生成。source 为 源码、方案、默认 或 考官。C3 和所有源码项需要引用依据。每个 fields 项的 refs 至多 8 个，只选关键范围。fields 中禁止定义源码位置。优先复用以下源编号，写进 refs，不要重新定义 """
             + json_text(list(data["proposal"]["sources"]))
             + """。只有缺少必要位置时才新建 r 前缀编号。每一个新增编号都必须在顶层 sources 给出来源，格式 """
             + NEW_CITATION
@@ -1486,7 +1611,7 @@ measured 是固定源码真实运行的逐步观测，数组第 n 项对应输�
         + (
             "evidence_required 只允许在编程题的对应评分点内填写。"
             if coding
-            else "文字题在所有层级都不要写 evidence_required。"
+            else "文字题在所有层级都不要写 evidence_required。考生没有运行权限，固定源码实测只由平台完成。公开材料只要求考生按源码推演，不要要求考生实际使用、执行或运行代码。"
         )
         + "分值只写在 marks.points，anchor 具体说明得分条件，reference 说明结论、依据及可接受的部分回答，不重复写数字分值。"
         + "平台自动添加阶段标题，first 不重复输出“阶段一公开材料”标题。内容简洁完整，整份返回仅 JSON，无伪代码，不使用占位符；公开材料不要直接给出结论。\n"
@@ -1511,9 +1636,12 @@ def expression(value):
     return repr(value)
 
 
-def operations(case, label=None):
+def operations(case, label=None, *, observed=None):
     lines = []
     count = 0
+    # These labels are for the writer and final review only. They must
+    # never appear in the blind reader's request.
+    known = alignment.strings(case, observed) if observed is not None else {}
     for step in case.steps:
         call = step.target.removeprefix("$")
         args = [expression(a) for a in step.args]
@@ -1544,7 +1672,12 @@ def operations(case, label=None):
         elif call == "hashable" and len(args) == 1:
             expr = f"can_hash_without_TypeError({args[0]})"
         if step.store:
-            lines.append(step.store + " = " + expr)
+            annotation = (
+                f"  # 该变量的观测值 {known[step.store]!r}"
+                if step.store in known
+                else ""
+            )
+            lines.append(step.store + " = " + expr + annotation)
         else:
             count += 1
             lines.append(f"print({expr})  # 输出 {count}")

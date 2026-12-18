@@ -657,6 +657,7 @@ def enqueue(db, owner, task, key, body):
                 "auto_repair",
                 "feedback_for_revision",
                 "example_feedback",
+                "continue_review",
             )
         }
         checkpoint["resumed_from"] = previous.id
@@ -761,6 +762,22 @@ def enqueue(db, owner, task, key, body):
                     422,
                 )
                 body = body.model_copy(update={"question": target})
+        retain_scope = bool(
+            body.auto_repair
+            and data.get("document")
+            and not message
+            and not replacement
+            and not body.require_checks
+            and (data.get("decision") or {}).get("question")
+        )
+        if retain_scope:
+            old_question = data["decision"]["question"]
+            check(
+                body.question in (None, old_question),
+                "沿用要求时不能改动其他小问，请先明确新的修订范围。",
+                422,
+            )
+            body = body.model_copy(update={"question": old_question})
         if body.question:
             check(
                 data["document"]
@@ -813,7 +830,10 @@ def enqueue(db, owner, task, key, body):
             if data["kind"] in (
                 "repository_understanding",
                 "code_review",
-            ) and constraints.marks_only(message):
+            ) and (
+                constraints.marks_only(message)
+                or (retain_scope and data["decision"].get("marks_only"))
+            ):
                 decision["marks_only"] = True
         if body.discussion_id:
             decision["discussion_id"] = body.discussion_id
@@ -873,6 +893,14 @@ def enqueue(db, owner, task, key, body):
             cycle=int(body.auto_repair),
             limit_question=body.question if body.auto_repair else None,
             feedback_for_revision=feedback,
+            continue_review=bool(
+                action == "draft"
+                and body.auto_repair
+                and not message
+                and feedback
+                and feedback.get("verdict") == "需核实"
+                and data.get("document")
+            ),
             proof_hash=body.proof_hash,
             confirmed_at=int(time.time()) if body.confirm else None,
         ),
@@ -945,6 +973,7 @@ def resumable(job):
                         "RUNTIME",
                         "NO_COMPLETION",
                         "PROPOSAL_FORMAT",
+                        "WORKER",
                     )
                 )
             )
@@ -1193,7 +1222,11 @@ def validation_issues(db, draft, snapshot):
 
 def current(db, draft):
     from app.authoring.dialogue import history
-    from app.authoring.prompts import legacy_check_request, requirements
+    from app.authoring.prompts import (
+        legacy_check_request,
+        requirements,
+        verified_summary,
+    )
 
     latest = db.scalar(recent_work(draft.task_id, draft.item_key).limit(1))
     snapshot = get_snapshot(db, draft)
@@ -1222,6 +1255,7 @@ def current(db, draft):
         "discussions": history(db, draft),
         "requirements": requirements(snapshot),
         "retain_original_topics": legacy_check_request(snapshot),
+        "verified_summary": verified_summary(snapshot),
         "draft_count": sum(
             v.reason in ("draft", "auto", "edit")
             and v.has_document

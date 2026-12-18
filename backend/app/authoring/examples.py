@@ -267,7 +267,10 @@ def packet(prepared):
             dict(
                 key=row["key"],
                 name=row["name"],
-                operations=prompts.operations(Scenario.model_validate(row)),
+                operations=prompts.operations(
+                    Scenario.model_validate(row),
+                    observed=prepared["actual"][row["key"]],
+                ),
                 rechecked=prompts.different_outputs(
                     row["expected"], prepared["actual"][row["key"]]
                 ),

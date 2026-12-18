@@ -523,6 +523,96 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             revisions.apply(data, self.files, {"fields": {"C1": {}}}, None)
 
+    def test_promoted_outline_replaces_only_derived_summary_in_new_whole_edit(self):
+        data = dict(
+            self.data,
+            proposal=dict(
+                title="理解组合输入",
+                summary="排除组合输入",
+                static={"2": "静态"},
+                outline=["入口", "组合输入", "限制", "回退", "边界"],
+            ),
+        )
+        c2 = data["document"]["fields"]["C2"]
+        c2.update(value="仓库理解 · 排除组合输入", source="考官", refs=[])
+        doc = revisions.editable_document(data, None)
+        self.assertIn("组合输入", doc["fields"]["C2"]["value"])
+        self.assertNotIn("排除", doc["fields"]["C2"]["value"])
+        self.assertEqual(c2["value"], "仓库理解 · 排除组合输入")
+        self.assertEqual(revisions.editable_document(data, 1), data["document"])
+        self.assertIsNone(
+            prompts.verified_summary(dict(data, adjustment=dict(summary="只读写入")))
+        )
+        c2["value"] = "自己改过的说明"
+        self.assertEqual(revisions.editable_document(data, None), data["document"])
+
+    def test_review_requires_each_number_and_honors_retained_scope(self):
+        data = self.data
+        review = {
+            "verdict": "需核实",
+            "issues": ["第 1 问和第 2 问的依据需要核对", "第 3 问请给出确切结论"],
+        }
+        ctx = dict(
+            data,
+            scope=dict(
+                repository="demo",
+                version="one",
+                files=list(self.files),
+                writable=[],
+                reference=None,
+            ),
+            proposal=dict(summary="逐问阅读代码", sources=data["document"]["sources"]),
+            goal="理解代码",
+            conversation=[],
+        )
+        prompt = revisions.request(ctx, review, None)
+        self.assertIn('"required_updates":{"q1":[],"q2":[],"q3":[]}', prompt)
+        self.assertIn('"operations":', prompt)
+        self.assertIn("steps", data["document"]["questions"][0]["checks"][0])
+        row = {"q2": {"reference": "更新第二问结论"}}
+        with self.assertRaises(Parts) as failure:
+            revisions.reviewed_patch(data, self.files, row, None, review)
+        issue = failure.exception
+        self.assertEqual(set(issue.paths), {"q1", "q3"})
+        keep = {
+            "keep": {
+                "basis": "第一问依据给出了精确的输入与值，核实源码无误",
+                "refs": ["src"],
+            }
+        }
+        completed = issue.apply(
+            row, {"q1": keep, "q3": {"reference": "更新第三问结论"}}
+        )
+        doc, _, response = revisions.reviewed_patch(
+            data, self.files, completed, None, review
+        )
+        self.assertEqual(response["retained"], {"q1": keep["keep"]})
+        self.assertEqual(response["issues"], review["issues"])
+        self.assertEqual(doc["questions"][0], data["document"]["questions"][0])
+        self.assertEqual(doc["questions"][1]["reference"], "更新第二问结论")
+        self.assertEqual(doc["questions"][2]["reference"], "更新第三问结论")
+        self.assertEqual(
+            set(revisions.review_targets(data["document"], review, 2)), {"q2"}
+        )
+        with self.assertRaises(Parts):
+            revisions.reviewed_patch(
+                data,
+                self.files,
+                {**completed, "q1": {"keep": {"basis": "太短", "refs": []}}},
+                None,
+                review,
+            )
+        self.assertTrue(
+            revisions.applicable(data, review, dict(cycle=1, continue_review=True))
+        )
+        data["document"]["questions"][0][
+            "body"
+        ] = "请在当前终端实际运行以下操作，提供截图"
+        with self.assertRaises(Parts) as denied:
+            revisions.reviewed_patch(data, self.files, completed, None, review)
+        self.assertEqual(set(denied.exception.paths), {"q1"})
+        self.assertIn("无终端", str(denied.exception))
+
     def test_review_may_replace_an_input_only_with_its_own_answer_and_valid_checks(
         self,
     ):
