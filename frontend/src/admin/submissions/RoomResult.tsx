@@ -47,6 +47,7 @@ export default function RoomResult({ roomId, onNavigate, onExpired }: Props & { 
   const [revision, setRevision] = useState(0);
   const [reading, setReading] = useState(true);
   const archive = archivePage(location.search);
+  const queue = new URLSearchParams(location.search).get('view') === 'review';
   const search = new URLSearchParams(location.search);
   const submission = search.get('submission');
   const timeline = search.get('tab') === 'timeline';
@@ -79,7 +80,7 @@ export default function RoomResult({ roomId, onNavigate, onExpired }: Props & { 
 
   return <section className="examiner-rooms room-dossier">
     <div className="dossier-tools">
-      <a className="back-trail" href={archive ? archiveUrl(archive) : roomsPath}>← {archive ? '返回历史答卷' : '返回考试房间'}</a>
+      <a className="back-trail" href={archive ? archiveUrl(archive) : queue ? roomsPath + '?view=review' : roomsPath}>← {archive ? '返回历史答卷' : queue ? '返回阅卷列表' : '返回考试房间'}</a>
       <button className="tool-action" disabled={reading} onClick={refresh}><WorkspaceIcon name="refresh" />刷新结果</button>
     </div>
     {error && <div className="room-error"><p role="alert">{error}</p><button onClick={refresh}>重新读取房间</button></div>}

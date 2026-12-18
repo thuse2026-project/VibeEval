@@ -20,7 +20,7 @@ export default function RoomComposer({ account, id, draft, scope, initialMeta, o
   const template = meta?.current_template;
   const outdated = fixed && template && form.templateVersion && form.templateVersion !== template.version;
   const available = !outdated && (fixed ? template?.can_create : meta?.can_create_paper);
-  const author = authoringUrl(composeUrl(id, 'mine'));
+  const author = authoringUrl(pendingCreation ? bankUrl('mine', null) : composeUrl(id, 'mine'));
   const ready = (!!available || !!pendingCreation) && (fixed || canCreatePaper(selection));
 
   useEffect(() => {

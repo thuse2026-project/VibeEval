@@ -22,6 +22,7 @@ from app.admin.router import current_session
 from app.core.security import require_browser_header
 from app.db.models import AuthoringItem, AuthoringTask, PaperVersionBinding
 from app.exam_flow.types import PublicQuestion, digest
+from app.grading.four_rules import PROCESS
 
 router = APIRouter(
     prefix="/api/v1/admin/r2/questions",
@@ -387,6 +388,17 @@ def question_detail(
             binding = db.get(PaperVersionBinding, question_version_id)
             if binding is None or not isinstance(binding.questions, dict):
                 raise HTTPException(409, "本题公开材料暂不可读")
+            # Only public workspace paths and point totals belong in the preview.
+            code = bool(binding.marking.get("objective_sha256"))
+            answers = sum(c["maximum"] for c in binding.marking["criteria"])
+            process = sum(points for _, points, _ in PROCESS) if code else 0
+            result["resources"] = {
+                "files": len(binding.spec["files"]),
+                "writable": binding.spec.get("writable", []),
+                "answers": answers,
+                "process": process,
+                "objective": 100 - answers - process if code else 0,
+            }
             prompts = binding.questions.get(stage.phases[0].question_ref)
             if (
                 not isinstance(prompts, list)

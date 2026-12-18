@@ -16,6 +16,7 @@ export function VersionInfo({ question: q }: { question: Question }) {
 }
 
 type Detail = Question & {
+  resources?: { files: number; writable: string[]; objective: number; answers: number; process: number };
   phases?: { title: string; duration_seconds: number }[];
   questions?: { title: string; body: string }[];
 };
@@ -105,6 +106,14 @@ function QuestionDetail({ item, onExpired, block, records }: {
         {detail.phases.map((p, i) => <span key={i}>{p.title} · {p.duration_seconds % 60
           ? p.duration_seconds + ' 秒' : p.duration_seconds / 60 + ' 分钟'}</span>)}
       </div>}
+      {detail.resources && <section className="resource-summary" aria-label="代码与评分">
+        <details><summary>代码范围 · {detail.resources.files} 个文件 · {detail.resources.writable.length ? detail.resources.writable.length + ' 个可编辑' : '只读'}</summary>
+          {detail.resources.writable.map(path => <code key={path}>{path}</code>)}
+          <span>仓库 · {detail.repository_id}</span>
+        </details>
+        <p>评分构成 · {detail.resources.objective > 0 && <>客观测试 {detail.resources.objective} 分 · </>}
+          主观问答 {detail.resources.answers} 分{detail.resources.process > 0 && <> · 作答过程 {detail.resources.process} 分</>}</p>
+      </section>}
       {prompts.length ? <PromptPreview questions={prompts} title={item.title} records={recordLink} />
         : (hint || records) && <div className="bank-recovery">{hint && <span>{hint}</span>}{recordLink}</div>}
     </>}
@@ -225,11 +234,11 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
           const name = hint ? q.title + ' · ' + hint : q.title;
           const count = selected.filter(item => item.question_version_id === id).length;
           const selectable = q.import_status === 'ready';
-          return <li key={id}>
+          return <li key={id} data-picked={count > 0}>
             <div className="bank-line">
               <button type="button" className="question-title" aria-label={'题目版本 ' + name} aria-expanded={open}
                 onClick={() => setExpanded(open ? '' : id)}>
-                <span>{q.title}{hint && <small className="variant-note">{hint}</small>}</span><WorkspaceIcon name="collapse" />
+                <span>{q.title}<small className="variant-note">{q.question_id && q.question_id + ' · '}{id.replace(/^(authq_|release-|fixed-)/, '').slice(0, 8)}</small>{hint && <small className="variant-note">{hint}</small>}</span><WorkspaceIcon name="collapse" />
               </button>
               <span className="bank-kind">{kinds[q.kind] ?? q.kind}</span>
               <span className="bank-repo">{q.repository_name || q.repository_id}</span>
@@ -237,10 +246,10 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
                 {blocked[id] ? '暂不可用' : statuses[q.import_status] ?? '尚未就绪'}
               </span>}
               <div className="bank-add">
-                {count > 0 && <small>已选 {count} 次</small>}
+                {count > 0 && <small><WorkspaceIcon name="check" /> 已选 {count} 次</small>}
                 {onSelect && selectable && (readyOnly || !full) && <button type="button" className="text-action" disabled={full || blocked[id]}
                   aria-label={action + ' ' + name} onClick={() => onSelect(q)}>
-                  <WorkspaceIcon name="add" />{readyOnly ? '添加' : '加入本卷'}
+                  <WorkspaceIcon name="add" />{readyOnly ? (count ? '再添加' : '添加') : draftId ? '加入本卷' : '用此题组卷'}
                 </button>}
               </div>
             </div>

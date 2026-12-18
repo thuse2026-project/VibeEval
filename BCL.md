@@ -436,3 +436,12 @@ BCL 只读复审：首轮两个 blocking 已修复，分别固定考生快照与
 - 1440px 桌面与 390px 手机详情截图已查看，手机无外部横向溢出，代码区域只读，所有浏览器检查无 JavaScript 异常。截图仅在 runtime/。
 - 再次运行维护者样题验证：原始 8 项中仅 2 项预期失败、0 错误，参考修复 8 项通过，原始考生工程未修改。
 - 监督最终重读最新暂存实现、固定演示快照、导航、BCL、README/API 和交接说明；独立 15 项详情/契约测试通过。最终实质问题 0：blocking 0、deferred 0、non-blocking style 0。真实提交/快照/数据库为已明确的外部范围，不计作本人的已完成实现；人工验收未替用户勾选。
+
+## R2 考官工作台重构（本地）
+- [x] 首页突出出题和房间，题库作次入口。出题沿用任务与 ZIP，入库定位对应题目，不改 Agent 和计费。
+- [x] 题库和组卷共用编号、详情与公私选题，题库能开始或接续组卷，草稿保留顺序和入场设置。
+- [x] 房间以列表为主，新建时组卷，已交卷可集中阅卷并返回。阅卷和房间独立记忆筛选。固定卷及建房待确认时，导航出题回到我的题库。
+
+设计依据为 12 月 18 日会议字幕、白板和 [UI UX Pro Max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/tree/33026f90ac8b5f9953d8e4c8c33c7c695b072d1e)。实际运行 scripts/search.py 的 education assessment dashboard --design-system、geometric bold typography --domain style、educational platform --domain product 和换行、提交反馈、React 检索。采用网格、几何色块、青绿配色和键盘焦点，双入口等距插画为本项目原创。保留现有中文字体。
+
+本地验证（2026-12-18）：npm run build、npm run lint、npm test（13 项）、Playwright examiner-rooms.e2e.spec.mjs（23 项含模拟接口）、隔离 PostgreSQL pytest test_paper_binding.py、test_question_authoring.py、test_examiner_papers.py（24 项）通过。Chrome 配合本地样例 API 实测出题任务、TinyDB ZIP 入库、定位私题、混选 Datasette、调序和建房。375、768、1024、1440 宽度的首页、题库、组卷、房间均无整页横向溢出。仅使用本地测试沙箱，未连接展示服务器，未调用真实出题 Agent。

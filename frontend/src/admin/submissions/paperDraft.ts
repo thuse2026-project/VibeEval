@@ -41,6 +41,7 @@ export function saveDraft(account: string, id: string, draft: PaperDraft) {
     } else if (sessionStorage.getItem(recentKey(account)) === id) {
       sessionStorage.removeItem(recentKey(account));
     }
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('vibeeval:paper-change'));
   } catch {
     throw new Error('当前浏览器无法保存组卷草稿，请允许此站点使用标签页存储后重试。');
   }
@@ -118,7 +119,7 @@ export function composeUrl(draft: string, scope: Scope) {
 }
 
 export function authoringUrl(returnTo: string, version?: string) {
-  const path = import.meta.env.VITE_QUESTION_AUTHORING_PATH;
+  const path = import.meta.env.VITE_QUESTION_AUTHORING_PATH ?? '/admin/r2/authoring';
   if (!path?.startsWith('/') || path.startsWith('//')) return null;
   try {
     const url = new URL(path, window.location.origin);

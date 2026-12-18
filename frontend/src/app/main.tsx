@@ -5,6 +5,7 @@ import Entry from '../candidate/entry/Entry';
 import Overview from '../admin/submissions/Overview';
 import Detail from '../admin/submissions/Detail';
 import StageReview from '../admin/submissions/StageReview';
+import { ExaminerHome, ExaminerNav } from '../admin/submissions/ExaminerHome';
 import ExaminerRooms from '../admin/submissions/ExaminerRooms';
 import QuestionBank from '../admin/submissions/QuestionBank';
 import QuestionAuthoring from '../admin/submissions/QuestionAuthoring';
@@ -70,7 +71,8 @@ function App() {
   const bankAdmin = pathname === bankPath;
   const authoringTask = pathname.match(/^\/admin\/r2\/authoring\/(author_[a-f0-9]{32})$/)?.[1] ?? null;
   const authoringAdmin = pathname === '/admin/r2/authoring' || authoringTask !== null;
-  const roomAdmin = roomHome || pathname === '/admin/r2' || pathname === '/admin/r2/rooms' || roomId !== null;
+  const home = roomHome || (pathname === '/admin/r2' && !new URLSearchParams(search).has('draft'));
+  const roomAdmin = pathname === '/admin/r2' || pathname === '/admin/r2/rooms' || roomId !== null;
   const stagedId = pathname.match(/^\/admin\/r2\/submissions\/([^/]+)$/)?.[1] ?? null;
   const submissionsAdmin = pathname === '/admin/r2/submissions' || stagedId !== null;
   const source = new URLSearchParams(search).get('source') === 'demo' ? 'demo' : 'live';
@@ -101,6 +103,8 @@ function App() {
   useEffect(() => {
     let title = '管理首页';
     if (!user) title = '考官登录';
+    else if (home) title = '考官工作台';
+    else if (roomAdmin && !roomId && new URLSearchParams(search).get('view') === 'review') title = '阅卷';
     else if (roomAdmin) title = roomId ? '考试结果' : new URLSearchParams(search).has('draft') ? '创建房间' : '考试房间';
     else if (bankAdmin) title = '题库';
     else if (authoringAdmin) title = authoringTask ? '出题任务' : '命题工作台';
@@ -112,7 +116,7 @@ function App() {
     if (loading || connectionError || detailId || stagedAdmin) return;
     if (user && pathname === '/admin/login') navigate(search ? `/admin${search}` : '/admin/r2', true);
     else if (!user && pathname !== '/admin/login') navigate(`/admin/login${search}`, true);
-  }, [user, loading, connectionError, detailId, stagedAdmin, bankAdmin, roomAdmin, roomId, fourId, stagedId, submissionsAdmin, authoringAdmin, authoringTask, pathname, search, navigate]);
+  }, [user, loading, connectionError, detailId, stagedAdmin, home, bankAdmin, roomAdmin, roomId, fourId, stagedId, submissionsAdmin, authoringAdmin, authoringTask, pathname, search, navigate]);
 
   useEffect(() => {
     if (!user) return;
@@ -143,11 +147,12 @@ function App() {
       await api('logout', {});
       if (user) {
         saveRoomView(user.username, null);
+        saveRoomView(user.username, null, true);
         clearFilters(user.username);
       }
       authRequest.current++; setUser(null);
       clearInterrupted();
-      setNotice('已安全退出登录。'); navigate(stagedAdmin ? '/admin/r2/rooms' : '/admin/login', true);
+      setNotice('已安全退出登录。'); navigate(stagedAdmin ? '/admin/r2' : '/admin/login', true);
     }
     catch (error) { setLogoutError((error as Error).message); }
     finally { setLoggingOut(false); }
@@ -156,7 +161,8 @@ function App() {
   const content = loading ? <div className="status-panel" role="status">正在确认登录状态…</div>
         : connectionError ? <div className="status-panel"><h1>暂时无法连接服务</h1><p role="alert">{connectionError}</p><button className="primary" onClick={() => void checkSession()}>重新连接</button></div>
         : user ? stagedAdmin
-          ? authoringAdmin
+          ? home ? <ExaminerHome account={user.username} />
+            : authoringAdmin
             ? <QuestionAuthoring key={[user.username, authoringTask ?? 'home', new URLSearchParams(search).get('revise')].join(':')}
               taskId={authoringTask} search={search} onNavigate={navigate} onExpired={expireSession} />
             : bankAdmin
@@ -172,7 +178,7 @@ function App() {
             : <section className="examiner-rooms unknown-page">
               <h1>页面不存在</h1>
               <p>请检查链接，或从考试房间重新进入。</p>
-              <a href="/admin/r2/rooms">← 返回考官工作台</a>
+              <a href="/admin/r2">← 返回考官工作台</a>
             </section>
           : detailId
           ? <Detail key={`${source}:${detailId}`} submissionId={detailId} source={source} search={search}
@@ -186,12 +192,13 @@ function App() {
           }} />;
 
   if (stagedAdmin || !user) return <CandidateFrame
-    entryHref="/admin/r2/rooms" label={fourId && user ? '阅卷工作台' : '考官工作台'} homeLabel="考官工作台"
+    entryHref="/admin/r2" label={fourId && user ? '阅卷工作台' : '考官工作台'} homeLabel="考官工作台"
     className={`examiner-frame ${user ? (fourId ? 'examiner-workspace-frame' : 'examiner-list-frame') : 'examiner-auth-frame'}`}
     actions={user && <div className="examiner-account"><span>{user.name}</span>
       <button type="button" onClick={() => void logout()} disabled={loggingOut}>{loggingOut ? '正在退出…' : '退出'}</button></div>}
   >
     {logoutError && <p className="flow-error examiner-frame-alert" role="alert">{logoutError}</p>}
+    {user && stagedAdmin && !home && !fourId && <ExaminerNav account={user.username} path={pathname} search={search} />}
     {content}
   </CandidateFrame>;
 

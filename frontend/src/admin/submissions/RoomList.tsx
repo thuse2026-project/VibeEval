@@ -24,10 +24,11 @@ type Props = RoomProps & {
 };
 
 export default function RoomList({ account, onNavigate, onExpired, onStart, created, onDismiss, notice, storageError }: Props) {
-  const [view] = useState(() => readRoomView(account));
+  const queue = new URLSearchParams(location.search).get('view') === 'review';
+  const [view] = useState(() => readRoomView(account, queue));
   const [recent] = useState(() => recentDraft(account));
   const [query, setQuery] = useState(view.query);
-  const [filter, setFilter] = useState(view.filter);
+  const [filter, setFilter] = useState(queue ? 'completed' : view.filter);
   const [list, setList] = useState<Listing | null>(null);
   const [meta, setMeta] = useState<RoomMeta | null>(null);
   const [credential, setCredential] = useState<Creation | null>(null);
@@ -50,7 +51,7 @@ export default function RoomList({ account, onNavigate, onExpired, onStart, crea
     setQuery(text);
     setFilter(status);
     setRevision(v => v + 1);
-    saveRoomView(account, { query: text, filter: status, shown: restore.current.shown });
+    saveRoomView(account, { query: text, filter: status, shown: restore.current.shown }, queue);
   }
 
   useEffect(() => {
@@ -89,8 +90,8 @@ export default function RoomList({ account, onNavigate, onExpired, onStart, crea
       anchorRow.current?.querySelector('button')?.focus({ preventScroll: true });
       restore.current.anchor = undefined;
     }
-    saveRoomView(account, { query, filter, shown: list.items.length });
-  }, [account, query, filter, list]);
+    saveRoomView(account, { query, filter, shown: list.items.length }, queue);
+  }, [account, query, filter, list, queue]);
 
   async function moreOrToken(room?: Room) {
     if (!list || pending) return;
@@ -118,7 +119,7 @@ export default function RoomList({ account, onNavigate, onExpired, onStart, crea
   }
 
   function review(item: Room) {
-    saveRoomView(account, { query, filter, shown: list?.items.length ?? 0, anchor: item.id });
+    saveRoomView(account, { query, filter, shown: list?.items.length ?? 0, anchor: item.id }, queue);
     onNavigate(item.grading?.review_submission_id
       ? reviewUrl(item.grading.review_submission_id, item.id) : resultUrl(item.id));
   }
@@ -129,20 +130,20 @@ export default function RoomList({ account, onNavigate, onExpired, onStart, crea
     if (names.has(item.candidate_name)) duplicates.add(item.candidate_name);
     names.add(item.candidate_name);
   }
-  const filtered = !!(query || filter);
+  const filtered = !!(query || (!queue && filter));
   return <section className="examiner-rooms rooms-home">
     <header className="examiner-heading room-page-heading">
-      <h1>考试房间</h1>
-      <div className="room-page-actions" role="group" aria-label="考试管理">
+      <h1>{queue ? '阅卷' : '考试房间'}</h1>
+      {!queue && <div className="room-page-actions" role="group" aria-label="考试管理">
         <a href={bankUrl('public', null)}><WorkspaceIcon name="book" />题库</a>
         <button className="flow-primary" disabled={!canCreate} onClick={() => meta && onStart(!!meta.can_create_paper, meta)}>
           <WorkspaceIcon name="add" />创建房间
         </button>
-      </div>
+      </div>}
     </header>
     {storageError && <p role="alert">{storageError}</p>}
     {notice && <p role="status">{notice}</p>}
-    {recent && !created && <div className="resume-draft">
+    {recent && !queue && !created && <div className="resume-draft">
       <span>未完成的{recent.draft.fixed ? '房间' : '组卷'}草稿{recent.draft.name && ' · ' + recent.draft.name}
         {!recent.draft.fixed && ' · ' + recent.draft.selection.items.length + ' 题'}</span>
       <a href={composeUrl(recent.id, recent.draft.scope ?? 'public')}>继续编辑 <WorkspaceIcon name="forward" /></a>
@@ -153,22 +154,22 @@ export default function RoomList({ account, onNavigate, onExpired, onStart, crea
         <input type="search" maxLength={80} aria-label="搜索考生" placeholder="搜索考生姓名" value={query}
           onChange={e => reset(e.target.value, filter)} />
       </label>
-      <select aria-label="考试状态" value={filter} onChange={e => reset(query, e.target.value)}>
+      {queue ? <span className="flow-note">仅显示已交卷的房间</span> : <select aria-label="考试状态" value={filter} onChange={e => reset(query, e.target.value)}>
         <option value="">全部状态</option>
         {Object.entries(states).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
-      </select>
+      </select>}
       <button className="tool-action" aria-label="刷新房间" title="刷新房间" disabled={!!pending} onClick={() => reset(query, filter, true)}><WorkspaceIcon name="refresh" /></button>
-      {filtered && <button className="text-action reset-filter" onClick={() => reset('', '')}>清除筛选</button>}
+      {filtered && <button className="text-action reset-filter" onClick={() => reset('', queue ? 'completed' : '')}>清除筛选</button>}
       <a className="archive-link" href={archivePath}>历史答卷与评分 <WorkspaceIcon name="forward" /></a>
     </div>
-    {list && !canCreate && <p className="flow-note">房间创建需要启用试卷与凭证配置。</p>}
+    {list && !queue && !canCreate && <p className="flow-note">房间创建需要启用试卷与凭证配置。</p>}
     {error && <div className="room-error"><p role="alert">{error}</p>
       <button onClick={() => reset(query, filter, true)} disabled={!!pending}>重新读取房间</button>
     </div>}
     {!list && !error && <p className="empty-state" role="status">正在读取房间…</p>}
     {list && !list.items.length && <div className="empty-state" role="status">
-      <strong>{filtered ? '没有符合条件的房间' : '还没有考试房间'}</strong>
-      <p>{filtered ? '换一个姓名或清除筛选条件。' : canCreate ? '创建房间后，在这里查看入场凭证和考试进度。' : '暂时没有可查看的考试。'}</p>
+      <strong>{filtered ? '没有符合条件的房间' : queue ? '尚无已交卷的房间' : '还没有考试房间'}</strong>
+      <p>{filtered ? '换一个姓名或清除筛选条件。' : queue ? '考生交卷后，可在这里查看作答并评定成绩。' : canCreate ? '创建房间后，在这里查看入场凭证和考试进度。' : '暂时没有可查看的考试。'}</p>
     </div>}
     {!!list?.items.length && <table className="room-table" aria-label="考试房间列表" aria-busy={pending === 'list'}>
       <colgroup>{['candidate','paper','status','deadline','grade','action'].map(col => <col className={'room-col-' + col} key={col} />)}</colgroup>

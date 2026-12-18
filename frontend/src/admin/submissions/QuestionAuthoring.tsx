@@ -281,6 +281,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
       </div>
       : <p role="status">正在读取…</p>)}
     {!taskId && home && <>
+      <p className="desk-guide">新建任务后，将任务说明交给出题 Agent。上传生成的 ZIP 后，题目自动存入我的题库，通过校验即可组卷。</p>
       <div className="ink-tabs" role="group" aria-label="命题记录">
         <button aria-pressed={homeView === 'tasks'} onClick={() => onNavigate(page + returnQuery)}>出题任务 <small>{home.tasks.length}</small></button>
         <button aria-pressed={homeView === 'questions'} onClick={() => onNavigate(page + importsQuery)}>入库记录 <small>{home.questions.length}</small></button>
@@ -368,7 +369,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
             {item.selectable && item.question_version_id
               ? <a className="import-locate" href={locate(item.question_version_id)}
                 aria-label={(fromPaper ? '在组卷中查看 ' : '在题库中查看 ') + [item.title, hintFor(item)].filter(Boolean).join(' · ')}>
-                <strong>{item.title || item.item_key}</strong><WorkspaceIcon name="forward" />
+                <strong>{item.title || item.item_key}</strong> · {fromPaper ? '返回选题' : '查看题目'}<WorkspaceIcon name="forward" />
               </a> : <strong>{item.title || item.item_key}</strong>}
             <span className="import-state" data-status={item.status === 'failed' ? 'failed' : item.selectable ? 'ready' : item.binding_status ?? 'pending'}>
               {item.status === 'imported' && '已入库 · '}{importLabel(item)}

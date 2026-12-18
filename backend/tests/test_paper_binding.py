@@ -506,6 +506,16 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(preview["question_version_id"], version)
         self.assertEqual(preview["questions"][0]["body"], sample.task_text)
         self.assertTrue(preview["phases"])
+        self.assertEqual(
+            preview["resources"],
+            {
+                "files": len(sample.files),
+                "writable": list(sample.writable),
+                "answers": 20,
+                "process": 10,
+                "objective": 70,
+            },
+        )
         for hidden in (
             "grading_ref",
             "private fixture",
