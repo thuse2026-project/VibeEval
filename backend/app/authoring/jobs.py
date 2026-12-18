@@ -243,6 +243,8 @@ class Lease:
                 in (
                     "BUDGET",
                     "MODEL_LIMIT",
+                    "MODEL_LENGTH",
+                    "MODEL_STALLED",
                     "MODEL_QUOTA",
                     "MODEL_FORBIDDEN",
                     "MODEL_CONFIGURATION",

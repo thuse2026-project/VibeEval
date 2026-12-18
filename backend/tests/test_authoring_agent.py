@@ -246,6 +246,95 @@ class RelayTests(unittest.TestCase):
                     )
                 proxy.assert_not_called()
 
+    def test_limit_continuations_before_reservation_and_ignore_old_sessions(self):
+        progress = oc.TurnProgress({})
+        history = []
+
+        def read(offset):
+            args = dict(path="read.py", offset=offset)
+            if len(history) % 2:
+                args = dict(reversed(list(args.items())))
+            history.append(
+                {
+                    "tool_calls": [
+                        dict(
+                            id=len(history),
+                            function=dict(name="read", arguments=json.dumps(args)),
+                        )
+                    ]
+                }
+            )
+            progress.before({"messages": history})
+
+        read(1)  # old session
+        read(1)
+        self.assertEqual(progress.stalls, 0)
+        read(1)
+        read(1)
+        read(2)  # a new offset counts
+        self.assertEqual(progress.stalls, 0)
+        read(2)
+        read(1)
+        with self.assertRaisesRegex(oc.RunError, "MODEL_STALLED"):
+            read(2)
+        progress = oc.TurnProgress({"a": "test"})
+        for _ in range(progress.remaining):
+            progress.before(dict(messages=[]))
+        with self.assertRaisesRegex(oc.RunError, "MODEL_STALLED"):
+            progress.before(dict(messages=[]))
+
+    def test_length_limit_and_usage_of_last_incomplete_stream(self):
+        ready = dict(
+            event="ready",
+            version="2.5.1",
+            skill=hashlib.sha256(skill_files()["SKILL.md"]).hexdigest(),
+        )
+        model = dict(
+            event="model", payload=dict(model=oc.MODEL, stream=True, messages=[])
+        )
+        llm = LLMSettings("http://localhost", "test", oc.MODEL)
+        for endings, calls in [
+            ([model, model, model], 2),
+            ([model, dict(event="result", text="{}", tools=[])], 1),
+        ]:
+            with (
+                patch.object(oc, "isolated", return_value=nullcontext()),
+                patch.object(oc, "Channel") as channel,
+                patch.object(oc.httpx, "Client") as client,
+            ):
+                response = Mock(status_code=200)
+                client.return_value.__enter__.return_value.stream.return_value.__enter__.return_value = (
+                    response
+                )
+                response.iter_lines.return_value = [
+                    'data: {"choices":[{"finish_reason":"length"}]}',
+                    'data: {"choices":[],"usage":{"prompt_tokens":42,"completion_tokens":8192}}',
+                ]
+                channel.return_value.next.side_effect = [
+                    ready,
+                    dict(event="session", session="safe"),
+                    *endings,
+                ]
+                reserve, usage = Mock(), Mock()
+                with self.assertRaisesRegex(oc.RunError, "MODEL_LENGTH"):
+                    oc.run_turn(
+                        None,
+                        None,
+                        llm,
+                        scope="turn",
+                        files={},
+                        source={},
+                        prompt="x",
+                        key="k",
+                        check=Mock(),
+                        notify=Mock(),
+                        reserve=reserve,
+                        usage=usage,
+                    )
+                self.assertEqual(reserve.call_count, calls)
+                self.assertEqual(usage.call_count, calls)
+                self.assertEqual(usage.call_args.args[0]["completion_tokens"], 8192)
+
     def test_guest_recovery_rejects_missing_or_quoted_turn(self):
         job = {"session": "s", "key": "first", "recover": True}
         api = Mock(return_value={"data": {"id": "s"}})

@@ -285,6 +285,66 @@ class Answer:
     tools: tuple[tuple[str, str], ...]
 
 
+class TurnProgress:
+    """Stop repeated continuation or tool loops *before* the next reservation.
+
+    The first request can include an entire older conversation. Ignore those
+    calls. Re-reading a file at a different offset or with a new search is
+    useful. Tool IDs, JSON whitespace and key order are not progress.
+    """
+
+    def __init__(self, files):
+        self.remaining = 12 + min(20, len(files))
+        self.seen = set()
+        self.previous = None
+        self.stalls = 0
+        self.truncated = 0
+
+    def before(self, payload):
+        messages = payload.get("messages")
+        if not isinstance(messages, list):
+            raise RunError("MODEL_PROTOCOL")
+        if self.truncated >= 2:
+            raise RunError("MODEL_LENGTH")
+        history = []
+        for message in messages:
+            if not isinstance(message, dict):
+                raise RunError("MODEL_PROTOCOL")
+            for call in message.get("tool_calls") or []:
+                if not isinstance(call, dict):
+                    raise RunError("MODEL_PROTOCOL")
+                function = call.get("function") or {}
+                if not isinstance(function, dict):
+                    raise RunError("MODEL_PROTOCOL")
+                args = function.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        pass
+                try:
+                    history.append(digest([function.get("name"), args]))
+                except ValueError:
+                    raise RunError("MODEL_PROTOCOL") from None
+        count = len(history)
+        if self.previous is not None:
+            if count < self.previous:
+                # Context compaction can change the visible tool history.
+                self.stalls = 0
+                self.seen.clear()
+            else:
+                additions = history[self.previous :]
+                if additions and self.seen.issuperset(additions):
+                    self.stalls += 1
+                else:
+                    self.stalls = 0
+                self.seen.update(additions)
+        self.previous = count
+        if self.stalls >= 3 or not self.remaining:
+            raise RunError("MODEL_STALLED")
+        self.remaining -= 1
+
+
 def relay(settings, channel, payload, usage, reserve, *, retry=True):
     if (
         settings.model not in MODELS
@@ -331,6 +391,7 @@ def relay(settings, channel, payload, usage, reserve, *, retry=True):
             channel.send(status=200, mime="text/event-stream")
             total = 0
             meter = None
+            truncated = False
             for line in response.iter_lines():
                 channel.check()
                 total += len(line)
@@ -340,6 +401,11 @@ def relay(settings, channel, payload, usage, reserve, *, retry=True):
                     part = json.loads(line[5:])
                     if part.get("model") and part["model"] != settings.model:
                         raise RunError("MODEL_MISMATCH")
+                    if any(
+                        c.get("finish_reason") == "length"
+                        for c in part.get("choices") or []
+                    ):
+                        truncated = True
                     if part.get("usage"):
                         meter = part["usage"]
                 channel.send(chunk=base64.b64encode((line + "\n").encode()).decode())
@@ -357,6 +423,7 @@ def relay(settings, channel, payload, usage, reserve, *, retry=True):
                 }
             )
             channel.send(done=True)
+            return truncated
 
 
 def run_turn(
@@ -395,6 +462,8 @@ def run_turn(
         )
         ready = False
         current = None
+        progress = TurnProgress(files)
+        truncated = False
         while True:
             guard()
             event = channel.next()
@@ -416,10 +485,15 @@ def run_turn(
             elif kind == "model" and current:
                 if recover:
                     raise RunError("INTERRUPTED")
-                relay(settings, channel, event["payload"], usage, reserve)
+                progress.before(event["payload"])
+                truncated = relay(settings, channel, event["payload"], usage, reserve)
+                if truncated:
+                    progress.truncated += 1
             elif kind == "tool" and current:
                 notify(event)
             elif kind == "result" and current:
+                if truncated:
+                    raise RunError("MODEL_LENGTH")
                 return Answer(
                     current, event["text"], tuple(tuple(r) for r in event["tools"])
                 )
