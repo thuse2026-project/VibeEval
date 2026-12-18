@@ -423,6 +423,18 @@ def material(data, files, reference, question, result, *, controls=None, observe
 
 def finish(data, files, doc, variants):
     """Run every draft-level check on both whole proposals and merged edits."""
+    decision = data.get("decision") or {}
+    if decision.get("marks_only"):
+        n = decision["question"] - 1
+        original = data["document"]["questions"][n]
+        current = doc.questions[n].model_dump(mode="json")
+        if any(
+            current.get(k) != original.get(k)
+            for k in current.keys() - {"marks", "reference"}
+        ):
+            raise ValueError(
+                "本次只改评分点，可同步修订参考答案中的评分说明，不能改动题面、用例或试考作答。"
+            )
     for ref in doc.sources.values():
         ref.verify(files)
     require_coverage(data, doc)
@@ -1054,6 +1066,24 @@ def draft_prompt(
         packet.pop("previous", None)
     if tests:
         packet["approved_tests"] = tests
+    if question and (data.get("decision") or {}).get("marks_only"):
+        # Keep other questions out of the scoring edit. Existing source IDs
+        # are still available, and the full document is reviewed afterwards.
+        previous = data["document"]
+        packet["previous"] = dict(
+            sources=previous["sources"], question=previous["questions"][question - 1]
+        )
+        return (
+            header("主命题 Agent，修订已授权的评分点")
+            + read_manifest(data, previous=True)
+            + f"仅修订第 {question} 问的评分。保留原考点、其他评分点的含义及本问总分。"
+            + '返回 {"marks":[{"key":"原评分键","points":正整数,"anchor":"具体可独立给分的标准","refs":["原依据编号"]}]}。'
+            + "marks 为本问完整评分表。确需同步时才返回 reference 完整原参考答案与修订的评分说明。"
+            + "不要修改题面、试考作答或检查。需要补充源码依据时另加 sources，限本问引用的 r 前缀新编号。"
+            + CITATION
+            + "\n"
+            + json_text(packet)
+        )
     if kind == "repository_understanding":
         specific = """探索页给方向不泄露后续题目，五问各 20 分，每问含 2 至 4 个可分开判分的点和可接受等价解释。核对每问初始值、执行次序与异常处理。若异常后仍有操作，题面须明确捕获后继续，或说明异常导致中止。"""
         if len(required_checks(data)) == 5:

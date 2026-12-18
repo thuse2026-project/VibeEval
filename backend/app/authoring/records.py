@@ -15,7 +15,7 @@ from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy import func, select
 
 from app.admin.authoring import owned_task
-from app.authoring import preflight, sources
+from app.authoring import constraints, preflight, sources
 from app.authoring.draft import KIND_NAMES, Draft, Strict, apply_coding_rules
 from app.authoring.skill import skill_digest
 from app.db.models import (
@@ -729,6 +729,17 @@ def enqueue(db, owner, task, key, body):
             "请核对当前方案并确认，不能代签或复用旧决定",
         )
         check(data["kind"] in KIND_NAMES, "请先确认推荐题型")
+        if message and data.get("document") and not replacement:
+            # Keep the request fingerprint above unchanged for idempotency.
+            # A whole-document default cannot erase an explicit narrow scope.
+            target = constraints.scoped_target(message)
+            if target:
+                check(
+                    body.question in (None, target) and not body.require_checks,
+                    f"文字要求只修改第 {target} 问，请核对修订范围后再提交。",
+                    422,
+                )
+                body = body.model_copy(update={"question": target})
         if body.question:
             check(
                 data["document"]
@@ -760,6 +771,11 @@ def enqueue(db, owner, task, key, body):
             decision["check_questions"] = list(data["proposal"]["check_questions"])
         if body.question:
             decision["question"] = body.question
+            if data["kind"] in (
+                "repository_understanding",
+                "code_review",
+            ) and constraints.marks_only(message):
+                decision["marks_only"] = True
         if body.discussion_id:
             decision["discussion_id"] = body.discussion_id
         if suggestion:

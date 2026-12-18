@@ -75,13 +75,35 @@ export function DiscussionThread({ item, disabled, run }: { item: Detail; disabl
 const modes = { discuss: '交流', draft: '直接修改', plan: '讨论新方案' } as const;
 type Mode = keyof typeof modes;
 
+// Reflect an unambiguous limit while the examiner types. The API independently
+// enforces the same boundary, including for older clients.
+function requestedQuestion(text: string) {
+  const part = /(?:第\s*([一二三四五1-5])\s*(?:小问|问|小题)|[qQ]([1-5])(?![0-9]))/.source;
+  const only = /(?<![不非])(?:只|仅|单独)\s*(?:需要|需|想|希望)?\s*(?:修改|更新|调整|替换|重写|更换|改动|改写|换掉|改|调)?\s*/.source;
+  const grading = /(?:的)?(?:评分|判分|给分|分值|分配比例|分数)/.source;
+  const matches = new Set<string>();
+  for (const pattern of [only + part, part + '\\s*' + only + grading]) {
+    for (const match of text.matchAll(new RegExp(pattern, 'g'))) {
+      const rest = text.slice(match.index + match[0].length);
+      if (/^\s*(?:和|及|与|到|至|或|、|，|,|~|-)\s*(?:第\s*)?(?:[一二三四五1-5]\s*(?:小题|小问|问)|[qQ][1-5])/.test(rest)) return;
+      const raw = match[1] || match[2];
+      matches.add(String(Number(raw) || '零一二三四五'.indexOf(raw)));
+    }
+  }
+  return matches.size === 1 ? [...matches][0] : undefined;
+}
+
 export function DiscussionComposer({ item, disabled, run, changed, resume, repair, needsAnswer }: {
   item: Detail; disabled: boolean; run: Submit; changed: () => void;
   resume: boolean; repair: boolean; needsAnswer: boolean;
 }) {
   const [mode, setMode] = useState<Mode>(needsAnswer || resume || repair ? 'draft' : 'discuss');
   const [text, setText] = useState('');
-  const [target, setTarget] = useState(String(item.job?.question ?? 'all'));
+  const [choice, setTarget] = useState('');
+  const requested = mode === 'draft' ? requestedQuestion(text) : undefined;
+  const target = choice || requested || String(item.job?.question ?? 'all');
+  const mismatch = requested && target !== requested;
+  const outside = requested && Number(requested) > (item.content.document?.questions.length ?? 0);
   const published = item.stage === 'published';
   const proposal = item.content.proposal;
   const prompt = mode === 'discuss' ? '例如，为什么这样设计第 3 问？请解释它的参考答案。' :
@@ -89,7 +111,7 @@ export function DiscussionComposer({ item, disabled, run, changed, resume, repai
     needsAnswer ? '补充你的取舍，确认后继续命题。' : '说明想改动的场景、难度或评分点。也可以只改一问。';
   const send = async () => {
     const message = text.trim();
-    if (!message || disabled) return;
+    if (!message || disabled || mismatch || outside) return;
     changed();
     const ok = mode === 'draft' ? proposal && await run({
       action: mode, message, decision_id: proposal.id, confirm: true, auto_repair: true,
@@ -112,6 +134,8 @@ export function DiscussionComposer({ item, disabled, run, changed, resume, repai
           e.preventDefault(); void send();
         }
       }} placeholder={prompt} />
+    {outside ? <small role="alert">本题没有第 {requested} 问，请检查题号。</small> :
+      mismatch ? <small role="alert">文字要求只改第 {requested} 问，请核对修订范围。</small> : null}
     <div className="studio-actions">
       {mode === 'draft' ? <label>修订范围
         <select value={target} disabled={disabled} onChange={e => setTarget(e.target.value)}>
@@ -119,7 +143,7 @@ export function DiscussionComposer({ item, disabled, run, changed, resume, repai
           {item.content.document?.questions.map((q, i) => <option key={i} value={String(i + 1)}>仅第 {i + 1} 问 · {q.title}</option>)}
         </select>
       </label> : <small>{published ? '已入库版本只读' : mode === 'plan' ? '确认新方案前保留原稿' : '交流不会改稿或清除验证结果'}</small>}
-      <button className="studio-primary" disabled={disabled || !text.trim()} onClick={() => void send()}>
+      <button className="studio-primary" disabled={disabled || !text.trim() || !!mismatch || !!outside} onClick={() => void send()}>
         <WorkspaceIcon name="send" />{mode === 'plan' ? '生成备选方案' : mode === 'discuss' ? '发送' :
           needsAnswer || resume ? '更新要求并继续' : target === 'all' ? '修改整题并复验' : '修改第 ' + target + ' 问并复验'}</button>
     </div>

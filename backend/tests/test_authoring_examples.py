@@ -284,6 +284,37 @@ class CallNotationTests(unittest.TestCase):
         self.assertEqual(test.expected, [dict(value=dict(ok=True))])
         self.assertEqual(test.steps[1].target, "$obj.get")
 
+    def test_nested_reads_lower_to_explicit_bounded_intermediate_values(self):
+        from app.authoring import call_notation
+
+        lines = [
+            "path0 = shop.stock()",
+            "item = path0['架子'][0]",
+            "item['库存']['总量'] == 30",
+        ]
+        steps = call_notation.lower(lines)
+        self.assertEqual([s["target"] for s in steps], ["shop.stock"] + ["getitem"] * 4)
+        self.assertEqual(
+            [s.get("store") for s in steps], ["path0", "path1", "item", "path2", None]
+        )
+        self.assertEqual(steps[2]["args"], [{"$ref": "path1"}, 0])
+        self.assertEqual(steps[-1]["expect"], {"value": 30})
+        scenario = examples.cases(
+            {"document": None}, {"shop.py": "# test"}, 2, dict(name="读取", lines=lines)
+        )[0]
+        self.assertEqual(len(scenario.expected), 1)
+        self.assertIn("print(path2['总量'])", prompts.operations(scenario))
+        for invalid in [
+            "path0['x'][danger()] == 0",
+            "path0['x'][0:3] == []",
+            "unknown['x']['y'] == 1",
+            "shop.stock()['x'][0] == 1",
+            "path0" + "[0]" * 33 + " == 1",
+            "path0" + "[0]" * 30 + " == 1",
+        ]:
+            with self.assertRaises(ValueError):
+                call_notation.lower([*lines, invalid])
+
     def test_disallowed_syntax_never_reaches_a_driver(self):
         for line in [
             "import shop",

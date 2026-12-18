@@ -4,12 +4,12 @@ A suggestion never enters the approved brief on its own. Only a separate,
 explicit draft request can promote a sealed suggestion or replacement plan.
 """
 
-import re
 from copy import deepcopy
 
 from pydantic import Field, model_validator
 
 from app.authoring import prompts, records, sources
+from app.authoring.constraints import scoped_target as explicit_target
 from app.authoring.draft import Detail, Key, Strict
 from app.db.models import AuthoringRun
 from app.exam_flow.types import digest
@@ -26,19 +26,6 @@ class Reply(Strict):
         if self.question and not self.change:
             raise ValueError("仅在提出可执行修订建议时填写 question")
         return self
-
-
-def explicit_target(message):
-    """An explicit single-question limit must survive the assistant's paraphrase."""
-    matches = re.findall(
-        r"(?:仅|只|单独)\s*(?:需|需要|想|希望)?\s*(?:改|修改|更新|调整|替换|重写|更换|改动|改写|换掉)?\s*(?:第\s*([一二三四五1-5])\s*问|[qQ]([1-5])\b)",
-        message,
-    )
-    numbers = {n if n else q for n, q in matches}
-    if len(numbers) == 1:
-        n = numbers.pop()
-        return int(n) if n.isdigit() else "一二三四五".index(n) + 1
-    return None
 
 
 def validate(result, doc, message=""):

@@ -58,6 +58,11 @@ def inputs(lease):
                 raise RunError("SOURCE_DIGEST")
             reference = sources.selected(other, scope["writable"])
         checkpoint = deepcopy(job.checkpoint)
+        if checkpoint.get("resumed_from"):
+            # Check the worker's current allowance before creating sandboxes.
+            # No reservation or account reset here. The relay still applies
+            # the full charge when it knows the size of the actual request.
+            lease.capacity(db, 1, 1)
         if lease.action == "discuss":
             from app.authoring.dialogue import context
 
@@ -173,6 +178,22 @@ def inputs(lease):
                     "receipt": previous.checkpoint["blind"],
                     "predictions": previous.checkpoint.get("predictions"),
                 }
+                # Only resume a completed resolution interrupted downstream.
+                # No findings from a different revision or a rejected review.
+                if (
+                    checkpoint.get("resumed_from") == previous.id
+                    and previous.revision == lease.revision
+                    and previous.digest == lease.digest
+                    and previous.step.startswith("final")
+                    and previous.checkpoint.get("reconciliation_receipt")
+                    and records.resumable(previous)
+                ):
+                    checkpoint["prior_resolution"] = {
+                        "job": previous.id,
+                        "image": previous.checkpoint.get("image"),
+                        "receipt": previous.checkpoint["reconciliation_receipt"],
+                        "findings": previous.checkpoint.get("reconciliation"),
+                    }
         session = (
             {}
             if checkpoint.get("cycle") or lease.action == "discuss"

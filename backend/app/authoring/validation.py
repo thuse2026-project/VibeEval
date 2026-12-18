@@ -110,16 +110,70 @@ def repeat_checks(agent, compiled, files, issues, report):
     return cases, measured, repeat
 
 
+def prior_resolution(cases, files, prompt, prior, blind, image, measured):
+    """Bind a completed second reading to the exact blind read and fresh reruns."""
+    if not prior:
+        return None
+    try:
+        receipt = prior["receipt"]
+        if (
+            not prior["job"]
+            or prior["job"] != blind.get("reused_from")
+            or prior["image"] != image
+            or not receipt["session_hash"]
+            or receipt["session_hash"] == blind["session_hash"]
+            or receipt["input_hash"] != digest(prompt)
+            or set(prior["findings"]) != {case.key for case in cases}
+        ):
+            return None
+        row = {}
+        for i, case in enumerate(cases, 1):
+            finding = prior["findings"][case.key]
+            if finding["verdict"] != "已解释" or scenarios.encode(
+                finding["outputs"]
+            ) != scenarios.encode(measured[case.key]):
+                return None
+            row[f"case{i}"] = {
+                "outputs": finding["outputs"],
+                "evidence": finding["citation"],
+                "basis": finding["basis"],
+                "verdict": finding["verdict"],
+            }
+        result = prompts.reconcile_results(cases, files, row)
+        require_tools(
+            receipt["tools"], {v["citation"]["path"] for v in result.values()}
+        )
+        if digest(result) == receipt["output_hash"]:
+            return result, {**receipt, "reused_from": prior["job"]}
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        pass
+    return None
+
+
 def reconcile(agent, compiled, files, issues, behavior):
     """Resolve prediction errors without granting any permission to edit."""
     lease = agent.lease
     cases, measured, repeat = repeat_checks(
         agent, compiled, files, issues, behavior["results"]
     )
-    findings, receipt = agent.ask(
+    prompt = prompts.reconcile_prompt(cases, behavior["predictions"], measured)
+    prior = None
+    if behavior["blind"].get("reused_from"):
+        prior = prior_resolution(
+            cases,
+            files,
+            prompt,
+            agent.inputs.checkpoint.get("prior_resolution"),
+            behavior["blind"],
+            compiled.spec.image_ref,
+            measured,
+        )
+    if prior:
+        lease.step("reuse_reconciliation")
+    findings, receipt = prior or agent.ask(
         "reconcile",
         "reconcile",
-        prompts.reconcile_prompt(cases, behavior["predictions"], measured),
+        prompt,
         lambda row: prompts.reconcile_results(cases, files, row),
         lambda row: {v["citation"]["path"] for v in row.values()},
     )

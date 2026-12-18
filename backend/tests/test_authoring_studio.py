@@ -1483,6 +1483,37 @@ class StudioTests(unittest.TestCase):
         self.assertNotIn("reply_receipt", json.dumps(detail["discussions"]))
         return detail["discussions"][-1]
 
+    def test_narrow_direct_instruction_cannot_silently_change_other_questions(self):
+        _, lease, case = self.start_repairs()
+        self.complete_check(lease, case, "通过", [])
+        before = self.client.get(self.q).json()
+        edit = dict(
+            action="draft",
+            revision=4,
+            request_key=key(),
+            confirm=True,
+            auto_repair=True,
+            decision_id=before["content"]["proposal"]["id"],
+            message="保留其他题目，只调整第 2 问的评分点，结果 8 分，理由 12 分",
+        )
+        self.assertEqual(
+            self.client.post(
+                self.q + "/runs", json={**edit, "question": 3}
+            ).status_code,
+            422,
+        )
+        self.assertEqual(self.client.get(self.q).json()["proof"], before["proof"])
+        job = self.client.post(self.q + "/runs", json=edit).raise_for_status().json()
+        self.assertEqual(job["question"], 2)
+        self.assertEqual(
+            self.client.post(self.q + "/runs", json=edit).json()["id"], job["id"]
+        )
+        next_job = jobs.claim(self.factory)
+        info = agent.inputs(next_job)
+        self.assertEqual(info.checkpoint["limit_question"], 2)
+        self.assertTrue(info.data["decision"]["marks_only"])
+        next_job.fail("BUDGET")
+
     def test_consultation_never_replaces_proof_and_revision_acceptance_is_fenced(self):
         _, lease, case = self.start_repairs()
         self.complete_check(lease, case, "通过", [])

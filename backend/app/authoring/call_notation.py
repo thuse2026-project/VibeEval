@@ -8,6 +8,7 @@ result still has to pass Scenario validation and the selected module policy.
 import ast
 import math
 import re
+from itertools import count
 
 from app.authoring import sources
 from app.grading.python_scenarios import NAME
@@ -89,7 +90,29 @@ def call(node, names):
     return dict(target=target, args=[value(arg) for arg in node.args], kwargs=kwargs)
 
 
-def statement(line, names):
+def lower_lookup(node, names, prefix, reserved):
+    """Turn a nested read of a saved object into bounded getitem steps."""
+    if not isinstance(node, ast.Subscript):
+        return call(node, names)
+    indexes = []
+    while isinstance(node, ast.Subscript):
+        indexes.append(value(node.slice))
+        node = node.value
+    if not isinstance(node, ast.Name) or node.id not in names:
+        raise ValueError("下标只能读取已保存的对象，不能嵌套调用")
+    current = value(node)
+    if len(indexes) > 32:
+        raise ValueError("下标层数超过 32 步，请简化操作")
+    while len(indexes) > 1:
+        # Keep intermediate references internal. Never shadow an identifier
+        # supplied by the author, including one used later in the scenario.
+        name = next(reserved)
+        prefix.append(dict(target="getitem", args=[current, indexes.pop()], store=name))
+        current = {"$ref": name}
+    return dict(target="getitem", args=[current, indexes.pop()])
+
+
+def statement(line, names, prefix, reserved):
     if (
         not isinstance(line, str)
         or not 1 <= len(line) <= 1600
@@ -115,7 +138,7 @@ def statement(line, names):
         name = stmt.targets[0].id
         if name in names or not re.fullmatch(NAME, name):
             raise ValueError("变量名需唯一且为英文标识符")
-        step = call(stmt.value, names)
+        step = lower_lookup(stmt.value, names, prefix, reserved)
         names.add(name)
         return dict(**step, store=name)
     if not isinstance(stmt, ast.Expr) and not (
@@ -129,7 +152,7 @@ def statement(line, names):
         and isinstance(expr.ops[0], ast.Eq)
     ):
         return dict(
-            **call(expr.left, names),
+            **lower_lookup(expr.left, names, prefix, reserved),
             expect=dict(value=value(expr.comparators[0], references=False)),
         )
     if (
@@ -149,11 +172,18 @@ def lower(lines):
         raise ValueError("lines 应为 1 至 32 条简短操作")
     steps = []
     names = set()
+    raw = " ".join(s for s in lines if isinstance(s, str) and len(s) <= 1600)
+    identifiers = set(re.findall(NAME, raw))
+    reserved = (f"path{i}" for i in count() if f"path{i}" not in identifiers)
     for index, line in enumerate(lines, 1):
         try:
-            step = statement(line, names)
-            if not sources.safe_material(step):
+            prefix = []
+            step = statement(line, names, prefix, reserved)
+            if not sources.safe_material([*prefix, step]):
                 raise ValueError("请移除凭据或无效字符")
+            if len(steps) + len(prefix) >= 32:
+                raise ValueError("展开下标后超过 32 步，请简化操作")
+            steps.extend(prefix)
             steps.append(step)
         except (ValueError, TypeError, RecursionError, OverflowError) as exc:
             note = (

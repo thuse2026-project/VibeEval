@@ -193,6 +193,10 @@ test('automatic authoring offers a checkpoint or changed instructions after a pa
   expect(posts[2]).toMatchObject({ action: 'draft', revision: 3, decision_id: 'plan', confirm: true,
     message: '空队列指定默认值', auto_repair: true });
   expect(posts[2]).not.toHaveProperty('resume_id');
+  Object.assign(job, { status: 'paused', error_code: 'BUDGET' });
+  await page.reload();
+  await expect(page.getByRole('button', { name: '额度调整后继续' })).toBeEnabled();
+  expect(posts).toHaveLength(3);
   Object.assign(job, { action: 'validate', step: 'reconcile_repair_repair', status: 'failed', error_code: 'PROPOSAL_FORMAT' });
   await page.reload();
   await expect(page.getByText(/第 1 问还没有可执行用例/)).toBeVisible();
@@ -376,7 +380,12 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(page.getByRole('alert')).toBeVisible();
   expect(posts[1]).not.toHaveProperty('message');
   await button('直接修改').click();
+  await page.getByRole('textbox', { name: '修改要求' }).fill('第 2 问只改评分规则');
+  await expect(page.getByRole('combobox', { name: '修订范围' })).toHaveValue('2');
+  await expect(button('修改第 2 问并复验')).toBeEnabled();
   await page.getByRole('combobox', { name: '修订范围' }).selectOption('3');
+  await expect(page.getByText('文字要求只改第 2 问，请核对修订范围。')).toBeVisible();
+  await expect(button('修改第 3 问并复验')).toBeDisabled();
   await page.getByRole('textbox', { name: '修改要求' }).fill('改成按门店查询');
   await button('修改第 3 问并复验').click();
   await expect.poll(() => posts.length).toBe(3);

@@ -255,8 +255,9 @@ export default function StudioConversation({ item, readOnly, active, events, pen
     {chat && !current && !readOnly && !checking && <>
       {(resume || repair || (ready && item.release_enabled !== false)) && <div className="studio-row studio-next">
         {resume ? <><small>已保留中断前的进度</small>
-          <button className="studio-accent" disabled={busy || resume.error_code === 'BUDGET'}
-            onClick={() => void run({ action: resume.action, resume_id: resume.id })}>按原要求继续</button></> :
+          <button className="studio-accent" disabled={busy}
+            onClick={() => void run({ action: resume.action, resume_id: resume.id })}>
+            {resume.error_code === 'BUDGET' ? '额度调整后继续' : '按原要求继续'}</button></> :
           repair ? <><small>{atLimit ? '本轮自动修订已结束' : '已保留上轮核验反馈'}</small>
             <button className="studio-accent" disabled={busy} onClick={() => void compose(true)}>按原要求修订并复验</button></> :
           <><small>第 {item.revision} 版 · 已通过验证和独立审核</small>
@@ -289,8 +290,9 @@ export default function StudioConversation({ item, readOnly, active, events, pen
           action: 'draft', confirm: true, auto_repair: true, require_checks: true, decision_id: proposed.id,
           message: '保留已确认的考点与最新要求，补齐第 ' + missing.join('、') + ' 问的可执行用例，逐问实测。明确初始值、操作顺序、异常发生后是否继续，统一题面、参考答案、试考答案和评分规则。保留已有有效用例。',
         })}>补齐用例并复验</button>}
-        {resume && !message.trim() ? <button className={offerChecks ? 'studio-text' : 'studio-primary'} disabled={busy || resume.error_code === 'BUDGET'}
-          onClick={() => void run({ action: resume.action, resume_id: resume.id })}>按原要求继续</button> : proposed ? <>
+        {resume && !message.trim() ? <button className={offerChecks ? 'studio-text' : 'studio-primary'} disabled={busy}
+          onClick={() => void run({ action: resume.action, resume_id: resume.id })}>
+          {resume.error_code === 'BUDGET' ? '额度调整后继续' : '按原要求继续'}</button> : proposed ? <>
           {message.trim() && <button disabled={busy} onClick={() => void compose(false)}>先重新讨论方案</button>}
           <button className="studio-primary"
             disabled={busy || (needsAnswer && !message.trim()) || (!!data.document && !message.trim() && !resumePart && !repair)} onClick={() => void compose(true)}>

@@ -8,6 +8,31 @@ import ast
 import re
 
 _DIGITS = "零一二三四五六七八九十"
+_QUESTION = r"(?:第\s*([一二三四五1-5])\s*(?:小问|问|小题)|[qQ]([1-5])(?![0-9]))"
+_LIMIT = r"(?<![不非])(?:只|仅|单独)\s*(?:需要|需|想|希望)?\s*(?:修改|更新|调整|替换|重写|更换|改动|改写|换掉|改|调)?\s*"
+_MARKS = r"(?:的)?(?:评分(?:标准|规则|细则|点)?|判分(?:标准|规则|细则)?|给分(?:标准|点)?|分值|分配比例|分数)"
+
+
+def scoped_target(message):
+    """Narrow only an explicit, single-question instruction."""
+    numbers = set()
+    for pattern in (_LIMIT + _QUESTION, _QUESTION + r"\s*" + _LIMIT + _MARKS):
+        for match in re.finditer(pattern, message):
+            if re.match(
+                r"\s*(?:和|及|与|到|至|或|、|，|,|~|-)\s*(?:第\s*)?(?:[一二三四五1-5]\s*(?:小题|小问|问)|[qQ][1-5])",
+                message[match.end() :],
+            ):
+                return None
+            number = match[1] or match[2]
+            numbers.add(int(number) if number.isdigit() else _DIGITS.index(number))
+    return next(iter(numbers)) if len(numbers) == 1 else None
+
+
+def marks_only(message):
+    """A grading-only request must not cause an example redesign."""
+    return bool(re.search(_LIMIT + "(?:" + _QUESTION + r"\s*)?" + _MARKS, message))
+
+
 _COUNT = r"(?<![0-9零一二三四五六七八九十两])([0-9]{1,3}|[零一二三四五六七八九十两])"
 _LENGTHS = [
     re.compile(r"(?:长度为|长度是|长度等于)\s*" + _COUNT + r"\s*的?(?:列表|数组)"),

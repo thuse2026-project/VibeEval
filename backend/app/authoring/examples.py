@@ -17,6 +17,7 @@ from app.grading.python_scenarios import DRIVER, Scenario, encode
 def targets(data, checkpoint):
     if (
         not data["proposal"].get("outline")
+        or (data.get("decision") or {}).get("marks_only")
         or data["kind"] not in ("repository_understanding", "code_review")
         or checkpoint.get("questions")
         or checkpoint.get("revision_issues")
@@ -56,7 +57,7 @@ def request(data, numbers):
 {"q1":{"name":"更新后保留原配置","lines":["cfg = {'count': 2}", "other = module.update(cfg, 3, inplace=False)", "cfg['count'] == 2", "other['count'] == 3"]}}
 每行只能是英文变量首次赋值、调用 == 预期值 或 raises(KeyError, module.get(obj, 'absent'))。最后一行必须为观测。
 字符串用单引号，布尔与空值写 True、False、None。赋值右边只能是一次调用或一个字典或列表。字典键是字符串。
-只支持 JSON 类型的预期值。单层下标可直接读取，嵌套调用和多层下标请拆成多次赋值。
+只支持 JSON 类型的预期值。已保存的变量可用连续下标读取，如 cfg['stores'][0]['count'] == 2。嵌套调用请拆成多次赋值。
 可用 len、list、dict、tuple、getitem、setitem、delitem、hashable、type_name。不要 import、注释、打印或条件循环。
 只能用模块.函数、模块.构造器或已保存实例的单个公开方法，禁止 模块.类.方法、私有成员、属性访问。使用模块名以 available_modules 为准。
 返回顶层恰好含以下编号的对象："""

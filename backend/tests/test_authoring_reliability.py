@@ -84,6 +84,48 @@ class ResponseTests(unittest.TestCase):
         self.assertIn("1600", self.prompt)
         self.assertNotIn("不应向核验者泄露", self.prompt)
 
+    def test_resolution_resume_binds_fresh_observations_and_both_readers(self):
+        from app.authoring.validation import prior_resolution
+
+        cases = self.checks[:1]
+        measured = {"k1": [dict(value=1)]}
+        prompt = prompts.reconcile_prompt(cases, {"k1": [dict(value=2)]}, measured)
+        row = {
+            **entry(1),
+            "basis": "初次推演多计一项，实参列表只有一个元素",
+            "verdict": "已解释",
+        }
+        findings = prompts.reconcile_results(cases, FILES, {"case1": row})
+        receipt = dict(
+            session_hash="second",
+            input_hash=digest(prompt),
+            output_hash=digest(findings),
+            tools=TOOLS,
+        )
+        prior = dict(receipt=receipt, job="paused", image="image", findings=findings)
+        blind = dict(session_hash="first", reused_from="paused")
+
+        def lookup(data=prior, evidence=measured, reader=blind):
+            return prior_resolution(
+                cases, FILES, prompt, data, reader, "image", evidence
+            )
+
+        result, proof = lookup()
+        self.assertEqual(result, findings)
+        self.assertEqual(proof["reused_from"], "paused")
+        self.assertIsNone(lookup(evidence={"k1": [dict(value=False)]}))
+        self.assertIsNone(lookup(reader={"session_hash": "first"}))
+        for wrong in [
+            {"job": "other"},
+            {"image": "old"},
+            {"receipt": {**receipt, "tools": []}},
+            {"receipt": {**receipt, "input_hash": "different"}},
+            {"receipt": {**receipt, "output_hash": "different"}},
+            {"receipt": {**receipt, "session_hash": "first"}},
+            {"findings": {"k1": {**findings["k1"], "verdict": "存疑"}}},
+        ]:
+            self.assertIsNone(lookup({**prior, **wrong}))
+
     def test_automatic_repair_reuses_only_verified_unchanged_preliminary_review(self):
         reviewer = self.agent
         reviewer.inputs.checkpoint["approved_brief"] = {"decision": {"id": "approved"}}
@@ -342,7 +384,13 @@ class EvidenceTests(unittest.TestCase):
     def test_explicit_single_question_cannot_turn_into_whole_draft_edit(self):
         doc = self.data["document"]
         change = dict(answer="建议", refs=["src"], change="调整")
-        for text in ("只改第 2 问", "仅调整第二问", "单独更新 Q2"):
+        for text in (
+            "只改第 2 问",
+            "仅调整第二问",
+            "单独更新 Q2",
+            "第 2 问只调评分点",
+            "只修改第 2 小问",
+        ):
             for value in (None, 1):
                 with self.assertRaisesRegex(ValueError, "限定"):
                     dialogue.validate({**change, "question": value}, doc, text)
@@ -351,6 +399,42 @@ class EvidenceTests(unittest.TestCase):
             )
         self.assertIsNone(dialogue.explicit_target("第 1 问和第 2 问"))
         self.assertIsNone(dialogue.explicit_target("仅改第三问，还是只改第 1 问？"))
+        self.assertIsNone(dialogue.explicit_target("不只改第三问，还要改第一问"))
+        self.assertIsNone(dialogue.explicit_target("只修改第 2 问和第 3 问"))
+        self.assertIsNone(dialogue.explicit_target("只改第二问、第四问的标题"))
+
+    def test_marks_only_preserves_examples_public_material_and_sample(self):
+        from app.authoring import constraints, examples
+
+        for text in (
+            "只调整第 2 问的评分规则",
+            "第二问只调评分点",
+            "仅修改分值",
+            "单独更新 Q2 的评分点",
+        ):
+            self.assertTrue(constraints.marks_only(text), text)
+        self.assertFalse(
+            constraints.marks_only("只改第二问，换个计价场景，也要修改评分点")
+        )
+        self.data["decision"].update(marks_only=True, question=2)
+        self.data["proposal"] = {"outline": ["题"] * 5}
+        self.assertEqual(examples.targets(self.data, dict(question=2)), [])
+        before = self.data["document"]["questions"][1]
+        revised = deepcopy(before["marks"])
+        revised[0]["anchor"] = "说明计算的具体结果"
+        doc, _ = prompts.material(self.data, self.files, {}, 2, {"marks": revised})
+        self.assertEqual(doc["questions"][1], {**before, "marks": revised})
+        for unexpected in (
+            {"title": "另一个场景"},
+            {"sample": "更换作答"},
+            {"body": "新题面"},
+        ):
+            with self.assertRaisesRegex(ValueError, "本次只改评分点"):
+                prompts.material(
+                    self.data, self.files, {}, 2, {"marks": revised, **unexpected}
+                )
+        with self.assertRaisesRegex(ValueError, "本次只改评分点"):
+            revisions.apply(self.data, self.files, {"q2": {"body": "新题面"}}, 2)
 
     def test_editorial_patches_preserve_checked_examples_and_unchanged_siblings(self):
         data = self.data

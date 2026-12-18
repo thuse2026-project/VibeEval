@@ -37,6 +37,8 @@ def request(data, feedback, question):
         else "允许的顶层键为 sources、first、fields 以及需要修改的 q1、q2 等实际题号。"
         "first 是第一阶段公开材料，只提示约定范围，不揭示考点和题目。fields 仅可改 C3、C5 和对应题型的非派生字段。"
     )
+    if (data.get("decision") or {}).get("marks_only"):
+        scope += "本次仅允许修订该问 marks、refs 及 reference 中的评分说明，不能改变试考作答、题面或用例。"
     return (
         prompts.header("主命题 Agent，按独立终审修订当前草稿")
         + prompts.read_manifest(data, previous=True)
