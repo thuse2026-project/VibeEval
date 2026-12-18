@@ -140,7 +140,7 @@ const errors: Record<string, string> = {
   TRIAL_DB: '独立试考数据库尚未就绪，已阻止正式入库。', TRIAL_MISMATCH: '试考与正式版本不一致，请重新验证。',
   SKILL_MISMATCH: '命题 Skill 版本已有变化，请重新确认范围。', DISAGREEMENT: '评分依据、独立推演与实测未能相互印证。',
   UNSTABLE_CHECK: '用例未能稳定复现，已保留本版草稿。',
-  UNRESOLVED_CHECK: '两次实测均与草稿一致，但源码复核仍有疑点。请核对下方说明。',
+  UNRESOLVED_CHECK: '用例两次运行的结果一致，独立复核仍有疑点。请先核对相关调用和答案，再决定是否修订。未通过前不能入库。',
   CONTROLS: '对照实现未达到预期。', CHECKPOINT_MISMATCH: '材料已改变，请重新核对并启动验证。',
 };
 export const errorText = (code: string) => errors[code] ?? '这一步未能完成，草稿仍在。请核对材料或联系平台。';

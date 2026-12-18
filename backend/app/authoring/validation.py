@@ -170,11 +170,24 @@ def reconcile(agent, compiled, files, issues, behavior):
         )
     if prior:
         lease.step("reuse_reconciliation")
+    checked = False
+
+    def read(row):
+        nonlocal checked
+        # Within the existing turn budget, allow one correction of an
+        # internally contradictory report. Keep a repeated mismatch as
+        # evidence so the independent gate below can block delivery.
+        result = prompts.reconcile_results(cases, files, row)
+        if not checked:
+            checked = True
+            prompts.check_explanation(cases, result, measured)
+        return result
+
     findings, receipt = prior or agent.ask(
         "reconcile",
         "reconcile",
         prompt,
-        lambda row: prompts.reconcile_results(cases, files, row),
+        read,
         lambda row: {v["citation"]["path"] for v in row.values()},
     )
     lease.save(reconciliation=findings, reconciliation_receipt=receipt)

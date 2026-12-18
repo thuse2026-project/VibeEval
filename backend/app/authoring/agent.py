@@ -306,6 +306,8 @@ def repair_note(error):
         r"[a-zA-Z_]{1,40}", str(error.args[0])
     ):
         return "缺少字段 " + str(error.args[0])
+    if isinstance(error, Parts) and sources.visible_text(str(error)):
+        return str(error)[:1800]
     if isinstance(error, ValueError) and sources.visible_text(str(error)):
         return str(error)[:400]
     return "返回内容不符合本轮 JSON 契约"
@@ -468,7 +470,11 @@ class Agent:
             trace = self.turn(key, role, request)
             tools.extend(trace["tools"])
             try:
-                row = prompts.parse(trace["result"], reconciliation=step == "reconcile")
+                row = prompts.parse(
+                    trace["result"],
+                    reconciliation=step == "reconcile",
+                    drafting=step == "draft" and not parts and not read_only,
+                )
                 if read_only:
                     if (
                         row != {"read_complete": True}
@@ -489,7 +495,9 @@ class Agent:
                     parts = exc
                 note = repair_note(exc)
                 if parts:
-                    note = str(parts)[:1800]
+                    if parts is not exc:
+                        note = note[:280] + "。" + str(parts)
+                    note = note[:1800]
                 if read_only:
                     instruction = (
                         '实际调用缺少的工具，完成后只返回 {"read_complete":true}。'

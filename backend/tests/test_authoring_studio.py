@@ -1484,7 +1484,27 @@ class StudioTests(unittest.TestCase):
                     evidence=dict(path="src/math.py", start=1, end=2),
                     outputs=case["expected"],
                 )
-                parsed = validate({"case1": {**entry, **conflict}})
+                # Exercise the real bounded correction loop. A contradictory
+                # reader repeats its claim and delivery must still be blocked.
+                reply = dict(
+                    scope="test",
+                    session=role,
+                    tools=[
+                        ("skill", agent.opencode.NAME),
+                        ("read", "source.json"),
+                        ("read", "repository/src/math.py"),
+                        *[
+                            ("read", ".agents/skills/" + agent.opencode.NAME + "/" + p)
+                            for p in agent.KIT_FILES[1:4]
+                        ],
+                    ],
+                    result=json.dumps({"case1": {**entry, **conflict}}),
+                )
+                with patch.object(reviewer, "turn", return_value=reply) as turn:
+                    parsed, receipt = agent.Agent.ask(
+                        reviewer, step, role, prompt, validate, references
+                    )
+                self.assertEqual(turn.call_count, 2 if "outputs" in conflict else 1)
                 self.assertEqual(references(parsed), {"src/math.py"})
                 return parsed, receipt
             self.assertEqual(step, "final")
@@ -1737,6 +1757,7 @@ class StudioTests(unittest.TestCase):
         detail = self.client.get(self.q).raise_for_status().json()
         self.assertEqual(detail["repair_limit"], 0)
         self.assertNotIn("proof", detail)
+        self.assertFalse(detail["job"]["can_resume"])
 
     def test_reconciliation_cannot_confirm_wrong_values(self):
         _, lease, case = self.start_repairs()
@@ -1745,6 +1766,26 @@ class StudioTests(unittest.TestCase):
                 lease, case, "通过", [], conflict={"outputs": [{"value": 8}]}
             )
         self.assertEqual(rejected.exception.code, "UNRESOLVED_CHECK")
+        lease.fail(rejected.exception.code, rejected.exception.feedback, repair=True)
+        self.assertIsNone(jobs.claim(self.factory))
+        detail = self.client.get(self.q).raise_for_status().json()
+        self.assertTrue(detail["job"]["can_resume"])
+        self.assertNotIn("proof", detail)
+        self.client.post(
+            self.q + "/runs",
+            json=dict(
+                action="validate",
+                revision=detail["revision"],
+                resume_id=lease.id,
+                request_key=key(),
+            ),
+        ).raise_for_status()
+        resumed = jobs.claim(self.factory)
+        checkpoint = agent.inputs(resumed).checkpoint
+        self.assertTrue(checkpoint["auto_repair"])
+        self.assertNotIn("prior_resolution", checkpoint)
+        self.assertEqual(resumed.revision, lease.revision)
+        resumed.fail("RUNTIME")
 
     def test_changed_second_observation_stops_before_model(self):
         _, lease, case = self.start_repairs()

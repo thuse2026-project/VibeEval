@@ -247,9 +247,17 @@ def compose(agent):
             def prepare(row):
                 if editorial:
                     return revisions.apply(data, subject.files, row, question)
-                row = prompts.question_patch(row, question)
+                raw = row
+                row = prompts.question_patch(raw, question)
                 if prepared:
-                    examples.attach(row, prepared, question)
+                    prefix = ()
+                    if row is not raw:
+                        prefix = (
+                            ("questions", 0)
+                            if "questions" in raw
+                            else (f"q{question}",)
+                        )
+                    examples.attach(row, prepared, question, prefix=prefix)
                 if targets:
                     document, variants = prompts.measured_patches(
                         data, subject.files, targets, row, issues

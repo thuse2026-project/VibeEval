@@ -206,6 +206,25 @@ test('automatic authoring offers a checkpoint or changed instructions after a pa
   expect(posts[3]).toMatchObject({ action: 'draft', revision: 3, confirm: true, auto_repair: true, require_checks: true });
   expect(posts[3]).not.toHaveProperty('resume_id');
   expect(posts[3]).not.toHaveProperty('question');
+  Object.assign(job, { action: 'draft', step: 'draft_repair_repair', error_code: 'PROPOSAL_FORMAT' });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: '起草未完成，方案已保存' })).toBeVisible();
+  await expect(page.locator('.studio-composer textarea')).toHaveCount(0);
+  await expect(resume).toBeEnabled();
+  await page.getByRole('button', { name: '修改要求', exact: true }).click();
+  await page.getByLabel('修改要求（可选）').fill('保留第 2 问');
+  await expect(resume).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '更新要求并继续' })).toBeEnabled();
+  await page.reload();
+  await resume.click();
+  await expect.poll(() => posts.length).toBe(5);
+  expect(posts[4]).toMatchObject({ action: 'draft', revision: 3, resume_id: job.id });
+  Object.assign(job, { action: 'validate', step: 'reconcile_repair', error_code: 'UNRESOLVED_CHECK' });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: '独立复核未通过，草稿已保留' })).toBeVisible();
+  await expect(page.getByText('查看有分歧的复核说明（未采信）')).toBeVisible();
+  await expect(page.getByRole('button', { name: '确认试考并入库' })).toHaveCount(0);
+  expect(posts).toHaveLength(5);
 });
 
 test('a failed validation can target one wrong question without rewriting a correct blind disagreement', async ({ page }) => {

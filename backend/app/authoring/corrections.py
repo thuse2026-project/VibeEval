@@ -33,6 +33,44 @@ class Parts(ValueError):
         return updated
 
 
+class DraftParts(Parts):
+    """Keep the entire draft, except the exact unverified metadata slots."""
+
+    def __init__(self, errors, *, fields=(), sources=()):
+        self.fields = tuple(fields)
+        self.sources = tuple(sources)
+        super().__init__(errors, {key: (key,) for key in errors})
+
+    def instruction(self):
+        request = super().instruction()
+        if self.fields:
+            request += (
+                " fields 只含 "
+                + "、".join(self.fields)
+                + "，每项有 value、source、refs，不要在这里定义源码位置。"
+            )
+        if self.sources:
+            request += (
+                " sources 只含 "
+                + "、".join(self.sources)
+                + '。每项为 {"path":"已读相对路径","start":起始行号,"end":结束行号}，用整数，每段 1 至 80 行。'
+                "请逐项核对原文，直接引用实现。不要重发已有证据、题文、评分或检查。"
+            )
+        return request
+
+    def apply(self, original, patch):
+        for name, keys in (("fields", self.fields), ("sources", self.sources)):
+            if keys and (
+                not isinstance(patch.get(name), dict) or set(patch[name]) != set(keys)
+            ):
+                raise ValueError(f"请仅在 {name} 提交指定的编号：" + "、".join(keys))
+        updated = super().apply(original, patch)
+        if self.sources:
+            # Never trust the model to re-send the other verified citations.
+            updated["sources"] = {**original.get("sources", {}), **patch["sources"]}
+        return updated
+
+
 def question_parts(errors, *, field=None):
     """Address questions by displayed (1-based) number, never a model path."""
     return Parts(

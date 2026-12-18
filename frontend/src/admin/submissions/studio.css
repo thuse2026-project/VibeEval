@@ -189,6 +189,9 @@
 .studio :is(.studio-context,.studio-panel-body) > details > summary { color:var(--accent); }
 .studio-recommend { border-color:var(--accent); }
 .studio-recommend > p { margin-top:5px; }
+.studio-recovery { gap:20px; margin:16px 0 12px; }
+.studio-recommend > details { margin-top:10px; overflow-wrap:anywhere; }
+.studio-recommend > details > summary { font-size:var(--text-13); color:var(--muted); }
 .studio-outline { margin:12px 0 18px; padding-left:1.6em; line-height:1.9; }
 .studio-outline li::marker { color:var(--accent); }
 .studio-recommend > button,.studio-success .studio-actions { margin-top:14px; }

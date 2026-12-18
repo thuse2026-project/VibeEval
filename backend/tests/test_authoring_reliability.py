@@ -84,6 +84,44 @@ class ResponseTests(unittest.TestCase):
         self.assertIn("1600", self.prompt)
         self.assertNotIn("不应向核验者泄露", self.prompt)
 
+    def test_contradictory_explanation_is_scoped_and_a_doubt_is_final(self):
+        checks = self.checks[:2]
+        measured = {"k1": [dict(value=True)], "k2": [dict(value=2)]}
+        predictions = {"k1": [dict(value=1)], "k2": [dict(value=3)]}
+        prompt = prompts.reconcile_prompt(checks, predictions, measured)
+        self.assertIn('"differences":[1]', prompt)
+        self.assertNotIn("不应向核验者泄露", prompt)
+        rows = {
+            k: {**v, "basis": "数组内容与函数明确给出的行为相符", "verdict": "已解释"}
+            for k, v in list(self.rows.items())[:2]
+        }
+
+        def validate(row):
+            result = prompts.reconcile_results(checks, FILES, row)
+            prompts.check_explanation(checks, result, measured)
+            return result
+
+        self.agent.turn = Mock(
+            side_effect=[
+                trace(rows),
+                trace(
+                    {"case1": {**rows["case1"], "verdict": "存疑", "outputs": []}}, []
+                ),
+            ]
+        )
+        result, _ = self.agent.ask("reconcile", "reconcile", prompt, validate)
+        self.assertEqual(result["k1"]["verdict"], "存疑")
+        self.assertEqual(result["k2"]["outputs"], measured["k2"])
+        repair = self.agent.turn.call_args.args[2]
+        self.assertIn("输出第 1 项", repair)
+        self.assertIn("仅修正 case1", repair)
+        self.assertNotIn("case2", repair)
+        rows["case2"]["verdict"] = "存疑"
+        self.agent.turn = Mock(side_effect=[trace(rows)])
+        result, _ = self.agent.ask("reconcile", "reconcile", prompt, validate)
+        self.assertEqual(self.agent.turn.call_count, 1)
+        self.assertEqual(result["k2"]["verdict"], "存疑")
+
     def test_resolution_resume_binds_fresh_observations_and_both_readers(self):
         from app.authoring.validation import prior_resolution
 

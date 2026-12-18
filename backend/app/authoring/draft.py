@@ -116,8 +116,16 @@ class Draft(Strict):
 
     @model_validator(mode="after")
     def coherent(self):
-        if set(self.fields) != set(required(self.kind)):
-            raise ValueError("请按命题 Skill 补齐必备信息")
+        expected = set(required(self.kind))
+        if self.fields.keys() != expected:
+            missing = sorted(expected - self.fields.keys())
+            extra = sorted(self.fields.keys() - expected)
+            raise ValueError(
+                "请核对命题信息 fields"
+                + ("，缺少 " + "、".join(missing) if missing else "")
+                + ("，多出 " + "、".join(extra)[:120] if extra else "")
+                + "。源码位置写在顶层 sources。"
+            )
         for key, item in self.fields.items():
             if not set(item.refs) <= self.sources.keys() or (
                 (item.source == "源码" or key == "C3") and not item.refs

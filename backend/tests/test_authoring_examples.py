@@ -100,6 +100,52 @@ class PreparedTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.prepare({**self.row, "q3": {}}, [])
 
+    def test_conflicting_literal_requires_the_affected_answer_set_only(self):
+        row = deepcopy(self.row)
+        row["q2"]["steps"][0]["expect"] = {"value": "OldOutput"}
+        prepared = self.prepare(
+            row, [[dict(value=x)] for x in (4, "newOutput", "newOutput")]
+        )
+        prompt = prompts.draft_prompt(self.data, None, prepared=prepared)
+        self.assertNotIn("OldOutput", prompt)
+        self.assertIn("newOutput", prompt)
+        draft = dict(
+            questions=[
+                {"title": "保留"},
+                {
+                    "reference": "newOutput 是输入。结果为 OldOutput。",
+                    "sample": "结果是 OldOutput",
+                    "marks": [{"anchor": "说明是 newOutputs"}],
+                },
+            ]
+        )
+        with self.assertRaises(Parts) as problem:
+            examples.attach(deepcopy(draft), prepared, None)
+        patch = {
+            "accept_measured": ["q2_case1"],
+            "q2_reference": "结果是 newOutput，不能写成 OldOutput",
+            "q2_sample": "结果为 newOutput",
+            "q2_marks": [{"anchor": "说明 newOutput 的来源"}],
+        }
+        self.assertEqual(set(problem.exception.paths), set(patch))
+        with self.assertRaises(ValueError):
+            problem.exception.apply(draft, {**patch, "q1": {}})
+        edited = problem.exception.apply(draft, patch)
+        examples.attach(edited, prepared, None)
+        self.assertEqual(edited["questions"][0]["title"], "保留")
+        self.assertEqual(
+            edited["questions"][1]["checks"][0]["expected"], [{"value": "newOutput"}]
+        )
+        self.assertEqual(
+            prepared["cases"]["q2"][0]["expected"], [{"value": "OldOutput"}]
+        )
+        for question in edited["questions"]:
+            question.pop("checks")
+        edited["questions"][1]["marks"] = [{"anchor": "得出 OldOutput"}]
+        edited["accept_measured"] = ["q2_case1"]
+        with self.assertRaisesRegex(Parts, "q2_marks"):
+            examples.attach(edited, prepared, None)
+
     def test_repeat_and_author_acknowledgement_do_not_certify_a_draft(self):
         seq = [[dict(value=x)] for x in (4, 9, 9)]
         prepared = self.prepare(self.row, seq)
@@ -108,15 +154,18 @@ class PreparedTests(unittest.TestCase):
         self.assertIn("本轮不得返回 checks", prompt)
         self.assertNotIn("每问必须有针对该问的非空 checks", prompt)
         self.assertEqual(prepared["repeat"], {"q2_case1": seq[1]})
-        self.assertEqual(examples.packet(prepared)["q2"][0]["planned"], [dict(value=4)])
+        self.assertNotIn("planned", examples.packet(prepared)["q2"][0])
+        self.assertIn('"accept_measured":["q2_case1"]', prompt)
+        self.assertEqual(examples.packet(prepared)["q2"][0]["rechecked"], [1])
         self.assertEqual(
             examples.packet(prepared)["q2"][0]["measured"], [dict(value=9)]
         )
-        for accept in ([], ["q1_case1"], ["q2_case1", "q2_case1"]):
-            with self.assertRaises(ValueError):
+        for accept in ([], ["q1_case1"], ["q2_case1", "q2_case1"], [1, "q2_case1"]):
+            with self.assertRaises(Parts) as caught:
                 examples.attach(
                     dict(questions=[{}, {}], accept_measured=accept), prepared, None
                 )
+            self.assertEqual(list(caught.exception.paths), ["accept_measured"])
         draft = dict(questions=[{}, {}], accept_measured=["q2_case1"])
         examples.attach(draft, prepared, None)
         self.assertEqual(

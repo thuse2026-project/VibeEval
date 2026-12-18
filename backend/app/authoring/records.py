@@ -913,6 +913,17 @@ def _schedule(db, draft, owner, action, job_id, request_key, fingerprint, checkp
 
 
 def resumable(job):
+    # A reader who claimed to explain the observations but returned different
+    # values did not complete its job. Allow a manual restart of verification
+    # under the same decision, without rolling forward any approval. Genuine
+    # doubts require examination and do not get this shortcut.
+    findings = job.checkpoint.get("reconciliation") or {}
+    inconsistent = (
+        job.action == "validate"
+        and job.error_code == "UNRESOLVED_CHECK"
+        and bool(findings)
+        and all(v.get("verdict") == "已解释" for v in findings.values())
+    )
     return bool(
         job.action in ("draft", "validate")
         and job.checkpoint.get("auto_repair")
@@ -920,8 +931,16 @@ def resumable(job):
             job.status in ("cancelled", "paused")
             or (
                 job.status == "failed"
-                and job.error_code
-                in ("MODEL_UNAVAILABLE", "RUNTIME", "NO_COMPLETION", "PROPOSAL_FORMAT")
+                and (
+                    inconsistent
+                    or job.error_code
+                    in (
+                        "MODEL_UNAVAILABLE",
+                        "RUNTIME",
+                        "NO_COMPLETION",
+                        "PROPOSAL_FORMAT",
+                    )
+                )
             )
         )
     )

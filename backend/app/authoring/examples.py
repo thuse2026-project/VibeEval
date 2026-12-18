@@ -5,6 +5,7 @@ expectations remain distinct from execution results. Delivery still requires a
 fresh run, anonymous predictions, and independent review of the written answers.
 """
 
+import re
 from copy import deepcopy
 
 from app.authoring import call_notation, constraints, images, prompts, verification
@@ -252,13 +253,17 @@ def prepare(agent, numbers):
 
 
 def packet(prepared):
+    # Keep all predictions in the archived preparation. Showing a disproved
+    # value beside the measured one has led writers to copy it into answers.
     return {
         number: [
             dict(
                 key=row["key"],
                 name=row["name"],
                 operations=prompts.operations(Scenario.model_validate(row)),
-                planned=row["expected"],
+                rechecked=prompts.different_outputs(
+                    row["expected"], prepared["actual"][row["key"]]
+                ),
                 measured=prepared["actual"][row["key"]],
             )
             for row in items
@@ -267,15 +272,87 @@ def packet(prepared):
     }
 
 
-def attach(row, prepared, question):
+def _answer_gaps(part, group, repeated):
+    """Check narrow, verifiable omissions. Explanations remain subject to review."""
+    if not repeated or part.get("findings"):
+        return {}
+    changed = []
+    for case in group:
+        key = case["key"]
+        if key not in repeated:
+            continue
+        for index in prompts.different_outputs(case["expected"], repeated[key]):
+            corrected = repeated[key][index - 1].get("value")
+            if isinstance(corrected, str) and re.fullmatch(
+                r"[a-zA-Z0-9_./-]{3,64}", corrected
+            ):
+                changed.append(
+                    (key, index, corrected, case["expected"][index - 1].get("value"))
+                )
+    if sum(len(c[2]) for c in changed) > 300:
+        return {}
+    errors = {}
+    for field in ("reference", "sample", "marks"):
+        text = part.get(field)
+        if field == "marks" and isinstance(text, list):
+            text = "\n".join(
+                m["anchor"]
+                for m in text
+                if isinstance(m, dict) and isinstance(m.get("anchor"), str)
+            )
+        if not isinstance(text, str):
+            continue
+        missing = []
+        for key, index, correct, old in changed:
+
+            def mentioned(value):
+                return re.search(
+                    r"(?<![a-zA-Z0-9_])" + re.escape(value) + r"(?![a-zA-Z0-9_])", text
+                )
+
+            # The rubric need not enumerate outputs. Only flag a retained
+            # prediction when the actual string is missing across all marks.
+            if field == "marks" and not (
+                isinstance(old, str) and old and mentioned(old)
+            ):
+                continue
+            if not mentioned(correct):
+                missing.append(
+                    f"{key} 输出 {index} 实测为 {prompts.json_text(correct)}"
+                )
+        if missing:
+            errors[field] = (
+                "、".join(missing)
+                + f"。{field} 未准确写出复测值。依实际调用和源码核对并重交该字段完整内容"
+                + ("（本问全部评分点数组）" if field == "marks" else "（字符串）")
+            )
+    if errors:
+        # When a disproved result surfaces in one field, have the writer
+        # synchronize the private answer set for this question together.
+        for field in ("reference", "sample", "marks"):
+            if field in part:
+                errors.setdefault(
+                    field, f"同步核对本问的 {field}，提交该字段的完整内容"
+                )
+    return errors
+
+
+def attach(row, prepared, question, *, prefix=()):
     """Only replace disproved expectations after repeat and explicit author acknowledgement."""
     corrected = prepared["repeat"]
     accepted = row.pop("accept_measured", [])
-    if not isinstance(accepted, list) or sorted(accepted) != sorted(corrected):
-        raise ValueError(
+    errors = {}
+    paths = {}
+    if (
+        not isinstance(accepted, list)
+        or not all(isinstance(k, str) for k in accepted)
+        or sorted(accepted) != sorted(corrected)
+    ):
+        errors["accept_measured"] = (
             "核对后用顶层 accept_measured 数组明确采纳复测一致的检查结果，恰好包含 "
             + prompts.json_text(sorted(corrected))
         )
+        paths["accept_measured"] = (*prefix, "accept_measured")
     for key, group in prepared["cases"].items():
         number = int(key[1:])
         if question and number != question:
@@ -291,6 +368,14 @@ def attach(row, prepared, question):
                     raise RunError("UNSTABLE_CHECK")
                 check["expected"] = corrected[name]
         part["checks"] = checks
+        for field, reason in _answer_gaps(part, group, corrected).items():
+            label = f"{key}_{field}"
+            errors[label] = reason
+            paths[label] = (
+                (*prefix, field) if question else ("questions", number - 1, field)
+            )
+    if errors:
+        raise Parts(errors, paths)
 
 
 def matches(prepared, doc, agent):

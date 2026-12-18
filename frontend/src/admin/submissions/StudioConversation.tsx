@@ -128,6 +128,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
   const [message, setMessage] = useState('');
   const [partChoice, setPart] = useState('');
   const [editing, setEditing] = useState(false);
+  const [changeAfterFailure, setChangeAfterFailure] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [checking, setChecking] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
@@ -150,6 +151,10 @@ export default function StudioConversation({ item, readOnly, active, events, pen
   const failed = item.job?.revision === item.revision && ['paused', 'failed', 'cancelled'].includes(item.job.status);
   const resume = failed && item.job?.can_resume ? item.job : undefined;
   const formatIssue = resume?.error_code === 'PROPOSAL_FORMAT' && resume.step.startsWith('reconcile');
+  const draftIssue = resume?.action === 'draft' && resume.error_code === 'PROPOSAL_FORMAT' &&
+    resume.step.startsWith('draft') && !data.document;
+  const quickResume = draftIssue && changeAfterFailure !== resume.id && !message.trim();
+  const inconsistent = resume?.error_code === 'UNRESOLVED_CHECK';
   const missing = data.document?.questions.flatMap((q, i) => q.checks?.length === 0 ? [i + 1] : []) ?? [];
   const needsAnswer = (item.proof?.review ?? data.advice)?.verdict === '需考官决定';
   const proposalNeedsScope = proposed && isCode(item.kind) && !data.scope?.writable.length;
@@ -241,13 +246,21 @@ export default function StudioConversation({ item, readOnly, active, events, pen
       </div>
       {current && current.action !== 'discuss' && <LiveProgress kind={item.kind} job={current} events={events} pending={pending} cancel={() => cancel(current)} />}
       {!current && resume && <section className="studio-recommend" role="status">
-        <h3>{resume.status === 'cancelled' ? '任务已暂停' : '进度已保存'}</h3>
+        <h3>{draftIssue ? '起草未完成，方案已保存' : inconsistent ? '独立复核未通过，草稿已保留' :
+          resume.status === 'cancelled' ? '任务已暂停' : '进度已保存'}</h3>
         <p>{resume.status === 'cancelled' ? '可以直接继续，也可以在下方修改要求。' :
+          draftIssue ? 'Agent 提交的命题材料不完整。继续后会按已确认的考点重新起草，核对源码依据和评分材料。无需重复填写要求。' :
+          inconsistent ? '两次实测一致，但复核报告中的结论和结果对不上。继续后会重新运行用例并独立复核，通过前不能入库。' :
           formatIssue ? '两次运行结果一致，独立复核的回复格式有误。已保留当前草稿，可继续核验。' :
           resume.error_code === 'PROPOSAL_FORMAT' ? 'Agent 未能生成完整材料，继续后会重新处理这一步。' : errorText(resume.error_code ?? '')}</p>
-        <small>停在「{stepLabel(resume.step)}」 · {data.document ? '已保留上一份草稿' : '已保留确认的方案'}</small>
+        {!draftIssue && !inconsistent && <small>停在「{stepLabel(resume.step)}」 · {data.document ? '已保留上一份草稿' : '已保留确认的方案'}</small>}
+        {quickResume && canCompose && <div className="studio-actions studio-recovery">
+          <button className="studio-primary" disabled={busy}
+            onClick={() => void run({ action: resume.action, resume_id: resume.id })}>按原要求继续</button>
+          <button className="studio-text" disabled={busy} onClick={() => setChangeAfterFailure(resume.id)}>修改要求</button>
+        </div>}
         {offerChecks && <p>第 {missing.join('、')} 问还没有可执行用例。选择补齐后，Agent 会保留已有考点，核对初始条件和异常处理，修订整题并逐问实测。</p>}
-        {resume.error_code && <details><summary>查看技术详情</summary><small>{resume.error_code}</small>
+        {resume.error_code && <details><summary>{inconsistent ? '查看有分歧的复核说明（未采信）' : '查看技术详情'}</summary><small>{resume.error_code}</small>
           {item.feedback && <p className="studio-preline">{item.feedback}</p>}</details>}
       </section>}
       {!current && failed && !resume && item.job && <div className={checks.length ? 'studio-checks' : 'studio-problem'} role="alert">
@@ -257,8 +270,11 @@ export default function StudioConversation({ item, readOnly, active, events, pen
         {(!checks.length || item.job.error_code !== 'DISAGREEMENT') && <>
           {item.job.error_code && <p>{interrupted && item.job.error_code === 'MODEL_UNAVAILABLE'
             ? '这次修订未能完成。你的要求和上一份草稿都已保留。' : errorText(item.job.error_code)}</p>}
-          {item.feedback && <p className="studio-preline">{item.feedback}</p>}
-          {item.job.error_code && <small>原因编号 {item.job.error_code}</small>}
+          {item.job.error_code === 'UNRESOLVED_CHECK' ? <details><summary>查看复核疑点（未采信）</summary>
+            <p className="studio-preline">{item.feedback}</p></details> : <>
+            {item.feedback && <p className="studio-preline">{item.feedback}</p>}
+            {item.job.error_code && <small>原因编号 {item.job.error_code}</small>}
+          </>}
         </>}
         {checks.map((check, i) => <p key={i} data-revise={check.revise}>{check.message}</p>)}
       </div>}
@@ -327,7 +343,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
       <DiscussionComposer item={item} disabled={busy || checking} run={run} changed={() => setConfirmed(false)}
         resume={!!resume} repair={repair} needsAnswer={needsAnswer} />
     </div>}
-    {!chat && canCompose && (item.stage !== 'review' || editing) && <div className="studio-composer">
+    {!chat && canCompose && !quickResume && (item.stage !== 'review' || editing) && <div className="studio-composer">
       {staticTopics.length > 0 && <label className="studio-consent">
         <input type="checkbox" checked={allChecks} disabled={busy} onChange={e => setAllChecks(e.target.checked)} />
         <span>第 {staticTopics.join('、')} 问也用固定源码实测
@@ -338,7 +354,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
         <span className="studio-row">{resume ? '修改要求（可选）' : needsAnswer ? '回复审核问题' : repair ? '修改命题要求（可选）' : data.document ? '要求 Agent 修订' : '补充要求（可选）'}
           <small aria-hidden="true">{message.length} / {messageLimit}</small></span>
         <textarea rows={5} maxLength={messageLimit} value={message} disabled={busy}
-          onChange={e => setMessage(e.target.value)} placeholder={repair ?
+          onChange={e => setMessage(e.target.value)} placeholder={draftIssue ? '只需说明想调整的地方，其余要求会保留。' : repair ?
             '留空沿用原要求。也可以写下新的考点、难度或限制，Agent 会结合验证反馈修订。' : interrupted && !checks.length ?
             '可在下方选择小问，继续上次修订。也可以在这里补充新的要求。' : actionHint(item)} />
       </label>
