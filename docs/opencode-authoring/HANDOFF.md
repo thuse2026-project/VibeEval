@@ -4,8 +4,62 @@
 
 - 工作树为 `C:\Users\Virne\.codex\worktrees\opencode-authoring\AI Coding 平台`，分支为 `codex/opencode-authoring`。不要在原始项目目录或 `examiner-paper` 工作树上继续修改。分支只在这台机器的本地 Git 中，未推送、未提 PR、未改动共享部署。
 - 创建前和结束前均核对了 [PR #19](https://github.com/thuse2026-project/VibeEval/pull/19) 的 `refs/pull/19/head`，为 `e582de584718c9131ba5cd2be46edd3101c11c89`。核对后如有更新，先评估差异，保留本分支提交和本地验证材料。PR #19 创建分支时的源分支为 `codex/dynamic-paper-integration`。
-- [设计方案](design.md) 是已讨论的产品与技术方向，尤其看第 5、6、8 节。当前进度见第三轮记录。原命题 Skill 五文件保持原样。首轮未改生产后端，本次复验修正了动态文字题 Worker 的提示与输出校验。提交 `cb84d6f` 为测试探针，`bec45d6` 为独立的动态探索页修正。
+- [设计方案](design.md) 是已讨论的产品与技术方向，尤其看第 4、5、6、8 节。最新状态见下方接续点，第三轮记录及更早的运行环境信息仅作历史参考。原命题 Skill 五文件保持原样。提交 `cb84d6f` 为测试探针，`bec45d6` 为独立的动态探索页修正。
 - 考官首页已落地。保留下载 Skill、复制任务、上传 ZIP 和修订。命题与考试中考生使用的 Agent 分开。所有“考官确认”实测均为本机隔离测试身份操作。
+
+## 接续点 · 2026-12-18 15:19 北京时间
+
+用户要求暂停开发，开新对话后再以持续模式推进。可直接复制 [新对话 prompt](NEXT_CHAT.md)。本次只核对状态、只读查日志和写交接，尚未实现以下流程调整。最新业务代码为 `4afced478adbf24f9096afb11628928edccbb953`，核对时工作树干净，PR #19 仍为上方基线。本次文档提交会排在业务代码之后。
+
+### 用户希望改变的体验
+
+考官先给初始意图、仓库和版本或分支。Agent 读授权的固定源码，用对话或少量勾选、填空补齐真正缺失的信息，已知条件直接带入。考官核对方案后，Agent 在约定范围内完成起草、逐项验证、独立审核、必要修订与复验。考官随时可暂停、修改要求。出稿后还能直接提问、讨论和纠正，保留原稿、反馈及版本关系。只有需要改变命题取舍时才请考官决定。试考、入库、成绩发布保留明确确认。
+
+### cachetools 日志复盘
+
+- 本机体验题 `author_0eb0bafeb2f16c0c62581e7488f3a8be/q1`，固定 `tkem/cachetools@c403f9f4185e58090b904c1915345b9ba46d5a08`。查到 15 条作业、114 条 calls 记录，包含未拿到实际用量的尝试，不能按这个数字结算。当前状态 `draft`，内部修订号 11。内部修订号包含考官决定等变化，不等于实际出稿次数。
+- 第 4 版已将最后一问改为开发人员对缓存淘汰顺序的误判。早期出现模型额度耗尽、调用接口不受支持、步骤字段不全等问题。第 5、6 版仅第 5 问有两项检查。第 6 版复核格式问题、旧稿参考答案及异常路径歧义见下文。
+- 第 7 版考官明确要求补齐逐问用例，第 8 版审核仍请考官再决定是否补齐。第 9 版再次明确五问都在隔离环境实测，各自写清起始条件、捕获预期异常后是否继续，第 2 问只考 get，其他方式不计分，修正参考答案及评分矛盾。第 10、11 版均有 1、1、2、1、2 项检查，覆盖数不证明内容正确。
+- 第 10 版 `validate/observe` 报 `DISAGREEMENT`。第 3 问第三个输出预期 `["A",1]`、实测 `["B",2]`。第 4 问第三个输出预期 9、实测 null，后面三次淘汰顺序也有差异。随后自动修订进入第 11 版。
+- 第 11 版第 2 轮停在 `validate/blind_repair_repair`，`PROPOSAL_FORMAT`，末次反馈为 `basis String should have at most 300 characters`。从 checkpoint 的三份原始结果逐项统计，均能解析为含 case1 至 case7 的 JSON，超过 300 字符的依据依次有 7、4、5 条，最长 865、375、368 字符。当前 `prompts.Prediction` 限制 300 字符，`predict_prompt` 要求详细推导但没有明确该长度。只查到了第 5 版的 proof，不能据此判断第 11 版行为或交付审核通过。原始响应只在本地查看，禁止把其中的答案、会话或私密配置粘贴到公开记录。
+
+<details>
+<summary>只读复核 SQL，已在本机 lab_web 验证。第二条仅用于这个已知可解析的历史检查点</summary>
+
+```sql
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '5s';
+SELECT revision, action, status, step, error_code, jsonb_array_length(calls::jsonb) AS recorded_calls,
+       checkpoint->>'cycle' AS cycle
+FROM authoring_runs
+WHERE task_id = 'author_0eb0bafeb2f16c0c62581e7488f3a8be'
+ORDER BY created_at DESC LIMIT 15;
+SELECT turn.key, count(*) AS cases,
+       count(*) FILTER (WHERE length(entry.value->>'basis') > 300) AS over_limit,
+       max(length(entry.value->>'basis')) AS longest
+FROM authoring_runs r
+CROSS JOIN LATERAL jsonb_each(r.checkpoint::jsonb->'turns') AS turn
+CROSS JOIN LATERAL jsonb_each((turn.value->>'result')::jsonb) AS entry
+WHERE r.task_id = 'author_0eb0bafeb2f16c0c62581e7488f3a8be'
+  AND r.revision = 11 AND r.step = 'blind_repair_repair' AND r.error_code = 'PROPOSAL_FORMAT'
+GROUP BY turn.key ORDER BY turn.key;
+ROLLBACK;
+```
+
+</details>
+
+### 新对话先核对本机环境
+
+- 截至上述时间，`lab_web` 的 `authoring_runs` 中 queued/running 共 0 条。前端 `http://127.0.0.1:55859/` 返回 200，WSL Ubuntu 中 API 55858、中继 55856、PostgreSQL 55853 均监听。命题与评分 Worker 的 PID 文件均指向在运行进程。试考库 `lab_trial`，本机专用 Docker/runsc。以上是交接时的快照，没有新跑模型、考试或发布。不要按历史 PID 操作。重启或迁移前重新核对服务归属、活跃作业和用户正在进行的体验。
+- 本机忽略目录 `runtime/phase0/next/` 中有 `root.dir`、`pg.dir`、`pilot_site.py`、`demo-one.sh`、`demo-reload-author.sh`、`one-task.py`、`one-relay.py` 和 `usage.jsonl`。路径文件指向 WSL 临时目录，可用专用 Python 依赖及 psycopg 只读连接做复查。主服务与后续重载的 Worker/中继分开管理。不要整份输出脚本、环境文件、对话、令牌、密码或计量明细。前端需保留 `VITE_QUESTION_AUTHORING_PATH=/admin/r2/authoring`。
+- 原不限额授权只针对本次服务中这道 q1 及其隔离试考，不得扩展到其他任务或重启后的新服务。上轮询问新增独立模型额度时用户暂停，未收到同意。新对话若未另获授权，可先做无扣费工作，真实付费调用前明确预算。禁止代考官继续、修改、试考或发布原题。新实测使用独立测试身份、隔离主库和不同的试考库，不与体验服务争抢任务或复用专用授权。
+
+### 推荐排查顺序和验收边界
+
+1. 对照 `design.md` 第 4 至 6、8 节、原 Skill 五文件与当前代码，先区分已确认要求、待决定取舍、可自动补齐材料、技术性失败。重点看 `backend/app/authoring/{router,records,jobs,worker,agent,prompts,validation,verification}.py`。现有 `records.py` 带消息的 plan 分支清空当前快照里的 decision、proposal、document、variants、advice，历史另存。出稿后的咨询不能直接套用这个操作。查清旧任务兼容、恢复链、并发取消和确认失效边界。
+2. 为真实失败建立脱敏回归。检查输出长度约束、逐用例错误定位、局部补正及重试预算，防止格式问题反复重写整题。保留独立预测、源码引用、实测与复核的隔离，实测矛盾要定位原因。不可直接截断关键证据、填造模型结果、放宽为自动通过，或以历史回放代替本版凭据。
+3. 在 `frontend/src/admin/submissions/` 中检查 `AuthoringStudio.tsx`、`StudioSetup.tsx`、`StudioConversation.tsx`、`StudioMaterials.tsx`、`studioModel.ts` 和 `studio.css`。保留宽输入区、左侧题目材料和右侧命题对话，减少多层边框。核实对话、明确应用修改、暂停刷新、恢复、逐问修订、待确认、试考与入库的可见状态及操作。
+4. 后端从 `backend/tests/test_authoring_studio.py` 和同目录命题回归开始。前端从 `frontend/tests/examiner-home.e2e.spec.mjs` 开始，模拟接口与真实服务分开记录。最近旧代码的 58 项命题回归、此前四题型本机考试和 boltons 成功案例仅是历史基线。共享环境尚未验收。新版本用独立新题跑真实浏览器、真实模型和 runsc，继续验证隔离试考、发布、建房、考生作答和独立评分回查。记录每项证据、实际轮数和调用量、考官介入次数、未通过项和环境边界。
 
 ## cachetools 第 6 次修订复盘 · 2026-12-18
 
