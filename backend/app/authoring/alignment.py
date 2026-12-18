@@ -328,6 +328,37 @@ def _neighbor_conflict(text):
     return None
 
 
+_SUFFIX_CLAIM = re.compile(
+    r"\x60(\(\?i\))?([A-Za-z0-9_-]{1,48})\$\x60\s*"
+    r"(?:也|仍|同样|可以|能够)?(?:会|能)?匹配(?:末尾的|字符串)?\s*\x60([A-Za-z0-9_.-]{1,96})\x60"
+)
+_PAIR_CLAIM = re.compile(
+    r"\x60([a-zA-Z0-9])\x60\s*(?:后面是|紧接着|后紧跟|后一位是)\s*"
+    r"(?:小写字母|大写字母|数字|字符)?\s*\x60([a-zA-Z0-9])\x60\s*[,，]\s*"
+    r"(?:不符合|不匹配)\s*\x60\[(A-Z|a-z|0-9)\]\[(A-Z|a-z|0-9)\]\x60"
+)
+
+
+def literal_contradiction(text):
+    """Check only unambiguous literal claims, including a reviewer's claim.
+
+    The two lookups intentionally implement no general regex interpreter.
+    """
+    if re.search(
+        r"误以为|误将|错误示例|反例|不得分|若写|如果|假设|并非|而非|是否|能否", text
+    ):
+        return None
+    for fold, suffix, word in _SUFFIX_CLAIM.findall(text):
+        if fold:
+            suffix, word = suffix.lower(), word.lower()
+        if not word.endswith(suffix):
+            return f"{word!r} 不以 {suffix!r} 结尾，不能说该字面量结尾规则匹配。请核实真正生效的条件。"
+    for a, b, first, second in _PAIR_CLAIM.findall(text):
+        if first[0] <= a <= first[2] and second[0] <= b <= second[2]:
+            return f"{a+b!r} 本身符合 [{first}][{second}]。请区分局部条件和整条规则，不猜测失败原因。"
+    return None
+
+
 def _text_conflict(text, lines, traces):
     for clause in re.split(r"[。；\n]", text):
         if re.search(
@@ -336,6 +367,7 @@ def _text_conflict(text, lines, traces):
             continue
         issue = (
             _neighbor_conflict(clause)
+            or literal_contradiction(clause)
             or _wrong_substitution(clause, lines, traces)
             or _wrong_capture(clause, traces)
             or _claim_conflict(clause, lines, traces)

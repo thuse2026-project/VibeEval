@@ -597,6 +597,14 @@ class EvidenceTests(unittest.TestCase):
         self.assertIn('"required_updates":{"q1":[],"q2":[],"q3":[]}', prompt)
         self.assertIn('"operations":', prompt)
         self.assertIn("steps", data["document"]["questions"][0]["checks"][0])
+        doubtful = {
+            "verdict": "需核实",
+            "issues": ["第 1 问，\x60q$\x60 也会匹配 \x60map\x60"],
+        }
+        warned = revisions.request(ctx, doubtful, None)
+        self.assertIn('"review_cautions":[{"issue":1', warned)
+        self.assertIn(doubtful["issues"][0], warned)
+        self.assertIn('"required_updates":{"q1":[]}', warned)
         row = {"q2": {"reference": "更新第二问结论"}}
         with self.assertRaises(Parts) as failure:
             revisions.reviewed_patch(data, self.files, row, None, review)

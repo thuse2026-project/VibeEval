@@ -3,7 +3,7 @@
 import re
 from copy import deepcopy
 
-from app.authoring import examples, prompts, transitions
+from app.authoring import alignment, examples, prompts, transitions
 from app.authoring.corrections import Parts, RevisionParts
 from app.authoring.draft import Draft, Question
 from app.exam_flow.types import digest
@@ -73,6 +73,15 @@ def request(data, feedback, question):
         raw["checks"] = displayed_checks(q)
     packet = prompts.context(data)
     packet.update(previous=current, feedback=feedback, rules=prompts.platform_facts())
+    # Preserve the original rejection and every target. A mechanically
+    # contradictory suggestion must not become a replacement answer.
+    cautions = [
+        dict(issue=i, reason=conflict)
+        for i, issue in enumerate(feedback.get("issues", []), 1)
+        if (conflict := alignment.literal_contradiction(issue))
+    ]
+    if cautions:
+        packet["review_cautions"] = cautions
     if feedback.get("transitions"):
         packet["transition_note"] = transitions.INSTRUCTION
     # The prompt's call notation is intentionally not a runnable Scenario.
@@ -90,6 +99,7 @@ def request(data, feedback, question):
         + prompts.read_manifest(data, previous=True)
         + """
 逐项重新 read 核对 feedback。遵循已确认考点和题量。审核意见也可能出错，以实际源码和平台规则为准。
+如有 review_cautions，它标出第几条反馈里的字面矛盾，可能是审核误判，也可能是对旧稿的引文。核对原句与实测后给出明确结论，不能把疑问、相互矛盾的解释或待核实的修改建议写入材料。
 previous 是现稿。只交必要变更，不要重写整份题，未提交的字段及检查会原样保留。修好后平台将进行全量复验与独立复审。
 平台已按确认的范围维护 C2，U2 和 U3 将随题目同步更新，勿提交这些字段。检查 C5 等评分说明，不能把平台实测写成要求或允许考生自行运行。独立预测或复核的理由不属于题稿，勿模仿或修改，平台会重新核验。
 逐问处理 feedback.issues，required_updates 列出不能遗漏的题号及平台补充检查。空列表也要处理该问的审核意见。先核对每个变量经赋值后的真实输入，再说明调用效果与具体命中分支，不要只改结果数字。平台负责运行，文字题只要求考生阅读源码、推演和作答。

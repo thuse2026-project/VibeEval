@@ -208,6 +208,25 @@ PATTERN = r"(alpha|beta)$"
         data["proposal"] = None
         self.assertFalse(check())
 
+    def test_literal_predicates_reject_only_unequivocal_assertions(self):
+        claim = "\x60(?i)py$\x60 也会匹配 \x60script.js\x60"
+        pair = "\x60R\x60 后面是数字 \x603\x60，不符合 \x60[A-Z][0-9]\x60"
+        self.assertIn("不以", alignment.literal_contradiction(claim))
+        self.assertIn("本身符合", alignment.literal_contradiction(pair))
+        for compatible in (
+            claim.replace("script.js", "script.PY"),
+            claim.replace("py$", "(py|js)$"),
+            claim.replace("会匹配", "不会匹配"),
+            "反例" + claim,
+            pair.replace("[0-9]", "[a-z]"),
+            pair.replace("[0-9]", "[0-9][a-z]"),
+        ):
+            self.assertIsNone(alignment.literal_contradiction(compatible))
+        self.document["questions"][0]["reference"] = claim
+        self.assertIn(
+            "不以", alignment.explanation_conflicts(self.document, {}, {})["q1"]
+        )
+
     def test_only_literal_unique_neighbors_and_incompatible_credit_are_blocking(self):
         item = self.document["questions"][0]
         item["sample"] = "\x60Big-Box\x60 的字母 \x60B\x60 后面不是小写字母。"
