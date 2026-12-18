@@ -152,6 +152,60 @@ PATTERN = r"(alpha|beta)$"
         question["reference"] = question["reference"].replace("[0-9]", "[A-Z]")
         self.assertFalse(check(row))
 
+    def test_named_groups_cannot_be_added_by_deleting_the_count(self):
+        item = self.document["questions"][0]
+        data = dict(
+            kind="repository_understanding",
+            proposal={"outline": ["给定两个团队的任务名，比较输出。"]},
+        )
+        item["body"] = "几支团队分别提供（团队 A）、（团队 B）、（团队 C）。"
+
+        def check():
+            return alignment.explanation_conflicts(
+                self.document, {}, {}, topics=prompts.confirmed_topics(data)
+            )
+
+        self.assertIn("已确认的提纲", check()["q1"])
+        item["body"] = "消息甲（团队 A）和消息乙（团队 B）。\n团队 C 发了丙。"
+        self.assertIn("A、B、C", check()["q1"])
+        item["body"] = "消息甲（团队 A）和消息乙（团队 B）。团队 API 返回丙。"
+        self.assertFalse(check())
+        item["body"] = "消息甲（团队 A）和消息乙（团队 B）。团队 C 发了丙。"
+        data["decision"] = {"amend": True, "text": "改成三个团队"}
+        self.assertFalse(check())
+        data["adjustment"] = {"outline": ["对比三个团队的任务名。"]}
+        self.assertFalse(check())
+        data["proposal"] = None
+        self.assertFalse(check())
+
+    def test_only_literal_unique_neighbors_and_incompatible_credit_are_blocking(self):
+        item = self.document["questions"][0]
+        item["sample"] = "\x60Big-Box\x60 的字母 \x60B\x60 后面不是小写字母。"
+        self.assertFalse(alignment.explanation_conflicts(self.document, {}, {}))
+        item["sample"] = "\x60Big-box\x60 的字母 \x60B\x60 后面不是小写字母。"
+        self.assertIn(
+            "后一位是 'i'", alignment.explanation_conflicts(self.document, {}, {})["q1"]
+        )
+        item["sample"] = (
+            "错称 \x60Big-box\x60 的字母 \x60B\x60 后面不是小写字母不得分。"
+        )
+        self.assertFalse(alignment.explanation_conflicts(self.document, {}, {}))
+        item["reference"] = "输出每正确一项均可得分。"
+        item["marks"][0][
+            "anchor"
+        ] = "输出 \x60blue\x60 和 \x60yellow\x60，全部正确才得分。"
+        self.assertIn("逐项", alignment.marking_conflict(item))
+        item["body"] = "来源记录（团队 A）（团队 B）（团队 C）。"
+        data = {"proposal": {"outline": ["对比两个团队的输入。"]}}
+        conflicts = prompts.verified_conflicts(data, self.document, {}, {})
+        self.assertEqual(set(conflicts), {"q1"})
+        self.assertIn("提纲", conflicts["q1"])
+        self.assertIn("逐项", conflicts["q1"])
+        item["marks"][0][
+            "anchor"
+        ] = "输出 \x60blue\x60 和 \x60yellow\x60，全部正确才得满分。"
+        self.assertIsNone(alignment.marking_conflict(item))
+
     def test_read_only_exam_has_no_runtime_requirement(self):
         for body in (
             "请实际执行以下操作",

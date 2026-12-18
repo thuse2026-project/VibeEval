@@ -659,6 +659,81 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(Parts):
             revisions.apply(self.data, self.files, dict(q3=patch), 3)
 
+    def test_repair_keeps_previous_fields_but_revalidates_every_change(self):
+        feedback = dict(issues=["第 2 问需改题干和试答"])
+        patch = {
+            "q2": {
+                "body": "请比较两份输入",
+                "sample": "\x60Foo\x60 中 \x60F\x60 后面不是小写字母",
+            }
+        }
+        with self.assertRaises(Parts) as raised:
+            revisions.reviewed_patch(self.data, self.files, patch, 2, feedback)
+        repair = raised.exception
+        supplement = repair.apply(patch, {"q2": {"sample": "首字母后面是小写字母。"}})
+        doc, _, _ = revisions.reviewed_patch(
+            self.data, self.files, supplement, 2, feedback
+        )
+        self.assertEqual(doc["questions"][1]["body"], patch["q2"]["body"])
+        self.assertNotEqual(doc["questions"][1]["sample"], patch["q2"]["sample"])
+        with self.assertRaises(ValueError):
+            repair.apply(patch, {"q1": {"sample": "越界"}})
+        changed = repair.apply(patch, {"q2": {"examples": [{"name": "新输入"}]}})
+        self.assertNotIn("body", changed["q2"])
+        with self.assertRaises(Parts):
+            revisions.reviewed_patch(self.data, self.files, changed, 2, feedback)
+
+    def test_echoed_operations_and_citation_alias_preserve_exact_meaning(self):
+        original = self.data["document"]["questions"][1]
+        echo = revisions.displayed_checks(self.doc.questions[1])
+        patch = dict(
+            sources={"extra1": dict(path="maths.py", start=2, end=2)},
+            q2=dict(refs={"result": ["extra1"]}, checks=echo),
+        )
+        keep = deepcopy(patch)
+        doc, _ = revisions.apply(self.data, self.files, patch, 2)
+        self.assertEqual(doc["questions"][1]["checks"], original["checks"])
+        self.assertEqual(doc["questions"][1]["marks"][0]["refs"], ["r_extra1"])
+        self.assertEqual(doc["sources"]["r_extra1"]["start"], 2)
+        self.assertEqual(patch, keep)
+        for replacement in (
+            dict(expected=[dict(value=True)]),
+            dict(operations="改写调用"),
+        ):
+            changed = deepcopy(patch)
+            changed["q2"]["checks"][0].update(replacement)
+            with self.assertRaises(Parts):
+                revisions.apply(self.data, self.files, changed, 2)
+        for conflict in ("src", "r_extra1"):
+            changed = deepcopy(patch)
+            changed["sources"][conflict] = changed["sources"]["extra1"]
+            with self.assertRaises(ValueError):
+                revisions.apply(self.data, self.files, changed, 2)
+        changed = deepcopy(patch)
+        changed["q2"]["refs"]["result"].append("r_extra1")
+        with self.assertRaises(ValueError):
+            revisions.apply(self.data, self.files, changed, 2)
+
+    def test_preserved_checks_cannot_silently_drop_a_listed_input_and_answer(self):
+        old = dict(
+            checks=[
+                dict(
+                    steps=[dict(target="a.fn", args=[v]) for v in ("Blue", "Red")],
+                    expected=[{"value": "blue"}, {"value": "red"}],
+                )
+            ],
+            body="比较 \x60Blue\x60、\x60Red\x60",
+            reference="\x60blue\x60 和 \x60red\x60",
+        )
+        new = dict(body="只比较 \x60Blue\x60", reference="\x60blue\x60")
+        self.assertIn("Red", revisions.missing_literals(old, new))
+        self.assertIn("red", revisions.missing_literals(old, new))
+        self.assertIsNone(
+            revisions.missing_literals(
+                old, dict(body="Blue 和 Red", reference="blue 和 red")
+            )
+        )
+
     def test_setup_and_encoding_failures_are_not_application_exceptions(self):
         from app.grading import python_scenarios as scenarios
 

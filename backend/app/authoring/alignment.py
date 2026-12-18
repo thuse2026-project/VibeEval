@@ -93,6 +93,11 @@ def marking_conflict(question):
         for row in _calls(case)
     ]
     for mark in question.get("marks", []):
+        if _partial_credit_conflict(question, mark):
+            return (
+                f"参考答案允许逐项给输出分，评分项 {mark['key']} 却要求全部正确才给分。"
+                "请核对已确认的评分要求，统一部分分条件与独立评分点。"
+            )
         for claim, value in _CLAIM.findall(mark["anchor"]):
             try:
                 expr = ast.parse(claim, mode="eval").body
@@ -125,6 +130,31 @@ def marking_conflict(question):
                             "按实际赋值核对题面、参考答案、试考作答与判分依据。"
                         )
     return None
+
+
+def _partial_credit_conflict(question, mark):
+    # Compare only literal statements about the same ordered output list.
+    # A condition for full marks is compatible with per-result partial credit.
+    reference = question.get("reference") or ""
+    anchor = mark["anchor"]
+    if not re.search(
+        r"(?:输出|结果)[^。；\n]{0,12}每正确一(?:行|项|个)[均即都可]{0,3}得分",
+        reference,
+    ):
+        return False
+    return bool(
+        re.search(
+            r"(?:输出|结果)[^。；\n]{1,200}全部(?:一致|正确|匹配)(?:才|方)(?:可|能)?得(?:该项|分)",
+            anchor,
+        )
+        and not re.search(r"部分分|满分|全分|分档|否则|仍可|单独|不得分", anchor)
+        and len(re.findall(r"\x60[^\x60\n]{1,80}\x60", anchor)) >= 2
+        and sum(
+            "输出" in item["anchor"] or "结果" in item["anchor"]
+            for item in question["marks"]
+        )
+        == 1
+    )
 
 
 _EDGE = re.compile(
@@ -172,8 +202,32 @@ def _wrong_substitution(text, lines, traces):
     return None
 
 
-def _group_count(text):
+def _number(text):
+    return (
+        int(text) if text.isdigit() else "零一二三四五".index(text.replace("两", "二"))
+    )
+
+
+def _group_count(text, topic=""):
     # Explicit enumerations such as "两个团队 ...（团队 A）...（团队 B）".
+    agreed = re.match(
+        r"^\s*(?:给定|给出|对比|比较)([两二三四五2-5])(?:个|家|组|种|位)([\u4e00-\u9fff]{2,6}?)(?:的|[，、。\s])",
+        topic,
+    )
+    if agreed and not re.search(r"至少|任选|例如|可选|另外|其他|之外|新增|不含", topic):
+        group = agreed[2]
+        # A list of sources can span multiple sentences. Do not count a
+        # longer identifier such as "API" as a single-letter label.
+        names = set(
+            re.findall(rf"{re.escape(group)}[ \t]*([A-Z0-9])(?![a-zA-Z0-9_])", text)
+        )
+        expected = _number(agreed[1])
+        if len(names) > expected:
+            return (
+                f"已确认的提纲指定 {expected} 个{group}，却标出 {'、'.join(sorted(names))}。"
+                f"请把所有调用明确分配给 {expected} 个{group}，不要删除任何实测输入，"
+                "也不要用模糊数量替代原约定。同一个来源可以对应多次调用。"
+            )
     for sentence in re.split(r"[。\n；]", text):
         labels = {}
         for group, name in re.findall(
@@ -181,17 +235,40 @@ def _group_count(text):
         ):
             labels.setdefault(group, set()).add(name)
         for group, names in labels.items():
-            claim = re.match(
-                rf"^\s*([两二三四五2-5])(?:个|家|组|种|位){group}", sentence
-            )
+            pattern = rf"([两二三四五2-5])(?:个|家|组|种|位){group}"
+            claim = re.match(rf"^\s*{pattern}", sentence)
             if not claim or re.search(
                 r"此外|另外|之外|至少|新增|增加|其他|还有|不含", sentence
             ):
                 continue
-            n = claim[1].replace("两", "二")
-            expected = int(n) if n.isdigit() else "零一二三四五".index(n)
+            expected = _number(claim[1])
             if len(names) > expected:
-                return f"同一句写了 {expected} 个{group}，却标出 {'、'.join(sorted(names))}。请按已确认的数量统一题面与输入归属。"
+                return f"同一句写了 {expected} 个{group}，却标出 {'、'.join(sorted(names))}。请统一实际归属。"
+    return None
+
+
+_NEIGHBOR = re.compile(
+    r"\x60([a-zA-Z0-9_.-]{2,80})\x60[^，。；\x60\n]{0,16}"
+    r"\x60([A-Za-z0-9])\x60\s*(前|后)(?:面|一位|一个字符|紧跟的字符)\s*"
+    r"(不?是|为|并非)\s*(?:一个)?(大写字母|小写字母|数字)"
+)
+
+
+def _neighbor_conflict(text):
+    for word, letter, side, claim, kind in _NEIGHBOR.findall(text):
+        if word.count(letter) != 1:
+            continue
+        i = word.index(letter) + (-1 if side == "前" else 1)
+        if not 0 <= i < len(word):
+            continue
+        value = word[i]
+        ok = {
+            "大写字母": value.isupper(),
+            "小写字母": value.islower(),
+            "数字": value.isdigit(),
+        }
+        if ok[kind] != (claim in ("是", "为")):
+            return f"{word!r} 中 {letter!r} {side}一位是 {value!r}，与“{claim}{kind}”冲突。请核对真正的分支条件，删除无关推断。"
     return None
 
 
@@ -201,8 +278,10 @@ def _text_conflict(text, lines, traces):
             r"误以为|误将|错误示例|反例|不得分|若写|如果|假设|并非|而非", clause
         ):
             continue
-        issue = _wrong_substitution(clause, lines, traces) or _claim_conflict(
-            clause, lines, traces
+        issue = (
+            _neighbor_conflict(clause)
+            or _wrong_substitution(clause, lines, traces)
+            or _claim_conflict(clause, lines, traces)
         )
         if issue:
             return issue
@@ -272,7 +351,7 @@ def _claim_conflict(text, lines, traces):
     return None
 
 
-def explanation_conflicts(document, files, traces):
+def explanation_conflicts(document, files, traces, *, topics=()):
     """Narrow literal checks. Ambiguous sources/claims stay with the reviewer."""
     if document["kind"] != "repository_understanding":
         return {}
@@ -280,9 +359,11 @@ def explanation_conflicts(document, files, traces):
     lines = files[paths[0]].splitlines() if len(paths) == 1 else []
     problems = {}
     for i, question in enumerate(document["questions"], 1):
-        count_error = _group_count(question.get("body", ""))
+        topic = topics[i - 1] if i <= len(topics) else ""
+        issues = []
+        count_error = _group_count(question.get("body", ""), topic)
         if count_error:
-            problems[f"q{i}"] = f"第 {i} 问题面 · {count_error}"
+            issues.append("题面 · " + count_error)
         rows = [
             t
             for check in question.get("checks", [])
@@ -299,8 +380,8 @@ def explanation_conflicts(document, files, traces):
                 label = {"sample": "试考作答", "reference": "参考答案"}.get(
                     field, "评分点"
                 )
-                problems[f"q{i}"] = (
-                    problems.get(f"q{i}", "") + f"第 {i} 问{label} · {issue}"
-                )
-                break
+                if not any(message.endswith(issue) for message in issues):
+                    issues.append(label + " · " + issue)
+        if issues:
+            problems[f"q{i}"] = f"第 {i} 问" + " ".join(issues[:4])
     return problems

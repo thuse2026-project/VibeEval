@@ -4,7 +4,6 @@ import time
 
 from app.admin.authoring_package import PackageError, question_version_id, read_package
 from app.authoring import (
-    alignment,
     compiler,
     examples,
     images,
@@ -321,8 +320,8 @@ def verify_behavior(agent, compiled, files):
                 agent.cfg.docker_url,
                 lease.check,
             )
-        conflicts = alignment.explanation_conflicts(
-            doc.model_dump(mode="json"), files, traces
+        conflicts = prompts.verified_conflicts(
+            agent.inputs.data, doc.model_dump(mode="json"), files, traces
         )
         if conflicts:
             lease.step("explanation")

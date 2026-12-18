@@ -880,6 +880,22 @@ def delivery_conflicts(document):
     return problems
 
 
+def verified_conflicts(data, document, files, traces):
+    """Return all actionable conflicts per question in one correction turn."""
+    problems = alignment.explanation_conflicts(
+        document, files, traces, topics=confirmed_topics(data)
+    )
+    if document["kind"] == "repository_understanding":
+        for index, item in enumerate(document["questions"], 1):
+            mismatch = alignment.marking_conflict(item)
+            if mismatch:
+                key = f"q{index}"
+                problems[key] = (
+                    problems.get(key, f"第 {index} 问") + " 评分 · " + mismatch
+                )
+    return problems
+
+
 def header(role):
     return f"""使用 @vibeeval-question-authoring 原命题 Skill。身份为{role}。
 本轮必须调用 skill 加载 vibeeval-question-authoring，分别用 read 读取 /job/.agents/skills/vibeeval-question-authoring/ 下的 references/required-information.md、references/authoring-task.md、assets/QUESTION.md，还要 read /job/source.json，再用 read 核验 /job/repository/ 下相关真实文件。即使前一轮读取过本轮也重新核验。可并行调用这些工具。
@@ -1010,6 +1026,17 @@ def context(data):
             **constraints.for_question(data, number),
         )
     return result
+
+
+def confirmed_topics(data):
+    """Use only the active outline. Never revive a superseded proposal."""
+    if not data.get("proposal"):
+        return ()
+    decision = data.get("decision") or {}
+    if decision.get("amend") and not data.get("adjustment"):
+        return ()
+    outline = (active_plan(data) or {}).get("outline") or []
+    return tuple(outline) if all(isinstance(t, str) for t in outline) else ()
 
 
 def scoped_adjustment(data):
@@ -1298,6 +1325,8 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
                 "检查修改建议是否与原文完全相同，相同则不构成矛盾。"
                 "逐项核准引用的源码原文、条件与中间值。不要把个例当成通用性质。"
                 "对照实际发生变化的步骤，留意把一次变化误写成多次、把未命中的分支说成已命中。"
+                "按提纲清点每问实际列出的对象与来源数量，核实逐项给分和全部答对才给分是否矛盾。"
+                "查阅源码核对应用条件，不要仅根据变量是否修改判断哪些规则执行过。"
                 "分清题稿与独立复核。质疑复核时要求重核源码，不要要求作者篡改复核记录。"
             )
             if resolved:
@@ -1643,7 +1672,7 @@ measured 是固定源码真实运行的逐步观测，数组第 n 项对应输�
             if coding
             else "文字题在所有层级都不要写 evidence_required。考生没有运行权限，固定源码实测只由平台完成。公开材料只要求考生按源码推演，不要要求考生实际使用、执行或运行代码。"
         )
-        + "分值只写在 marks.points，anchor 具体说明得分条件，reference 说明结论、依据及可接受的部分回答，不重复写数字分值。"
+        + "分值只写在 marks.points，anchor 具体说明得分条件，reference 说明结论、依据及可接受的部分回答，不重复写数字分值。逐项给分和全部答对才给分不能并用。输入数量与来源数量分别按已确认提纲核对。"
         + "平台自动添加阶段标题，first 不重复输出“阶段一公开材料”标题。内容简洁完整，整份返回仅 JSON，无伪代码，不使用占位符；公开材料不要直接给出结论。\n"
         + json_text(packet)
     )

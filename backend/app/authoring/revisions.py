@@ -3,8 +3,8 @@
 import re
 from copy import deepcopy
 
-from app.authoring import alignment, examples, prompts, transitions
-from app.authoring.corrections import Parts
+from app.authoring import examples, prompts, transitions
+from app.authoring.corrections import Parts, RevisionParts
 from app.authoring.draft import Draft, Question
 from app.exam_flow.types import digest
 
@@ -53,19 +53,20 @@ def editable_document(data, question):
     return doc
 
 
+def displayed_checks(question):
+    return [
+        dict(operations=prompts.operations(c, observed=c.expected), expected=c.expected)
+        for c in question.checks
+    ]
+
+
 def request(data, feedback, question):
     current = editable_document(data, question)
     # The existing behavior is expressed as calls so the writer doesn't
     # mistake a serialized scenario for a request to recreate every step.
     draft = Draft.model_validate(current)
     for q, raw in zip(draft.questions, current["questions"], strict=True):
-        raw["checks"] = [
-            dict(
-                operations=prompts.operations(c, observed=c.expected),
-                expected=c.expected,
-            )
-            for c in q.checks
-        ]
+        raw["checks"] = displayed_checks(q)
     packet = prompts.context(data)
     packet.update(previous=current, feedback=feedback, rules=prompts.platform_facts())
     if feedback.get("transitions"):
@@ -89,6 +90,7 @@ previous 是现稿。只交必要变更，不要重写整份题，未提交的�
 平台已按确认的范围维护 C2，U2 和 U3 将随题目同步更新，勿提交这些字段。检查 C5 等评分说明，不能把平台实测写成要求或允许考生自行运行。独立预测或复核的理由不属于题稿，勿模仿或修改，平台会重新核验。
 逐问处理 feedback.issues，required_updates 列出不能遗漏的题号及平台补充检查。空列表也要处理该问的审核意见。先核对每个变量经赋值后的真实输入，再说明调用效果与具体命中分支，不要只改结果数字。平台负责运行，文字题只要求考生阅读源码、推演和作答。
 纠正所有受影响的表述，但不要添加未经要求的中间状态、逐字符解读、源码行号或整段正则转录。用简短、准确、足以解释给分依据的事实。区分对当前输入成立与对任意输入成立。引用行号写在 sources，放在 refs 中供核对。
+检查修改后的题面是否仍满足已确认的场景和对象数量。多个操作可属于同一来源。评分点与参考答案对部分分的口径必须一致。未改变输出的步骤仅说明是否命中，不猜测其他字符的性质。核实每条反馈涉及的全部字段，一次提交所有必要修正。
 若整条小问的审核意见均有事实错误，本问完全无需修改，可以交 {"q2":{"keep":{"basis":"保留理由，指出原文、源码或实测中可复核的具体依据","refs":["s1"]}}}。keep 必须单独使用，引用已有证据，交给独立审核再次判断。权限不符必须修正，不接受 keep。
 """
         + scope
@@ -108,6 +110,17 @@ examples 每条是 {"name":"检查主题","lines":[["真实仓库调用","字面
 
 
 def change_question(data, files, number, old, patch):
+    if (
+        isinstance(patch, dict)
+        and "checks" in patch
+        and "examples" not in patch
+        and old.get("checks")
+    ):
+        # A verbatim echo of the read-only call display is not a replacement.
+        # Reject changed values, changed calls and display-only rewrites.
+        shown = displayed_checks(Question.model_validate(old))
+        if digest(patch["checks"]) == digest(shown):
+            patch.pop("checks")
     if not isinstance(patch, dict) or not patch or "checks" in patch:
         raise ValueError("只给本问变更字段，沿用 checks 或用 examples 变更操作")
     if "refs" in patch:
@@ -191,26 +204,105 @@ def reviewed_patch(data, files, row, question, feedback):
         for c in q["checks"]
         if c["key"] in feedback.get("transitions", {}) and previous.get(c["key"]) == c
     }
-    discrepancies = {
-        **alignment.explanation_conflicts(doc, files, traces),
-        **prompts.delivery_conflicts(doc),
-    }
+    discrepancies = prompts.verified_conflicts(data, doc, files, traces)
+    for key, issue in prompts.reading_conflicts(doc).items():
+        discrepancies[key] = discrepancies.get(key, "") + issue
+    for i, (old, new) in enumerate(
+        zip(data["document"]["questions"], doc["questions"], strict=True), 1
+    ):
+        if old != new and old.get("checks") == new.get("checks"):
+            gap = missing_literals(old, new)
+            if gap:
+                key = f"q{i}"
+                discrepancies[key] = discrepancies.get(key, "") + gap
     for key, reason in discrepancies.items():
         if not question or key == f"q{question}":
-            errors[key] = (
-                reason + " 请替换本问完整变更对象。" if key != "first" else reason
-            )
+            errors[key] = reason
     if errors:
-        raise Parts(errors, {k: (k,) for k in errors})
+        raise RevisionParts(errors, {k: (k,) for k in errors})
     response = dict(retained=retained, issues=feedback["issues"]) if retained else None
     return doc, variants, response
+
+
+def missing_literals(old, new):
+    """Prevent dropping one explicitly listed case while retaining the old checks."""
+
+    def named(values, text):
+        return {
+            v
+            for v in values
+            if isinstance(v, str)
+            and re.fullmatch(r"[\w.-]{3,64}", v)
+            and any(f"{quote}{v}{quote}" in text for quote in ("'", '"', "\x60"))
+        }
+
+    inputs = [
+        step["args"][0]
+        for c in old["checks"]
+        for step in c["steps"]
+        if step.get("args") and "." in step["target"]
+    ]
+    outputs = [item.get("value") for c in old["checks"] for item in c["expected"]]
+    errors = []
+    for field, title, values in (
+        ("body", "题面", inputs),
+        ("reference", "参考答案", outputs),
+        ("sample", "试答", outputs),
+    ):
+        supplied = named(values, old.get(field) or "")
+        if len(supplied) < 2:
+            continue
+        missing = sorted(v for v in supplied if v not in (new.get(field) or ""))
+        if missing:
+            errors.append(f"{title}遗漏了原检查的 {missing[:4]!r}。")
+    if errors:
+        return (
+            " ".join(errors)
+            + "用例未变，完整保留原有参数和结果；若只是调整归属，不要删除调用。"
+        )
+    return None
+
+
+def _new_source_ids(extra, changes, occupied):
+    """Canonicalize only unambiguous, referenced local IDs. Never change a range."""
+    if not isinstance(extra, dict) or set(extra) & occupied:
+        return extra
+    aliases = {
+        k: "r_" + k
+        for k in extra
+        if not k.startswith("r") and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,45}", k)
+    }
+    if not aliases or set(aliases.values()) & (occupied | set(extra)):
+        return extra
+    refs = []
+    for key, patch in changes.items():
+        if not isinstance(patch, dict):
+            continue
+        if key == "fields":
+            refs.extend(f.get("refs") for f in patch.values() if isinstance(f, dict))
+        if re.fullmatch(r"q[1-5]", key):
+            if isinstance(patch.get("marks"), list):
+                refs.extend(
+                    m.get("refs") for m in patch["marks"] if isinstance(m, dict)
+                )
+            if isinstance(patch.get("refs"), dict):
+                refs.extend(patch["refs"].values())
+    refs = [
+        a for a in refs if isinstance(a, list) and all(isinstance(v, str) for v in a)
+    ]
+    used = {v for a in refs for v in a}
+    if not set(aliases) <= used or set(aliases.values()) & used:
+        return extra
+    for a in refs:
+        a[:] = [aliases.get(v, v) for v in a]
+    return {aliases.get(k, k): v for k, v in extra.items()}
 
 
 def apply(data, files, row, question, *, allow_retained=False):
     before = data["document"]
     doc = editable_document(data, question)
     changes = deepcopy(row)
-    extra = changes.pop("sources", {})
+    extra = _new_source_ids(changes.pop("sources", {}), changes, set(doc["sources"]))
     if (
         not isinstance(extra, dict)
         or set(extra) & doc["sources"].keys()

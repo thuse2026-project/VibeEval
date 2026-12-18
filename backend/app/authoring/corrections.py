@@ -33,6 +33,34 @@ class Parts(ValueError):
         return updated
 
 
+class RevisionParts(Parts):
+    """Keep accepted sibling fields of a structurally valid editorial patch."""
+
+    def instruction(self):
+        keys = "、".join(self.paths)
+        return (
+            f"只返回顶层键为 {keys} 的 JSON。上次修改已暂存，每问仅写仍需改动的字段及其完整新值。"
+            "未提交字段将保留上轮修改。改评分项时返回完整 marks，不要重发 checks。"
+            "切勿删减实测输入或输出。确需换用例，必须同时重交本问题面、答案、试答、评分及 examples。"
+        )
+
+    def apply(self, original, patch):
+        updated = super().apply(original, patch)
+        for key in self.paths:
+            before, edit = original.get(key), updated[key]
+            if not isinstance(edit, dict) or not isinstance(before, dict):
+                continue
+            if "keep" in before or "keep" in edit or "examples" in edit:
+                continue
+            if "refs" in edit and "marks" in before:
+                raise ValueError("上轮已改动评分表，请在完整 marks 中一起更新引用")
+            base = deepcopy(before)
+            if "marks" in edit:
+                base.pop("refs", None)
+            updated[key] = {**base, **edit}
+        return updated
+
+
 class TitlePart(Parts):
     """Do not silently attach an unfamiliar top-level title to a question."""
 
