@@ -420,9 +420,14 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
         )
     if not delivery and data.get("document"):
         if question is None and (data.get("decision") or {}).get("require_checks"):
-            packet["existing_draft"] = data["document"]
+            # The writer gets the unabridged old draft. At this stage the
+            # reviewer needs the intended topics, not obsolete answer keys.
+            packet["topics"] = [q["title"] for q in data["document"]["questions"]]
             packet["scope_of_change"] = (
-                "逐问补齐和复核可执行用例，保留已有考点及有效检查。题面初始条件或异常处理不清时，在稿件中澄清。"
+                "考官已明确要求逐问实测，复核现有源码和考点能否支持该任务。"
+                "旧稿缺少检查、初始值未交代、异常路径不明确、旧答案不正确都属于本次修订工作。"
+                "由作者在不改变考点和评分范围的前提下澄清题面，检查由平台在出稿后运行。"
+                "不要再次询问是否补用例或要求现在提供实测结果。只有确需改变考官目标时才请求决定。"
             )
         elif question is not None:
             packet["existing_draft"] = data["document"]
@@ -431,7 +436,8 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
             packet["scope_of_change"] = (
                 "整题重写。旧测试、对照实现和旧题面均不复用。请判断修订目标和依据是否清晰、可行。"
             )
-        packet["prior_issues_to_fix"] = (data.get("advice") or {}).get("issues", [])
+        if "topics" not in packet:
+            packet["prior_issues_to_fix"] = (data.get("advice") or {}).get("issues", [])
     if delivery:
         document = deepcopy(data["document"])
         draft = Draft.model_validate(document)

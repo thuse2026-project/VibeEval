@@ -934,6 +934,10 @@ class StudioTests(unittest.TestCase):
         new = jobs.claim(self.factory)
         material = agent.inputs(new)
         self.assertTrue(material.data["decision"]["require_checks"])
+        brief = prompts.review_prompt(material.data, "preliminary")
+        self.assertIn('"topics"', brief)
+        self.assertNotIn('"existing_draft"', brief)
+        self.assertIn('"previous"', prompts.draft_prompt(material.data, None))
         self.assertIsNone(material.checkpoint["feedback_for_revision"])
         doc = Draft.model_validate(material.data["document"])
         with self.assertRaisesRegex(ValueError, "第 1、3、4、5 问"):
