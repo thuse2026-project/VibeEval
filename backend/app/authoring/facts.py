@@ -313,6 +313,77 @@ def review_targets(q):
     }
 
 
+class Unlinked(ValueError):
+    def __init__(self, ids):
+        self.ids = ids
+        super().__init__(
+            "尚未审核 " + "、".join(sorted(ids)) + "，请核实后关联，有遗漏或错误就退回"
+        )
+
+
+def negative(item):
+    return isinstance(item, dict) and bool(
+        item.get("issues") or item.get("verdict") == "需修订"
+    )
+
+
+class AuditParts(Parts):
+    """Patch missing links without rewriting reviewed claims or losing a veto."""
+
+    def __init__(self, error, missing, need_probe):
+        self.missing = missing
+        self.need_probe = need_probe
+        super().__init__({"核对": str(error)}, error.paths)
+
+    def instruction(self):
+        keys = "、".join(self.paths)
+        message = f"已保留其他部分，只提交 {keys} 的 JSON。退回意见只能补充依据和纠正编号，不能改为通过。"
+        if self.missing:
+            message += (
+                "对 "
+                + "、".join(self.missing)
+                + '，每问只写 {"add":{"m1":{"items":["r6"],"basis":"补充核对的具体依据"}}}。'
+                "使用真实评分点和本问遗漏编号，逐条重新核对，不要重发已关联的项。发现问题则交该问完整的需修订结论和具体 issues。"
+            )
+        if set(self.paths) - self.missing.keys():
+            message += "其余待修正的小问返回该问完整对象。"
+        if self.need_probe:
+            message += "本组全部无需修订时还须在顶层补交 probe。"
+        return message
+
+    def apply(self, original, patch):
+        patch = deepcopy(patch)
+        probe = patch.pop("probe", None) if self.need_probe else None
+        for key in self.paths:
+            value = patch.get(key)
+            if negative(original.get(key)) and not negative(value):
+                raise ValueError("格式修正时不能撤回退回意见")
+            if key not in self.missing or negative(value):
+                continue
+            if (
+                not isinstance(value, dict)
+                or set(value) != {"add"}
+                or not isinstance(value["add"], dict)
+            ):
+                raise ValueError("仅提交缺少的关联及依据")
+            result = deepcopy(original[key])
+            for mid, raw in value["add"].items():
+                link = Link.model_validate(raw)
+                if (
+                    mid not in result["marks"]
+                    or not set(link.items) <= self.missing[key]
+                ):
+                    raise ValueError("必须只关联遗漏项和已有的本问评分点")
+                mark = result["marks"][mid]
+                mark["items"].extend(link.items)
+                mark["basis"] += "\n" + link.basis
+            patch[key] = result
+        merged = super().apply(original, patch)
+        if probe is not None:
+            merged["probe"] = probe
+        return merged
+
+
 def check_question(sheet, value, coding):
     assessed = Assessment.model_validate(value)
     if bool(assessed.resolution) != bool(sheet.get("dispute")):
@@ -343,11 +414,7 @@ def check_question(sheet, value, coding):
             raise ValueError(mid + " 缺少对应参考结论 r 或样例 s，材料不支持时请退回")
         seen.update(items)
     if seen != required:
-        raise ValueError(
-            "尚未审核 "
-            + "、".join(sorted(required - seen))
-            + "，请核实后关联，有遗漏或错误就退回"
-        )
+        raise Unlinked(required - seen)
     return assessed.model_dump(exclude_none=True)
 
 
@@ -404,11 +471,26 @@ def contrast(doc, audit):
 
 def assessments(doc, packet, row):
     questions = packet["questions"]
-    graded = _sections(
-        {k: v for k, v in row.items() if k != "probe"},
-        questions,
-        lambda k, v: check_question(questions[k], v, doc.coding),
-    )
+    missing = {}
+
+    def read(key, value):
+        try:
+            return check_question(questions[key], value, doc.coding)
+        except Unlinked as exc:
+            missing[key] = exc.ids
+            raise
+
+    try:
+        graded = _sections(
+            {k: v for k, v in row.items() if k != "probe"}, questions, read
+        )
+    except Parts as exc:
+        need_probe = (
+            wants_probe(packet)
+            and "probe" not in row
+            and not any(negative(row.get(k)) for k in questions)
+        )
+        raise AuditParts(exc, missing, need_probe) from None
     if any(a["issues"] for a in graded.values()):
         return graded
     if not wants_probe(packet):

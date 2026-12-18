@@ -241,6 +241,55 @@ class QuestionEvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "q3"):
             facts.assessments(doc, grid, review)
 
+    def test_coverage_repair_adds_only_verified_missing_links_and_cannot_remove_a_veto(
+        self,
+    ):
+        doc, _, _, grid, original = material()
+        removed = copy.deepcopy(original)
+        del removed["probe"]
+        removed["q2"]["marks"]["m1"]["items"].remove("o1")
+        with self.assertRaises(facts.AuditParts) as incomplete:
+            facts.assessments(doc, grid, removed)
+        patch = incomplete.exception
+        self.assertEqual(patch.missing, {"q2": {"o1"}})
+        self.assertTrue(patch.need_probe)
+        change = {
+            "q2": {
+                "add": {"m1": {"items": ["o1"], "basis": "实测的第二项与加法条件一致"}}
+            },
+            "probe": original["probe"],
+        }
+        updated = patch.apply(removed, change)
+        approved = facts.assessments(doc, grid, updated)
+        self.assertEqual(approved["q1"], original["q1"])
+        self.assertIn("o1", approved["q2"]["marks"]["m1"]["items"])
+        self.assertNotIn("o1", removed["q2"]["marks"]["m1"]["items"])
+        for forbidden in ["r1", "o99"]:
+            bad = copy.deepcopy(change)
+            bad["q2"]["add"]["m1"]["items"] = [forbidden]
+            with self.assertRaises(ValueError):
+                patch.apply(removed, bad)
+        bad = copy.deepcopy(removed)
+        bad["q1"].update(verdict="需修订", issues={"r404": "此处编号无效"})
+        with self.assertRaises(facts.AuditParts) as repair:
+            facts.assessments(doc, grid, bad)
+        self.assertFalse(repair.exception.need_probe)
+        with self.assertRaisesRegex(ValueError, "不能撤回"):
+            repair.exception.apply(bad, {"q1": original["q1"], "q2": change["q2"]})
+        reject = patch.apply(
+            removed,
+            {
+                "q2": {
+                    "verdict": "需修订",
+                    "basis": "题干与所列实测值不一致",
+                    "issues": {"o1": "需核对实测"},
+                }
+            },
+        )
+        self.assertIn(
+            "q2", facts.objections(grid, facts.assessments(doc, grid, reject))
+        )
+
     def test_contrast_is_one_anchored_edit_and_blind_to_final_reviewer(self):
         for kind in ["repository_understanding", "code_review"]:
             doc, _, _, grid, review = material(kind)
@@ -387,6 +436,9 @@ class QuestionEvidenceTest(unittest.TestCase):
         raw = '{"fact":"ok"}'
         self.assertEqual(agent.framed_object("Done\n" + label + "\n" + raw, label), raw)
         self.assertEqual(agent.framed_object("Done." + label + "\n" + raw, label), raw)
+        self.assertEqual(
+            agent.framed_object("Checked a[1]." + label + "\n" + raw, label), raw
+        )
         for prefix in [
             '{"first":"no"}\n',
             label + "\n",

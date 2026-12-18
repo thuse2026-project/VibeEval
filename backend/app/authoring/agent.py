@@ -437,7 +437,8 @@ def framed_object(raw, marker):
         marker in payload
         or not payload.startswith(("\n", "\r\n"))
         or (prefix and not prefix.endswith(("\n", ".", "。")))
-        or any(char in prefix for char in "{}[]")
+        or any(char in prefix for char in "{}")
+        or any(line.lstrip().startswith("[") for line in prefix.splitlines())
         or "VIBEVAL_RESULT_" in prefix
     ):
         return raw  # The ordinary strict parser rejects ambiguous envelopes.
