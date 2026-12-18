@@ -115,6 +115,7 @@ class Action(Strict):
     proof_hash: str | None = Field(None, pattern="^[0-9a-f]{64}$")
     confirm: bool = False
     auto_repair: bool = False
+    resume_id: str | None = Field(None, pattern=r"^job_[0-9a-f]{32}$")
     question: int | None = Field(None, ge=1, le=5)
 
 
@@ -529,11 +530,10 @@ def enqueue(db, owner, task, key, body):
         )
     )
     # Preserve request fingerprints from clients predating explicit repair consent.
-    fingerprint = digest(
-        body.model_dump(
-            mode="json", exclude=set() if body.auto_repair else {"auto_repair"}
-        )
-    )
+    excluded = {
+        name for name in ("auto_repair", "resume_id") if not getattr(body, name)
+    }
+    fingerprint = digest(body.model_dump(mode="json", exclude=excluded))
     if prior:
         check(
             prior.item_key == key and prior.request_hash == fingerprint,
@@ -549,23 +549,65 @@ def enqueue(db, owner, task, key, body):
     check(sources.visible_text(body.message), "请移除对话中的凭据", 422)
     job_id = "job_" + uuid4().hex
     action = body.action
-    check(not body.auto_repair or action == "draft", "验证前不能预先授权自动修订", 422)
+    check(not body.auto_repair or action == "draft", "请在确认方案或修订时授权", 422)
+    previous = db.scalar(recent_runs(task).where(AuthoringRun.item_key == key).limit(1))
+    if body.resume_id:
+        check(
+            previous
+            and previous.id == body.resume_id
+            and previous.revision == draft.revision
+            and previous.digest == draft.digest
+            and previous.action == action
+            and resumable(previous)
+            and not any(
+                (
+                    body.message,
+                    body.confirm,
+                    body.auto_repair,
+                    body.question,
+                    body.proof_hash,
+                    body.decision_id,
+                )
+            ),
+            "当前步骤已变化，请重新读取后继续",
+        )
+        # Continue under a new cancellation root. Never copy a live model
+        # session, incomplete turn or approval to publish into a new job.
+        checkpoint = {
+            k: previous.checkpoint.get(k)
+            for k in (
+                "question",
+                "limit_question",
+                "cycle",
+                "auto_repair",
+                "feedback_for_revision",
+            )
+        }
+        checkpoint["resumed_from"] = previous.id
+        if previous.error_code == "PROPOSAL_FORMAT" and previous.action == "draft":
+            reason = previous.checkpoint.get("feedback")
+            if reason and sources.safe_material(reason):
+                checkpoint["feedback_for_revision"] = dict(
+                    stage=previous.step, issues=[reason]
+                )
+        return _schedule(
+            db, draft, owner, action, job_id, body.request_key, fingerprint, checkpoint
+        )
     feedback = None
     if action in ("plan", "draft"):
-        previous = db.scalar(
-            recent_runs(task)
-            .where(
-                AuthoringRun.item_key == key,
-                AuthoringRun.digest == draft.digest,
-                AuthoringRun.revision == draft.revision,
-            )
-            .limit(1)
-        )
+        if previous and (
+            previous.revision != draft.revision or previous.digest != draft.digest
+        ):
+            previous = None
         if body.auto_repair:
             check(
-                can_repair(db, draft, data, previous),
-                "请先核对本版的验证反馈，或另行提交修订要求",
+                not data.get("document")
+                or body.message
+                or can_repair(db, draft, data, previous),
+                "请补充本次修订要求",
             )
+            if (data.get("advice") or {}).get("verdict") == "需考官决定":
+                check(bool(body.message), "请先回答待确认的问题")
         if (
             previous
             and previous.status == "failed"
@@ -622,7 +664,7 @@ def enqueue(db, owner, task, key, body):
             text=body.message
             or (
                 "沿用已确认的要求，根据验证反馈修订并复验。"
-                if body.auto_repair
+                if body.auto_repair and data.get("document")
                 else "采用当前建议"
             ),
         )
@@ -708,12 +750,27 @@ def _schedule(db, draft, owner, action, job_id, request_key, fingerprint, checkp
     return job
 
 
+def resumable(job):
+    return bool(
+        job.action in ("draft", "validate")
+        and job.checkpoint.get("auto_repair")
+        and (
+            job.status in ("cancelled", "paused")
+            or (
+                job.status == "failed"
+                and job.error_code
+                in ("MODEL_UNAVAILABLE", "RUNTIME", "NO_COMPLETION", "PROPOSAL_FORMAT")
+            )
+        )
+    )
+
+
 def follow_up(db, draft, job, action, *, question=None, feedback=None):
     """Called under the same task lock as the terminal event. Never impersonate an examiner."""
     assert job.status not in ACTIVE and action in ("draft", "validate")
     if not job.checkpoint.get("auto_repair"):
         return
-    cycle = job.checkpoint.get("cycle", 0) + int(job.action == "validate")
+    cycle = job.checkpoint.get("cycle", 0) + int(action == "draft")
     if not 1 <= cycle <= MAX_REPAIRS:
         return
     scope = job.checkpoint.get("limit_question")
@@ -751,7 +808,21 @@ def follow_up(db, draft, job, action, *, question=None, feedback=None):
 def repair_validation(db, draft, job):
     if not job.checkpoint.get("auto_repair"):
         return
-    if job.action != "validate" or job.checkpoint.get("cycle", 0) >= MAX_REPAIRS:
+    if job.checkpoint.get("cycle", 0) >= MAX_REPAIRS:
+        return
+    if job.action == "draft" and job.error_code == "PROPOSAL_FORMAT":
+        reason = job.checkpoint.get("feedback")
+        if reason and sources.safe_material(reason):
+            follow_up(
+                db,
+                draft,
+                job,
+                "draft",
+                question=job.checkpoint.get("question"),
+                feedback=dict(stage=job.step, issues=[reason]),
+            )
+        return
+    if job.action != "validate":
         return
     if job.error_code == "DISAGREEMENT":
         issues = validation_issues(db, draft, get_snapshot(db, draft))
@@ -810,6 +881,8 @@ def job_info(row):
         item_key=row.item_key,
         revision=row.revision,
         action=row.action,
+        can_resume=resumable(row),
+        question=row.checkpoint.get("question"),
         repair_cycle=row.checkpoint.get("cycle", 0),
         repair_limit=MAX_REPAIRS,
         status=row.status,
@@ -914,16 +987,34 @@ def current(db, draft):
         .limit(1)
     )
     snapshot = get_snapshot(db, draft)
-    versions = db.scalars(
-        select(AuthoringRevision)
+    versions = db.execute(
+        select(
+            AuthoringRevision.revision,
+            AuthoringRevision.digest,
+            AuthoringRevision.reason,
+            AuthoringRevision.created_at,
+            AuthoringRevision.snapshot["document"]["title"]
+            .astext.is_not(None)
+            .label("has_document"),
+            AuthoringRevision.snapshot["advice"]["verdict"]
+            .astext.is_not(None)
+            .label("has_advice"),
+        )
         .where(
             AuthoringRevision.task_id == draft.task_id,
             AuthoringRevision.item_key == draft.item_key,
         )
         .order_by(AuthoringRevision.revision.desc())
-    )
+    ).all()
     result = {
         **list_item(draft, latest),
+        "automatic": True,
+        "draft_count": sum(
+            v.reason in ("draft", "auto", "edit")
+            and v.has_document
+            and (v.reason == "edit" or not v.has_advice)
+            for v in versions
+        ),
         "content": snapshot,
         "sequence": last_event(db, draft.task_id),
         "release_enabled": releases_enabled(draft.kind),

@@ -240,7 +240,13 @@ class Agent:
     def ask(self, step, role, prompt, validate, references=lambda value: ()):
         note = ""
         tools = []
-        for index in range(3 if step in ("solutions", "design_tests", "draft") else 2):
+        attempts = (
+            3
+            if step in ("solutions", "design_tests", "draft")
+            or self.inputs.checkpoint.get("auto_repair")
+            else 2
+        )
+        for index in range(attempts):
             key = step + ("_repair" * index)
             trace = self.turn(
                 key,

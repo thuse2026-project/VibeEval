@@ -149,7 +149,7 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
   }
   async function queue(row: Detail, action: Action) {
     const route = '/drafts/' + row.item_key;
-    const endpoint = action.action === 'draft' ? '/decisions/' + action.decision_id + '/answer' :
+    const endpoint = action.resume_id ? '/runs' : action.action === 'draft' ? '/decisions/' + action.decision_id + '/answer' :
       action.action === 'plan' ? '/runs' : '/' + action.action;
     const result = await mutate<Run>(route + endpoint, { ...action, revision: row.revision });
     setTask(prev => prev ? { ...prev, active: result } : prev);
@@ -178,7 +178,7 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
     await refresh();
   });
   const cancel = (job: Run) => {
-    if (!window.confirm('暂停后会保留已保存的草稿和决定，已经发送的模型请求可能仍会计费。继续吗？')) return;
+    if (job.action === 'release' && !window.confirm('暂停试考入库？已发出的模型请求可能计费。')) return;
     void operate(async () => {
       await studioRequest(taskId, '/drafts/' + job.item_key + '/runs/' + job.id + '/cancel', {});
       await refresh();
@@ -213,7 +213,7 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
             disabled={pending} onClick={() => select(row.item_key)}>
             <span className="studio-row"><b>{row.item_key.toUpperCase()}</b>
               <small data-stage={row.status}>{labels[row.status] ?? row.status}</small></span>
-            <strong>{row.title}</strong><small>{questionKinds[row.kind] ?? '待推荐'} · 第 {row.revision} 版</small>
+            <strong>{row.title}</strong><small>{questionKinds[row.kind] ?? '待推荐'}</small>
           </button>)}
           {setup && <div className="studio-add-placeholder"><WorkspaceIcon name="edit" />{sourcing ? '重新确认范围' : original ? '补齐题目' : '待添加题目'}</div>}
         </div>

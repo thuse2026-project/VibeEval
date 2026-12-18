@@ -363,7 +363,7 @@ def control_matrix(cases, evidence):
     return records
 
 
-def review_prompt(data, phase, evidence=None, *, question=None):
+def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
     delivery = phase == "final"
     kind = data["kind"]
     keys = required(kind)
@@ -372,6 +372,12 @@ def review_prompt(data, phase, evidence=None, *, question=None):
     packet["examiner_decisions"] = [
         v["text"] for v in history if v.get("role") == "examiner"
     ]
+    if doubts:
+        packet["open_questions"] = doubts
+        packet["review_task"] = (
+            "逐项重新查阅源码核实前次疑点，结论给出可核查的依据。不得擅改考点、范围和考试规则。"
+            "技术事实仍不明时选需核实；目标冲突或需要改变需求时选需考官决定并给出简短选择。"
+        )
     if not delivery and data.get("document"):
         if question is not None:
             packet["existing_draft"] = data["document"]
@@ -443,7 +449,8 @@ def review_prompt(data, phase, evidence=None, *, question=None):
         header("独立只读审核 Agent")
         + instructions
         + "考官决定按时间排序，decision 是当前要求，明确的变更优先于旧方案。若有 existing_draft，它是本次修订的旧稿；已要求修正的旧问题不构成无法开始修订的理由。交付复审中若仅某个小问有问题，请标明第几问，使用阿拉伯数字。需要考官取舍时选需考官决定。"
-        + "独立推演，不采信作者自述通过。给出可复查的理由。只审核已有数据，禁止代签。字段编号为 "
+        + "确认时补充的要求覆盖旧方案中的冲突内容，沿用、接受等简短回复不撤销之前的具体决定。"
+        + "独立推演，不采信作者自述通过。给出可复查的理由。只审核已有数据，禁止代签。仅输出以下五个字段，勿添加 next_action。字段编号为 "
         + json_text(keys)
         + ("，须覆盖全部。" if delivery else "，至少覆盖 C1、C2、C4。")
         + """返回 {"verdict":"通过 或 需核实 或 需考官决定","conclusion":"简明依据","fields":["核对过的编号"],"refs":["使用的 sources 键"],"issues":["具体缺口和修订方法"]}。通过时 issues 必须是空数组。\n"""

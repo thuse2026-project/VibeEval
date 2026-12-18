@@ -282,7 +282,7 @@ class Answer:
     tools: tuple[tuple[str, str], ...]
 
 
-def relay(settings, channel, payload, usage, reserve):
+def relay(settings, channel, payload, usage, reserve, *, retry=True):
     if payload.get("model") != MODEL or settings.model != MODEL or not settings.api_key:
         raise RunError("MODEL_CONFIGURATION")
     if not payload.get("stream") or not isinstance(payload.get("messages"), list):
@@ -295,13 +295,24 @@ def relay(settings, channel, payload, usage, reserve):
         "Authorization": "Bearer " + settings.api_key,
         "Content-Type": "application/json",
     }
-    with httpx.Client(trust_env=False, timeout=120) as client:
+    # Retry connection setup or an explicit temporary refusal only. Never
+    # replay an interrupted stream or a request with an unknown outcome.
+    with httpx.Client(
+        trust_env=False,
+        timeout=120,
+        transport=httpx.HTTPTransport(retries=1, trust_env=False),
+    ) as client:
         with client.stream(
             "POST",
             settings.base_url + "/chat/completions",
             headers=headers,
             content=raw,
         ) as response:
+            if retry and response.status_code == 503:
+                response.close()
+                time.sleep(1)
+                channel.check()
+                return relay(settings, channel, payload, usage, reserve, retry=False)
             if response.status_code != 200:
                 raise RunError(
                     "MODEL_LIMIT"

@@ -13,6 +13,7 @@ export type Form = { kind: string; goal: string; selection?: Selection; from_ite
 export type Original = { item_key: string; title: string; kind: string; repository: string; source_version: string };
 export type Usage = { requests: number; input: number; output: number; cached: number; uncertain: number };
 export type Run = {
+  can_resume?: boolean; question?: number | null;
   repair_cycle?: number; repair_limit?: number;
   id: string; item_key: string; revision: number; action: 'draft' | 'plan' | 'validate' | 'release';
   status: string; step: string; error_code: string | null; usage: Usage; updated_at: number;
@@ -58,6 +59,7 @@ export type Proof = {
       reconciliation?: Record<string, { citation: Line; basis: string }> };
 };
 export type Detail = Item & {
+  automatic?: boolean; draft_count?: number;
   repair_limit?: number;
   content: Content; sequence: number; release_enabled?: boolean; feedback?: string; job: Run | null; proof?: Proof;
   validation_issues?: { question: number; revise: boolean; message: string }[];
@@ -69,19 +71,19 @@ export type Progress = {
   data: { step?: string; tool?: string; target?: string; sample?: string; code?: string; action?: string };
 };
 export type Change = Partial<Form> & { document?: Document; variants?: Variants; transfer?: string; restore?: number };
-export type Action = { action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; auto_repair?: boolean };
+export type Action = { resume_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; auto_repair?: boolean };
 export type Submit = (body: Action) => Promise<boolean>;
 export type Save = (changes: Change) => Promise<boolean>;
 
 export const labels: Record<string, string> = {
   source_required: '待补源码', new: '待分析', waiting: '待确认方案', draft: '草稿', approved: '已确认方案',
-  blocked: '需要修订', review: '待确认发布', published: '可组卷', local: '本地命题', failed: '未通过',
+  blocked: '待处理', review: '待确认发布', published: '可组卷', local: '本地命题', failed: '待处理',
   paused: '已暂停', drafting: '起草中', verifying: '验证中',
 };
 export const steps: Record<string, string> = {
   auto_draft: '按验证反馈修订', auto_validate: '重新验证修订稿',
   queued: '排队中', start: '准备隔离环境', resume: '恢复已记录的进度', plan: '阅读源码，整理方案',
-  preliminary: '独立审核命题方案', draft: '起草题面和评分细则', snapshot: '核对源码，构建工作区',
+  clarify: '核实方案疑点', preliminary: '独立审核命题方案', draft: '起草题面和评分细则', snapshot: '核对源码，构建工作区',
   design_tests: '设计公开、私有和回归测试', solutions: '准备对照实现',
   controls: '运行基线、部分实现和参考实现', blind: '独立推演源码行为', observe: '执行核验并比对结果',
   repeat: '再次运行有分歧的用例', reconcile: '结合两次实测复核源码',
@@ -115,7 +117,7 @@ const errors: Record<string, string> = {
 };
 export const errorText = (code: string) => errors[code] ?? '这一步未能完成，草稿仍在。请核对材料或联系平台。';
 export const actionHint = (item: Detail) => item.content.document ?
-  '写明要改什么，可只修订其中一问。改变考查目标请用“调整方案”。' :
+  '写明要改什么，可只修订其中一问。若要改变考查目标，填好后选择“先重新讨论方案”。' :
   item.content.proposal ? '可以直接采用建议，也可以先说说希望调整的范围。' : '可补充排除项、难度或必须覆盖的行为。';
 export const isCode = (kind: string) => ['feature_extension', 'bug_fix'].includes(kind);
 export const short = (id: string) => id.replace(/^sha256:/, '').slice(0, 10);

@@ -189,11 +189,24 @@
 .studio :is(.studio-context,.studio-panel-body) > details > summary { color:var(--accent); }
 .studio-recommend { border-color:var(--accent); }
 .studio-recommend > p { margin-top:5px; }
+.studio-outline { margin:12px 0 18px; padding-left:1.6em; line-height:1.9; }
+.studio-outline li::marker { color:var(--accent); }
 .studio-recommend > button,.studio-success .studio-actions { margin-top:14px; }
 .studio-proposal .studio-recommend { margin-block:14px; }
 .studio-proposal .studio-note { margin-top:12px; }
 .studio-live i { display:inline-block; width:9px; height:9px; margin-right:10px; border-radius:50%; background:var(--accent); box-shadow:0 0 0 4px var(--selection); }
 .studio-live strong { flex:1; color:var(--accent); }
+.studio-workspace .studio-progress { padding:0; margin:18px 0; list-style:none; }
+.studio-progress li { display:flex; gap:12px; align-items:flex-start; position:relative; padding-bottom:16px; }
+.studio-progress li:last-child { padding-bottom:0; }
+.studio-progress li:not(:last-child)::before { content:""; position:absolute; left:11px; top:25px; bottom:1px; width:1px; background:var(--hairline); }
+.studio-progress li > span { width:24px; height:24px; flex:none; border-radius:50%; background:var(--wash); display:grid; place-items:center; font-size:var(--text-13); }
+.studio-progress li[data-state=future] { color:var(--muted); }
+.studio-progress li[data-state=active] { color:var(--accent); font-weight:600; }
+.studio-progress li[data-state=active] > span { color:var(--surface); background:var(--accent); }
+.studio-progress li[data-state=done] > span { color:var(--accent); }
+.studio-progress small { display:block; }
+.studio-recommend > button + button { margin-left:12px; }
 .studio-live summary { font-size:var(--text-13); margin-top:10px; }
 .studio-live button { font-size:var(--text-13); min-height:30px; padding:4px 10px; }
 .studio-success p { margin-top:8px; }

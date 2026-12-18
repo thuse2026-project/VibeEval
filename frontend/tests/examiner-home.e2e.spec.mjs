@@ -144,6 +144,56 @@ test('first online question opens directly in setup and saving reveals the task 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
 });
 
+test('automatic authoring offers a checkpoint or changed instructions after a pause', async ({ page }) => {
+  await setup(page);
+  const id = 'author_' + 'f'.repeat(32);
+  const job = { id: 'job_' + '1'.repeat(32), item_key: 'q1', revision: 3, action: 'draft',
+    step: 'preliminary', status: 'cancelled', can_resume: true, repair_cycle: 1, repair_limit: 3 };
+  let paused = false;
+  const posts = [];
+  await page.route('**/api/v1/admin/r2/authoring/' + id + '/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'POST') {
+      posts.push({ path, ...route.request().postDataJSON() });
+      return route.fulfill({ status: 409, json: { detail: '测试拦截' } });
+    }
+    const item = { task_id: id, item_key: 'q1', title: '工单队列', kind: 'repository_understanding',
+      stage: paused ? 'approved' : 'waiting', status: paused ? 'cancelled' : 'waiting', revision: paused ? 3 : 2 };
+    if (path.endsWith('/studio')) return route.fulfill({ json: { id, items: [item],
+      usage: { requests: 0, input: 0, cached: 0, output: 0 }, active: null, sequence: 0 } });
+    if (path.endsWith('/sources')) return route.fulfill({ json: { sources: [] } });
+    return route.fulfill({ json: { ...item, history: [], automatic: true, job: paused ? job : null,
+      content: { goal: '分析', conversation: [], decision: paused ? { text: '采用当前建议' } : null,
+        proposal: { id: 'plan', phases: [], title: '工单队列', suggestion: '按优先级出队',
+          summary: '队列行为', question: '是否包含空队列？' },
+        scope: { repository: 'demo', version: '12345678', files: [], writable: [] } } } });
+  });
+  await page.goto('/admin/r2/authoring/' + id + '/studio?item=q1');
+  await expect(page.locator('.studio-materials')).toContainText('按优先级出队');
+  await expect(page.getByText('是否包含空队列？')).toBeVisible();
+  await page.getByRole('button', { name: '确认方案并自动命题' }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0]).toMatchObject({ action: 'draft', decision_id: 'plan', revision: 2, confirm: true, auto_repair: true });
+  paused = true;
+  await page.reload();
+  await expect(page.getByText('任务已暂停')).toBeVisible();
+  const resume = page.getByRole('button', { name: '按原要求继续' });
+  await resume.click();
+  await expect.poll(() => posts.length).toBe(2);
+  expect(posts[1]).toMatchObject({ action: 'draft', resume_id: job.id, revision: 3,
+    path: '/api/v1/admin/r2/authoring/' + id + '/drafts/q1/runs' });
+  expect(posts[1]).not.toHaveProperty('confirm');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.studio-composer textarea').fill('空队列指定默认值');
+  await expect(resume).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.getByRole('button', { name: '更新要求并继续' }).click();
+  await expect.poll(() => posts.length).toBe(3);
+  expect(posts[2]).toMatchObject({ action: 'draft', revision: 3, decision_id: 'plan', confirm: true,
+    message: '空队列指定默认值', auto_repair: true });
+  expect(posts[2]).not.toHaveProperty('resume_id');
+});
+
 test('a failed validation can target one wrong question without rewriting a correct blind disagreement', async ({ page }) => {
   await setup(page);
   const id = 'author_' + 'e'.repeat(32);

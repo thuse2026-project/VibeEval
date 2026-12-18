@@ -123,17 +123,38 @@ def compose(agent):
         status = "waiting"
     else:
         pre = data["proposal"]
-        review, receipt = agent.ask(
-            "preliminary",
-            "preliminary",
-            prompts.review_prompt(
-                data, "preliminary", question=subject.checkpoint.get("question")
-            ),
-            lambda row: prompts.review(
-                row, data["kind"], pre["sources"], "preliminary"
-            ),
-            lambda row: cited({k: pre["sources"][k] for k in row["refs"]}),
+
+        def assess(step, prompt):
+            return agent.ask(
+                step,
+                step,
+                prompt,
+                lambda row: prompts.review(
+                    row, data["kind"], pre["sources"], "preliminary"
+                ),
+                lambda row: cited({k: pre["sources"][k] for k in row["refs"]}),
+            )
+
+        brief = prompts.review_prompt(
+            data, "preliminary", question=subject.checkpoint.get("question")
         )
+        review, receipt = assess("preliminary", brief)
+        resolved = None
+        if review["verdict"] == "需核实" and subject.checkpoint.get("auto_repair"):
+            # One independent attempt to resolve factual questions. It cannot
+            # authorize a different brief or override an examiner decision.
+            lease.save(initial_review=dict(review=review, receipt=receipt))
+            follow = prompts.review_prompt(
+                data,
+                "preliminary",
+                question=subject.checkpoint.get("question"),
+                doubts=review["issues"],
+            )
+            review, second = assess("clarify", follow)
+            if receipt["session_hash"] == second["session_hash"]:
+                raise RunError("REVIEW_REQUIRED")
+            receipt = second
+            resolved = review["conclusion"]
         data["preliminary"] = dict(
             **review, receipt=receipt, decision=data["decision"]["id"]
         )
@@ -153,7 +174,9 @@ def compose(agent):
             issues = subject.checkpoint.get("revision_issues", [])
             notes = subject.checkpoint.get("feedback_for_revision")
             if not issues:
-                notes = data.get("advice") or notes
+                notes = notes or data.get("advice")
+            if resolved:
+                notes = {**(notes or {}), "source_clarification": resolved}
             if not question and data["kind"] in ("feature_extension", "bug_fix"):
                 tests, tests_receipt = agent.ask(
                     "design_tests",
@@ -212,9 +235,9 @@ def compose(agent):
     automatic = bool(subject.checkpoint.get("auto_repair"))
     if automatic and status == "draft":
         data["conversation"][-1]["text"] = (
-            "已根据验证反馈完成第 {} 轮修订，提交复验。".format(
-                subject.checkpoint["cycle"]
-            )
+            "草稿已完成，正在验证。"
+            if subject.checkpoint["cycle"] == 1
+            else "已根据审核反馈修订，正在复验。"
         )
     with lease.transaction() as (db, job, draft):
         draft.session = agent.sessions.get("author", {})

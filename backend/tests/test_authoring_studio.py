@@ -21,6 +21,7 @@ from test_authoring_compiler import example
 from app.authoring import (
     agent,
     jobs,
+    opencode,
     prompts,
     records,
     sources,
@@ -53,6 +54,28 @@ FILES = {
     "src/math.py": "def increment(n):\n    return n+1\n",
     "README.md": "A Python demo\n",
 }
+
+
+class RelayTests(unittest.TestCase):
+    def test_only_one_retry_after_explicit_temporary_refusal(self):
+        settings = Mock(
+            model=opencode.MODEL, api_key="test", base_url="https://example.invalid"
+        )
+        payload = dict(model=opencode.MODEL, messages=[], stream=True)
+        for status, attempts in ((503, 2), (429, 1), (500, 1)):
+            with (
+                self.subTest(status=status),
+                patch.object(opencode.httpx, "Client") as client,
+                patch.object(opencode.time, "sleep"),
+            ):
+                stream = client.return_value.__enter__.return_value.stream
+                stream.return_value.__enter__.return_value.status_code = status
+                channel, reserve = Mock(), Mock()
+                with self.assertRaises(RunError):
+                    opencode.relay(settings, channel, payload, Mock(), reserve)
+                self.assertEqual(stream.call_count, attempts)
+                self.assertEqual(reserve.call_count, attempts)
+                self.assertEqual(channel.check.call_count, attempts - 1)
 
 
 class SourceTests(unittest.TestCase):
@@ -622,6 +645,237 @@ class StudioTests(unittest.TestCase):
             ).status_code,
             409,
         )
+
+    def confirm_plan(self, automatic=True):
+        self.create()
+        with self.factory.begin() as db:
+            draft = records.get_draft(db, self.task, "q1")
+            data = records.get_snapshot(db, draft)
+            data["proposal"] = prompts.plan(
+                data,
+                FILES,
+                dict(
+                    title="加一",
+                    kind=draft.kind,
+                    summary="核实输入",
+                    suggestion="核对返回值",
+                    question="确认吗",
+                    sources=dict(src=dict(path="src/math.py", start=1, end=2)),
+                ),
+            )
+            data["plan_receipt"] = {"session_hash": "plan"}
+            records.save_revision(db, draft, data, "waiting", "plan", write_key=key())
+        body = dict(
+            action="draft",
+            revision=2,
+            confirm=True,
+            decision_id=data["proposal"]["id"],
+            request_key=key(),
+            auto_repair=automatic,
+        )
+        path = self.q + "/decisions/" + body["decision_id"] + "/answer"
+        self.assertEqual(
+            self.client.post(path, json={**body, "confirm": False}).status_code, 409
+        )
+        first = self.client.post(path, json=body).raise_for_status().json()
+        self.assertEqual(self.client.post(path, json=body).json()["id"], first["id"])
+        return jobs.claim(self.factory)
+
+    def compose_initial(self, lease, verdict="通过"):
+        material = agent.inputs(lease)
+        doc = example()
+        doc["questions"][1]["checks"] = [
+            dict(
+                key="wrong",
+                name="返回值",
+                steps=[dict(target="src.math.increment", args=[1])],
+                expected=[{"value": 9}],
+            )
+        ]
+        doc["sources"] = material.data["proposal"]["sources"]
+        for i, question in enumerate(doc["questions"]):
+            question["sample"] = f"增加到 {i+1}"
+        doc = Draft.model_validate(doc).model_dump(mode="json")
+        review = dict(
+            verdict=verdict,
+            conclusion="已核实",
+            issues=[] if verdict == "通过" else ["请明确目标"],
+            refs=["src"],
+            fields=["C1", "C2", "C4"],
+        )
+        writer = agent.Agent(lease, Mock(), material)
+        with patch.object(
+            writer,
+            "ask",
+            side_effect=[
+                (review, {"session_hash": "pre"}),
+                ((doc, {}), {"session_hash": "author"}),
+            ],
+        ) as ask:
+            worker.compose(writer)
+        return ask.call_count
+
+    def test_first_confirmation_starts_validation_without_another_decision(self):
+        initial = self.confirm_plan()
+        self.compose_initial(initial)
+        child = jobs.claim(self.factory)
+        self.assertEqual((child.action, child.revision), ("validate", 4))
+        self.assertEqual(agent.inputs(child).checkpoint["root"], initial.id)
+        detail = self.client.get(self.q).raise_for_status().json()
+        self.assertEqual(detail["draft_count"], 1)
+        self.assertEqual(sum(r["reason"] == "decision" for r in detail["history"]), 1)
+        self.client.post(
+            self.q + "/runs/" + initial.id + "/cancel", json={}
+        ).raise_for_status()
+        with self.assertRaises(jobs.Stale):
+            child.check()
+        resumed = dict(
+            action="validate", revision=4, resume_id=child.id, request_key=key()
+        )
+        self.client.post(self.q + "/runs", json=resumed).raise_for_status()
+        current = jobs.claim(self.factory)
+        self.assertEqual(current.revision, 4)
+        self.assertEqual(agent.inputs(current).checkpoint["cycle"], 1)
+        self.client.post(
+            self.q + "/runs/" + initial.id + "/cancel", json={}
+        ).raise_for_status()
+        current.check()
+        current.fail("BUDGET")
+        self.assertIsNone(jobs.claim(self.factory))
+
+    def test_explicit_pause_changes_request_and_fences_old_attempt(self):
+        initial = self.confirm_plan()
+        old = agent.inputs(initial).data
+        self.client.post(
+            self.q + "/runs/" + initial.id + "/cancel", json={}
+        ).raise_for_status()
+        self.assertTrue(self.client.get(self.q).json()["job"]["can_resume"])
+        changed = dict(
+            action="draft",
+            revision=3,
+            request_key=key(),
+            confirm=True,
+            decision_id=old["proposal"]["id"],
+            message="第五问改为负数",
+            auto_repair=True,
+        )
+        self.client.post(self.q + "/runs", json=changed).raise_for_status()
+        new = jobs.claim(self.factory)
+        self.assertEqual(agent.inputs(new).data["decision"]["text"], changed["message"])
+        with self.assertRaises(jobs.Stale):
+            initial.save(test=True)
+        new.fail("MODEL_UNAVAILABLE")
+        self.assertEqual(
+            self.client.post(
+                self.q + "/runs",
+                json=dict(
+                    action="draft", revision=4, request_key=key(), resume_id=initial.id
+                ),
+            ).status_code,
+            409,
+        )
+        body = dict(action="draft", revision=4, request_key=key(), resume_id=new.id)
+        self.client.post(self.q + "/runs", json=body).raise_for_status()
+        self.assertEqual(jobs.claim(self.factory).revision, 4)
+
+    def test_initial_decision_required_stops_chain(self):
+        lease = self.confirm_plan()
+        self.assertEqual(self.compose_initial(lease, "需考官决定"), 1)
+        self.assertIsNone(jobs.claim(self.factory))
+        detail = self.client.get(self.q).json()
+        self.assertEqual(detail["draft_count"], 0)
+        self.assertEqual(detail["stage"], "blocked")
+
+    def test_first_flow_corrects_measured_error_and_revalidates_without_new_decision(
+        self,
+    ):
+        self.compose_initial(self.confirm_plan())
+        check = jobs.claim(self.factory)
+        # Exercise the same evidence gate using a deterministic simulated run.
+        case = agent.inputs(check).data["document"]["questions"][1]["checks"][0]
+        observation = dict(
+            key=case["key"], plan=digest(case), matches=False, actual=[{"value": 2}]
+        )
+        check.save(
+            observations=dict(status="completed", checks=[observation]),
+            predictions={case["key"]: [{"value": 2}]},
+        )
+        check.fail("DISAGREEMENT", "实测错误", repair=True)
+        child = jobs.claim(self.factory)
+        self.assertIsNotNone(child)
+        material = agent.inputs(child)
+        self.assertEqual((child.action, material.checkpoint["question"]), ("draft", 2))
+        self.assertEqual(
+            material.checkpoint["feedback_for_revision"]["observed"][case["key"]],
+            [{"value": 2}],
+        )
+        doc = material.data["document"]
+        corrected = doc["questions"][1]["checks"][0]
+        corrected["expected"] = [{"value": 2}]
+        writer = agent.Agent(child, Mock(), agent.inputs(child))
+        review = dict(
+            verdict="通过",
+            conclusion="核对完毕",
+            issues=[],
+            refs=["src"],
+            fields=["C1", "C2", "C4"],
+        )
+        with patch.object(
+            writer,
+            "ask",
+            side_effect=[
+                (review, {"session_hash": "pre"}),
+                ((doc, {}), {"session_hash": "author"}),
+            ],
+        ):
+            worker.compose(writer)
+        recheck = jobs.claim(self.factory)
+        self.assertEqual(agent.inputs(recheck).checkpoint["cycle"], 2)
+        self.complete_check(recheck, corrected, "通过", [])
+        current = self.client.get(self.q).json()
+        self.assertEqual((current["stage"], current["draft_count"]), ("review", 2))
+        self.assertEqual(sum(h["reason"] == "decision" for h in current["history"]), 1)
+        self.assertIsNone(jobs.claim(self.factory))
+
+    def test_unresolved_preliminary_facts_stop_for_a_decision(self):
+        first = self.confirm_plan()
+        writer = agent.Agent(first, Mock(), agent.inputs(first))
+        review = dict(
+            verdict="需核实",
+            conclusion="缺少事实",
+            issues=["核实范围"],
+            refs=["src"],
+            fields=["C1", "C2", "C4"],
+        )
+        with patch.object(
+            writer,
+            "ask",
+            side_effect=[
+                (review, {"session_hash": "pre"}),
+                ({**review, "verdict": "需考官决定"}, {"session_hash": "second"}),
+            ],
+        ) as ask:
+            worker.compose(writer)
+        self.assertIn("open_questions", ask.call_args.args[2])
+        self.assertEqual(
+            self.client.get(self.q).json()["content"]["advice"]["verdict"], "需考官决定"
+        )
+        self.assertIsNone(jobs.claim(self.factory))
+
+    def test_legacy_first_confirmation_still_only_drafts(self):
+        self.compose_initial(self.confirm_plan(False))
+        self.assertIsNone(jobs.claim(self.factory))
+
+    def test_bad_format_retries_bounded_without_new_confirmation(self):
+        lease = self.confirm_plan()
+        for cycle in range(1, records.MAX_REPAIRS + 1):
+            self.assertEqual(
+                (lease.revision, agent.inputs(lease).checkpoint["cycle"]), (3, cycle)
+            )
+            lease.fail("PROPOSAL_FORMAT", "引用行数超出范围", repair=True)
+            lease = jobs.claim(self.factory)
+        self.assertIsNone(lease)
+        self.assertEqual(self.client.get(self.q).json()["draft_count"], 0)
 
     def measured_failure(self):
         self.create()

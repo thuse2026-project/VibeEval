@@ -214,17 +214,25 @@ type Props = { item: Detail; save: Save; disabled: boolean; edit: () => void; ex
 export default function StudioMaterials({ item, save, disabled, edit, expire }: Props) {
   const [tab, setTab] = useState<Tab>(item.proof ? 'verify' : 'public');
   const data = item.content;
+  const plan = !data.document && data.proposal;
   return <section className="studio-panel studio-materials">
     <header className="studio-row">
-      <h2>题目材料 <small>第 {item.revision} 版</small></h2>
+      <h2>题目材料 <small>{data.document ? item.draft_count ? `已出稿 ${item.draft_count} 次` : '当前稿' : '待起草'}</small></h2>
       {data.document && !disabled && <button className="studio-text" onClick={edit}><WorkspaceIcon name="edit" />编辑草稿</button>}
     </header>
     <div className="studio-tabs" role="group" aria-label="切换命题材料">
-      {(Object.keys(tabs) as Tab[]).map(k => <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>{tabs[k]}</button>)}
+      {(Object.keys(tabs) as Tab[]).filter(k => !plan || (k !== 'marking' && k !== 'verify')).map(k =>
+        <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>{plan && k === 'public' ? '命题方案' : tabs[k]}</button>)}
     </div>
     <div className="studio-panel-body" key={tab}>
-      {tab === 'public' && (item.preview ? <Preview item={item} /> : <>
-        {data.proposal && <Visibility content={data} />}
+      {tab === 'public' && (plan ? <>
+        <Visibility content={data} />
+        <article className="studio-markdown">
+          <h3>建议考点与取舍</h3>
+          <div dangerouslySetInnerHTML={renderMarkdown(plan.suggestion || plan.summary || '', true)} />
+        </article>
+        {data.decision && <p className="studio-note studio-preline">最新要求 · {data.decision.text}</p>}
+      </> : item.preview ? <Preview item={item} /> : <>
         <div className="studio-empty-materials"><WorkspaceIcon name="book" /><h3>等待起草</h3>
           <p>确认方案后，按考生实际看到的阶段预览题面。</p></div></>)}
       {tab === 'marking' && (data.document ? <Rubric content={data} /> : <p>草稿生成后，可核对逐问评分项、参考结论和试考作答。</p>)}
