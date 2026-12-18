@@ -144,3 +144,37 @@ class TransitionTests(unittest.TestCase):
             self.check(dict(self.raw, changes=self.raw["changes"] * 2)), []
         )
         self.assertEqual(self.check({"status": "infrastructure_failed"}), [])
+
+    def test_direct_stdlib_substitutions_include_only_bound_parameter_calls(self):
+        self.files["shop.py"] = (
+            "import re\n"
+            "def label(word):\n"
+            "    private_local = re.sub('private_local', 'unused', 'unrelated')\n"
+            "    word = re.sub(r'\\.', '_', word)\n"
+            "    word = re.sub('-', '_', word)\n"
+            "    stem = 'big'\n"
+            "    rule = r'(?i)(' + stem[0] + ')' + stem[1:] + '_sale$'\n"
+            "    word = word.lower()\n"
+            "    return re.sub(rule, r'\\1ig_sale', word)\n"
+        )
+        raw = self.isolated_result()
+        trace = self.check(raw)[0]
+        self.assertEqual(trace["after_line"], [[5, "BIG_Sale"], [8, "big_sale"]])
+        self.assertEqual(
+            trace["substitutions"],
+            [
+                dict(line=4, pattern=r"\.", replacement="_", changed=False),
+                dict(line=5, pattern="-", replacement="_", changed=True),
+                dict(
+                    line=9,
+                    pattern="(?i)(b)ig_sale$",
+                    replacement=r"\1ig_sale",
+                    changed=False,
+                ),
+            ],
+        )
+        corrupted = raw["changes"][0][-1]
+        corrupted[1][-1] = "not the runtime output"
+        self.assertNotIn(5, [r["line"] for r in self.check(raw)[0]["substitutions"]])
+        corrupted.append(list(corrupted[0]))
+        self.assertNotIn("substitutions", self.check(raw)[0])

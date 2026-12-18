@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from app.admin import authoring
 from app.admin.authoring_package import question_version_id, read_package
 from app.admin.paper_binding import PaperBindingError
-from app.authoring import certificate, compiler, records, trial, validation
+from app.authoring import certificate, compiler, prompts, records, trial, validation
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import RunError
 from app.db.models import AuthoringItem, AuthoringRelease, PaperVersionBinding
@@ -51,6 +51,18 @@ def reconstruct(lease, material, raw, evidence):
     ):
         raise RunError("STALE_APPROVAL")
     doc, files = validation.workspace(material)
+    # A valid seal can predate a new deterministic check. Check the approved
+    # snapshot with its own observations before any trial or paid evaluation.
+    document = doc.model_dump(mode="json")
+    observed = (evidence.get("behavior") or {}).get("transitions", {})
+    conflicts = prompts.verified_conflicts(material.data, document, files, observed)
+    errors = [*conflicts.values(), *prompts.reading_conflicts(document).values()]
+    if errors:
+        raise Rejected(
+            "MATERIALS",
+            "当前材料未通过最新检查，请修订并重新验证后再确认入库。\n"
+            + "\n".join(errors)[:1500],
+        )
     candidate = validation.compile_version(doc, material, files, public["image"])
     with ZipFile(BytesIO(raw)) as z:
         packaged = json.loads(z.read("materials/vibeeval-release.json"))

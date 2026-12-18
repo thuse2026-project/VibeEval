@@ -259,6 +259,16 @@ class Lease:
                 )
             if job.action in ("plan", "draft"):
                 draft.session = {}
+            if (
+                job.action == "release"
+                and job.step == "approval"
+                and code == "MATERIALS"
+                and draft.status == "review"
+                and not job.checkpoint.get("trial_started")
+            ):
+                # Retain the old proof for history, never for another click.
+                # A new validation and an explicit approval are required.
+                draft.status = "draft"
             if feedback:
                 job.checkpoint = {**job.checkpoint, "feedback": feedback}
             draft.updated_at = int(time.time())

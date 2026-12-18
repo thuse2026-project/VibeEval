@@ -3,7 +3,7 @@
 import json
 import unittest
 from copy import deepcopy
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from app.authoring import agent, dialogue, prompts, revisions
 from app.authoring.corrections import Parts, question_parts
@@ -622,6 +622,13 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(
             set(revisions.review_targets(data["document"], review, 2)), {"q2"}
         )
+        with patch.object(
+            prompts, "delivery_conflicts", return_value={"q2": "评分冲突"}
+        ):
+            targets = revisions.review_targets(
+                data["document"], {"conflicts": {"q2": "说明冲突", "q3": "其他"}}, 2
+            )
+            self.assertEqual(targets, {"q2": ["说明冲突", "评分冲突"]})
         with self.assertRaises(Parts):
             revisions.reviewed_patch(
                 data,

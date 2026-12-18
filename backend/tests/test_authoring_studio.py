@@ -1534,6 +1534,44 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(row["revision"], 4)
         self.assertIsNone(jobs.claim(self.factory))
 
+    def test_pretrial_conflict_retires_old_approval_without_starting_trial(self):
+        _, lease, case = self.start_repairs()
+        self.complete_check(lease, case, "通过", [])
+        row = self.client.get(self.q).raise_for_status().json()
+        body = dict(
+            request_key=key(),
+            action="release",
+            revision=row["revision"],
+            proof_hash=row["proof"]["hash"],
+            confirm=True,
+        )
+        with patch.object(records, "releases_enabled", return_value=True):
+            self.client.post(self.q + "/runs", json=body).raise_for_status()
+            lease = jobs.claim(self.factory)
+            with (
+                patch.object(
+                    prompts, "verified_conflicts", return_value={"q1": "旧稿有冲突"}
+                ),
+                patch.object(trial, "run") as run,
+                self.assertRaises(jobs.Rejected) as rejected,
+            ):
+                worker.process(lease, Mock())
+            run.assert_not_called()
+            error = rejected.exception
+            self.assertEqual(error.code, "MATERIALS")
+            self.assertIn("旧稿有冲突", error.feedback)
+            lease.fail(error.code, error.feedback, repair=True)
+            result = self.client.get(self.q).raise_for_status().json()
+            self.assertEqual(result["stage"], "draft")
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["revision"], row["revision"])
+            self.assertNotIn("proof", result)
+            self.assertIsNone(jobs.claim(self.factory))
+            denied = self.client.post(
+                self.q + "/runs", json={**body, "request_key": key()}
+            )
+            self.assertEqual(denied.status_code, 409)
+
     def discussion(
         self, message, *, action="discuss", result=None, cancel=False, fail=False
     ):

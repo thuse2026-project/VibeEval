@@ -202,6 +202,62 @@ def _wrong_substitution(text, lines, traces):
     return None
 
 
+_STRING_CALL = re.compile(
+    r"""\x60([A-Za-z][\w.]*)\((['"])([^'"\x60\\]{1,96})\2\)\x60"""
+)
+_RULE_PAIR = re.compile(
+    r"\x60([^\x60\n]{3,128})\x60\s*(?:→|->)\s*\x60([^\x60\n]{1,64})\x60"
+)
+_LITERAL_GROUP = re.compile(
+    r"(?:\(\?i\))?\^?([A-Za-z0-9_-]*)\(([A-Za-z0-9_-]+)\)([A-Za-z0-9_-]*)\$?"
+)
+
+
+def _wrong_capture(text, traces):
+    """A backreference to a different literal span changes the claimed rewrite.
+
+    Compare a single explicit rule on a single call with its observed return.
+    Neither the repository pattern nor the answer is compiled or evaluated.
+    """
+    pairs = _RULE_PAIR.findall(text)
+    if len(pairs) != 1 or r"\1" not in pairs[0][1]:
+        return None
+    claimed = _LITERAL_GROUP.fullmatch(pairs[0][0])
+    calls = _STRING_CALL.findall(text)
+    if not claimed or len(calls) != 1:
+        return None
+    name, _, arg = calls[0]
+    matches = [
+        row
+        for row in traces
+        if row.get("single_input")
+        and row["input"] == arg
+        and name in (row["call"], row["call"].rsplit(".", 1)[-1])
+    ]
+    if len(matches) != 1:
+        return None
+    row = matches[0]
+    for rule in row.get("substitutions", []):
+        if (
+            rule["line"] != row["return_line"]
+            or not rule["changed"]
+            or rule["replacement"] != pairs[0][1]
+        ):
+            continue
+        measured = _LITERAL_GROUP.fullmatch(rule["pattern"])
+        if (
+            measured
+            and "".join(measured.groups()) == "".join(claimed.groups())
+            and measured[2] != claimed[2]
+        ):
+            return (
+                f"{name} 对 {arg!r} 在第 {rule['line']} 行实际使用 "
+                f"{rule['pattern']} → {rule['replacement']}，第一组是 {measured[2]!r}，"
+                f"说明写成了 {claimed[2]!r}。请按实测核对，可直接用中文说明替换效果。"
+            )
+    return None
+
+
 def _number(text):
     return (
         int(text) if text.isdigit() else "零一二三四五".index(text.replace("两", "二"))
@@ -281,6 +337,7 @@ def _text_conflict(text, lines, traces):
         issue = (
             _neighbor_conflict(clause)
             or _wrong_substitution(clause, lines, traces)
+            or _wrong_capture(clause, traces)
             or _claim_conflict(clause, lines, traces)
         )
         if issue:

@@ -127,6 +127,36 @@ PATTERN = r"(alpha|beta)$"
         )
         self.assertFalse(check(row))
 
+    def test_claimed_literal_capture_is_compared_only_to_a_bound_return(self):
+        row = dict(
+            call="shop.normalize",
+            input="bikes",
+            single_input=True,
+            return_line=8,
+            substitutions=[
+                dict(line=8, pattern="(?i)(b)ikes$", replacement=r"\1ike", changed=True)
+            ],
+        )
+        q = self.document["questions"][0]
+        claim = (
+            "\x60normalize('bikes')\x60 命中规则 \x60(?i)(bikes)$\x60 → \x60\\1ike\x60"
+        )
+
+        def check(text, *rows):
+            q["reference"] = text
+            return alignment.explanation_conflicts(
+                self.document, {}, {self.case.key: rows}
+            )
+
+        self.assertIn("第一组是 'b'", check(claim, row)["q1"])
+        self.assertFalse(check(claim))
+        self.assertFalse(check(claim, row, row))
+        self.assertFalse(check(claim, dict(row, return_line=9)))
+        self.assertFalse(check(claim, dict(row, input="Bikes")))
+        self.assertFalse(check(claim.replace("(bikes)", "(b)ikes"), row))
+        self.assertFalse(check(claim.replace("(bikes)", "(b.*s)"), row))
+        self.assertFalse(check("反例" + claim, row))
+
     def test_claims_are_bound_to_a_specific_mutation_and_explicit_group_names(self):
         question = self.document["questions"][0]
         question["body"] = "两个团队提交 x（团队 A）、y（团队 B）、z（团队 C）。"

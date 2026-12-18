@@ -32,12 +32,16 @@ def review_targets(document, feedback, question=None):
         for number in numbers:
             if int(number) <= count and (not question or int(number) == question):
                 targets.setdefault(f"q{number}", [])
-    for key, issue in {
-        **feedback.get("conflicts", {}),
-        **prompts.delivery_conflicts(document),
-    }.items():
-        if not question or key == f"q{question}":
-            targets.setdefault(key, []).append(issue)
+    for findings in (
+        feedback.get("conflicts", {}),
+        prompts.delivery_conflicts(document),
+    ):
+        for key, issue in findings.items():
+            if question and key != f"q{question}":
+                continue
+            reasons = targets.setdefault(key, [])
+            if issue not in reasons:
+                reasons.append(issue)
     return targets
 
 
@@ -90,7 +94,7 @@ previous 是现稿。只交必要变更，不要重写整份题，未提交的�
 平台已按确认的范围维护 C2，U2 和 U3 将随题目同步更新，勿提交这些字段。检查 C5 等评分说明，不能把平台实测写成要求或允许考生自行运行。独立预测或复核的理由不属于题稿，勿模仿或修改，平台会重新核验。
 逐问处理 feedback.issues，required_updates 列出不能遗漏的题号及平台补充检查。空列表也要处理该问的审核意见。先核对每个变量经赋值后的真实输入，再说明调用效果与具体命中分支，不要只改结果数字。平台负责运行，文字题只要求考生阅读源码、推演和作答。
 纠正所有受影响的表述，但不要添加未经要求的中间状态、逐字符解读、源码行号或整段正则转录。用简短、准确、足以解释给分依据的事实。区分对当前输入成立与对任意输入成立。引用行号写在 sources，放在 refs 中供核对。
-检查修改后的题面是否仍满足已确认的场景和对象数量。多个操作可属于同一来源。评分点与参考答案对部分分的口径必须一致。未改变输出的步骤仅说明是否命中，不猜测其他字符的性质。核实每条反馈涉及的全部字段，一次提交所有必要修正。
+检查修改后的题面是否仍满足已确认的场景和对象数量。多个操作可属于同一来源。评分点与参考答案对部分分的口径必须一致。除非题目明确要求，动态生成的规则用中文说明实际效果，不默写正则。未改变输出时不能仅凭结果推断匹配与否，不猜测其他字符的性质。核实每条反馈涉及的全部字段，一次提交所有必要修正。
 若整条小问的审核意见均有事实错误，本问完全无需修改，可以交 {"q2":{"keep":{"basis":"保留理由，指出原文、源码或实测中可复核的具体依据","refs":["s1"]}}}。keep 必须单独使用，引用已有证据，交给独立审核再次判断。权限不符必须修正，不接受 keep。
 """
         + scope
