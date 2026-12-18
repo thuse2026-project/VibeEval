@@ -10,7 +10,8 @@ export function Outline({ plan, all }: { plan: Proposal; all?: boolean }) {
     <p>{[plan.audience, plan.difficulty].filter(Boolean).join(' · ')}</p>
     <ol>{plan.outline.map((topic, i) => {
       const verify = all || plan.check_questions?.includes(i + 1);
-      return <li key={i}><div>{topic.replace(/^\s*(?:第\s*)?[1-5]\s*(?:问|[.、)）])\s*[：:]?\s*/, '')}</div>
+      const text = topic.replace(/^\s*(?:第\s*)?[1-5]\s*(?:问|[.、)）])\s*[：:]?\s*/, '');
+      return <li key={i}><div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(text, true)} />
         {verify ? <small>固定源码实测</small> : plan.static?.[i + 1] && <small>源码审阅 · {plan.static[i + 1]}</small>}
       </li>;
     })}</ol>
@@ -34,7 +35,8 @@ function Transcript({ turn, item }: { turn: Discussion; item: Detail }) {
       </>}
       {turn.proposal && <>
         <h3>备选方案 · {turn.proposal.title}</h3>
-        <p>{turn.proposal.summary}</p><p>{turn.proposal.suggestion}</p>
+        <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(turn.proposal.summary, true)} />
+        <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(turn.proposal.suggestion, true)} />
         <Outline plan={turn.proposal} all={item.content.decision?.require_checks} />
         {turn.proposal.question && <p>{turn.proposal.question}</p>}
       </>}

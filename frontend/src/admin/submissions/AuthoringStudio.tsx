@@ -34,6 +34,8 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
   const [pending, setPending] = useState(false);
   const [sourcing, setSourcing] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [compactMaterials, setCompactMaterials] = useState('');
+  const [verifyAll, setVerifyAll] = useState('');
   const [stale, setStale] = useState(false);
   const sequence = useRef(0);
   const keys = useRef(new Map<string, string>());
@@ -195,6 +197,9 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
   const usage = task?.usage;
   const showList = !!task?.items.length || !!usage?.requests;
   const modern = !setup && item?.discussions !== undefined;
+  const currentView = [taskId, item?.item_key, item?.revision, item?.digest].join('/');
+  const showingMaterials = compactMaterials === currentView;
+  const allChecks = verifyAll === currentView;
   return <div className="studio" data-workbench={modern}>
     <header className="studio-heading studio-row">
       <div><a href={'/admin/r2/authoring' + back} className="studio-crumb">← 命题任务</a>
@@ -255,11 +260,21 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
             <span className="studio-state" data-stage={item.status}>{active?.item_key === item.item_key && active.action === 'discuss' ? '正在回复' :
               active?.item_key === item.item_key && active.action === 'plan' ? '分析中' : labels[item.status] ?? item.status}</span>
           </div>
-          <div className="studio-workspace" key={item.item_key + ':' + item.revision}>
+          <div className="studio-workspace" key={item.item_key + ':' + item.revision}
+            data-pane={modern ? showingMaterials ? 'materials' : 'talk' : undefined}>
+            {modern && <div className="studio-pane-choice" role="group" aria-label="切换工作区">
+              <button aria-pressed={!showingMaterials} onClick={() => setCompactMaterials('')}>
+                <WorkspaceIcon name="agent" />命题对话
+              </button>
+              <button aria-pressed={showingMaterials} onClick={() => setCompactMaterials(currentView)}>
+                <WorkspaceIcon name="book" />{item.content.document ? '题目材料' : '方案与源码'}
+              </button>
+            </div>}
             <StudioConversation key={'talk:' + (item.proof?.hash ?? item.digest)} item={item} readOnly={!!task.read_only} active={task.active} pending={pending} events={events} save={save} run={perform}
+              allChecks={allChecks} setAllChecks={value => setVerifyAll(value ? currentView : '')}
               cancel={cancel} local={path + back} returnTo={returnTo} revise={() => setSourcing(true)}
               download={() => void operate(() => download(taskId, item.item_key))} />
-            <StudioMaterials item={item} key={'materials:' + (item.proof?.hash ?? item.digest)} disabled={disabled} save={save}
+            <StudioMaterials item={item} key={'materials:' + (item.proof?.hash ?? item.digest)} disabled={disabled} save={save} allChecks={allChecks}
               expire={onExpired} edit={() => { setError(''); setEditing(true); }} />
           </div>
           {editing && <StudioEditor detail={item} pending={pending} save={save} error={error}

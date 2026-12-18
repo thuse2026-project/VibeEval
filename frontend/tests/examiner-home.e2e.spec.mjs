@@ -300,6 +300,54 @@ test('examiner navigation and long labels fit all themes and narrow screens', as
   }
 });
 
+test('a runnable reading plan can require checks for static topics without rewriting the discussion', async ({ page }) => {
+  await setup(page);
+  const id = 'author_' + '6'.repeat(32);
+  const item = { task_id: id, item_key: 'q1', title: '库存调整', kind: 'repository_understanding',
+    status: 'waiting', stage: 'waiting', revision: 2, digest: 'plan-before-draft', automatic: true,
+    history: [], discussions: [], content: { goal: '用日常操作考查新同学', conversation: [],
+      scope: { repository: 'org/repo', version: '72664730', files: ['shop.py'], writable: [] },
+      proposal: { id: 'first-plan', title: '库存调整', summary: '按一次调用说明结果。',
+        suggestion: '结合 `shop.py` 的实现给出一次具体应用。', audience: '入职同学', difficulty: '入门',
+        outline: ['读取 `x`', '新增条目', '覆盖已有条目', '删除条目', '查询缺失值'],
+        check_questions: [1, 3, 4, 5], static: { 2: '只读源码' }, phases: [] },
+    } };
+  const posts = [];
+  await page.route('**/api/v1/admin/r2/authoring/' + id + '/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'POST') {
+      posts.push(route.request().postDataJSON());
+      return route.fulfill({ status: 409, json: { detail: '模拟冲突' } });
+    }
+    if (path.endsWith('/studio')) return route.fulfill({ json: { id, items: [item],
+      usage: { requests: 2, input: 400, cached: 10, output: 250 }, active: null, sequence: 0 } });
+    if (path.endsWith('/sources')) return route.fulfill({ json: { sources: [] } });
+    if (path.endsWith('/drafts/q1')) return route.fulfill({ json: item });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/admin/r2/authoring/' + id + '/studio?item=q1');
+  const button = name => page.getByRole('button', { name, exact: true });
+  await expect(page.locator('.studio-proposal code')).toHaveText('shop.py');
+  await expect(page.locator('.studio-plan code')).toHaveText('x');
+  await expect(page.locator('.studio-materials')).not.toContainText('具体应用');
+  await expect(page.locator('.studio-plan')).toContainText('源码审阅');
+  await page.getByRole('checkbox', { name: /第 2 问也用固定源码实测/ }).check();
+  await expect(page.locator('.studio-plan small')).toHaveText(Array(5).fill('固定源码实测'));
+  await page.setViewportSize({ width: 390, height: 844 });
+  const editor = page.getByRole('textbox', { name: '补充要求（可选）' });
+  await editor.fill('保留每问一次调用');
+  await button('方案与源码').click();
+  await expect(page.locator('.studio-talk')).not.toBeVisible();
+  await expect(page.locator('.studio-plan')).toBeVisible();
+  await button('命题对话').click();
+  await expect(editor).toHaveValue('保留每问一次调用');
+  expect(posts).toHaveLength(0);
+  await button('确认并按新要求命题').click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0]).toMatchObject({ action: 'draft', require_checks: true, auto_repair: true, confirm: true, decision_id: 'first-plan' });
+  expect(posts[0].message).toContain('保留每问一次调用');
+});
+
 test('new studio keeps a certified version during discussion and scopes any accepted change', async ({ page }) => {
   await setup(page);
   const id = 'author_' + '7'.repeat(32);
@@ -362,16 +410,27 @@ test('new studio keeps a certified version during discussion and scopes any acce
   expect(posts[0]).not.toHaveProperty('confirm');
   await button('私有评分').click();
   await expect(page.locator('.studio-mark code').first()).toHaveText('value');
+  await expect(page.locator('.studio-materials details[open] > summary').first()).toContainText('题目1');
+  const unsent = page.getByRole('textbox', { name: '给命题 Agent 的消息' });
+  await unsent.fill('我还需要核对评分点');
   await button('试考与入库').click();
+  await expect(unsent).toBeHidden();
   await expect(button('确认试考并入库')).toBeDisabled();
   await page.getByRole('checkbox').check();
   await expect(button('确认试考并入库')).toBeEnabled();
   await button('返回交流').click();
+  await expect(unsent).toHaveValue('我还需要核对评分点');
   await expect(apply).toBeVisible();
   await page.reload();
   await expect(apply).toBeVisible();
+  await expect(button('私有评分')).toHaveAttribute('aria-pressed', 'true');
+  await button('考生预览').click();
+  await expect(page.locator('.studio-materials')).toContainText('考生的问题1');
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(button('试考与入库')).toBeVisible();
+  await button('题目材料').click();
+  await expect(page.locator('.studio-markdown').filter({ hasText: '考生的问题1' })).toBeVisible();
+  await button('命题对话').click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await apply.click();
   await expect.poll(() => posts.length).toBe(2);

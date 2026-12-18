@@ -51,7 +51,8 @@ export type Document = {
 export type Variants = Record<string, Record<string, string>>;
 export type Content = {
   kind: string; goal: string; scope: Scope | null; decision: { id: string; text: string; at: number; question?: number; require_checks?: boolean; amend?: boolean; approved_revision?: number } | null;
-  advice?: Review | null; proposal: Proposal | null; adjustment?: Pick<Proposal, 'summary' | 'suggestion' | 'outline'>; document: Document | null; variants: Variants; preliminary?: Review;
+  advice?: Review | null; proposal: Proposal | null; adjustment?: Pick<Proposal, 'summary' | 'suggestion' | 'outline'>; amendment_outline?: string[];
+  document: Document | null; variants: Variants; preliminary?: Review;
   conversation: { role: string; text: string }[]; original?: { item_key: string; markdown: string };
 };
 export type Proof = {

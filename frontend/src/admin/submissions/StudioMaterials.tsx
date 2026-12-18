@@ -8,6 +8,34 @@ import { samples, short, studioRequest, type Content, type Detail, type Line, ty
 
 const tabs = { public: '考生预览', marking: '私有评分', verify: '验证与审核', sources: '源码依据', history: '修订' };
 type Tab = keyof typeof tabs;
+type View = { tab: Tab; second: boolean; index: number };
+
+// Keep navigation across consultation and refresh. Never put exam content,
+// replies or the examiner's consent in browser storage.
+function useMaterialView(item: Detail) {
+  const key = ['authoring-view', item.task_id, item.item_key].join('/');
+  const version = [item.revision, item.digest, item.proof?.hash].join('/');
+  const [view, set] = useState<View>(() => {
+    const verify = item.proof && (!item.discussions || item.proof.trials || item.stage === 'blocked');
+    const initial: View = { tab: verify ? 'verify' : 'public', second: false, index: 0 };
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(key) || 'null');
+      if (saved?.version === version && item.preview && item.content.document &&
+          typeof saved.tab === 'string' && Object.hasOwn(tabs, saved.tab) && Number.isInteger(saved.index) && saved.index >= 0 &&
+          saved.index < item.content.document.questions.length) {
+        return { tab: saved.tab, second: saved.second === true, index: saved.index };
+      }
+    } catch { /* Storage is optional. */ }
+    return initial;
+  });
+  function change(patch: Partial<View>) {
+    const next = { ...view, ...patch };
+    set(next);
+    try { sessionStorage.setItem(key, JSON.stringify({ ...next, version })); }
+    catch { /* Continue with this tab's in-memory state. */ }
+  }
+  return { view, change };
+}
 const reasons: Record<string, string> = {
   auto: '按反馈自动修订',
   create: '创建题目', plan: '命题方案', message: '调整要求', decision: '确认方案', scope: '更新范围',
@@ -31,9 +59,7 @@ function Visibility({ content }: { content: Content }) {
       <small>{p.capabilities.map(k => capabilities[k] ?? k).join('、')}</small></div>)}</div>;
 }
 
-function Preview({ item }: { item: Detail }) {
-  const [second, setSecond] = useState(false);
-  const [index, setIndex] = useState(0);
+function Preview({ item, view: { second, index }, change }: { item: Detail } & ReturnType<typeof useMaterialView>) {
   const phases = item.content.proposal?.phases ?? [];
   const names = Object.keys(item.preview ?? {});
   const questions = item.preview?.[names[second ? 1 : 0]];
@@ -41,11 +67,11 @@ function Preview({ item }: { item: Detail }) {
   return <>
     <div className="studio-switch" role="group" aria-label="预览考生阶段">
       {phases.map((phase, i) => <button key={phase.title} aria-pressed={second === !!i}
-        onClick={() => setSecond(!!i)}>{'阶段' + (i ? '二' : '一')} · {phase.title}</button>)}
+        onClick={() => change({ second: !!i })}>{'阶段' + (i ? '二' : '一')} · {phase.title}</button>)}
     </div>
     <small>{phases[second ? 1 : 0]?.capabilities.map(k => capabilities[k] ?? k).join('、')}</small>
     {second && questions && questions.length > 1 && <div className="studio-switch">
-      {questions.map((q, i) => <button key={q.id} aria-pressed={index === i} onClick={() => setIndex(i)}>第 {i + 1} 问</button>)}
+      {questions.map((q, i) => <button key={q.id} aria-pressed={index === i} onClick={() => change({ index: i })}>第 {i + 1} 问</button>)}
     </div>}
     {question && <article className="studio-markdown">
       <h3>{question.title}</h3><div dangerouslySetInnerHTML={renderMarkdown(question.body, true)} />
@@ -60,7 +86,7 @@ function Preview({ item }: { item: Detail }) {
   </>;
 }
 
-function Rubric({ content }: { content: Content }) {
+function Rubric({ content, index }: { content: Content; index: number }) {
   const doc = content.document!;
   return <>
     <div className="studio-aside-note"><WorkspaceIcon name="lock" /><div>
@@ -73,7 +99,7 @@ function Rubric({ content }: { content: Content }) {
       {Object.entries(content.variants).map(([k, v]) => <details key={k}><summary>{k === 'reference' ? '参考实现' : '部分实现'}</summary>
         {Object.entries(v).map(([path, text]) => <div key={path}><code>{path}</code><pre>{text}</pre></div>)}</details>)}
     </details>}
-    {doc.questions.map((q, i) => <details key={i} open={i === 0}>
+    {doc.questions.map((q, i) => <details key={i} open={i === index}>
       <summary>{i + 1}. {q.title} · {q.marks.reduce((s, m) => s + m.points, 0)} 分</summary>
       <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(q.reference, true)} />
       {q.marks.map(m => <div className="studio-mark" key={m.key}>
@@ -96,7 +122,10 @@ export function ReviewRecord({ title, review }: { title: string; review: Review 
     <h3>{title}<span>{review.verdict}</span></h3>
     <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(review.conclusion, true)} />
     {review.issues.length > 0 && <ul>{review.issues.map((issue, i) => <li key={i} className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(issue, true)} />)}</ul>}
-    <small>已审核 {review.fields.join('、')} · 证据 {review.refs.join('、')}</small>
+    <details><summary>已审核 {review.fields.length} 项 · 引用 {review.refs.length} 处源码</summary>
+      <small>{review.fields.map(field => fieldTitles[field] || field).join('、')}</small>
+      <small>证据编号 {review.refs.join('、')}</small>
+    </details>
   </section>;
 }
 
@@ -115,13 +144,15 @@ function Evidence({ proof, content }: { proof: Proof; content: Content }) {
   const behavior = proof.behavior;
   const checks = content.document?.questions.flatMap((q, i) =>
     q.checks.map(c => ({ ...c, question: i + 1 }))) ?? [];
+  const staticQuestions = content.document?.questions.flatMap((q, i) => q.checks.length ? [] : [i + 1]) ?? [];
   return <>
     <ReviewRecord title="交付前独立复审" review={proof.review} />
     {behavior.mode === 'static' ? <div className="studio-problem">{behavior.note}</div>
       : behavior.mode === 'observations' ? <section className="studio-review"><h3>源码行为实测 · {behavior.results.checks.length} 条</h3>
-        <p>{behavior.reconciliation
+        <p>{behavior.reconciliation && Object.keys(behavior.reconciliation).length
           ? '所有用例的实测结果都与草稿一致。初次推演有分歧的用例已再次运行，并逐项复核源码。'
-          : '独立推演、实测和题目的预期逐项一致。'}</p>
+          : behavior.predictions ? '独立推演、实测和题目的预期逐项一致。' : '固定源码实测结果与草稿预期一致。'}</p>
+        {staticQuestions.length > 0 && <p className="studio-note">第 {staticQuestions.join('、')} 问仅审阅源码，没有运行用例。</p>}
         {behavior.results.checks.map(c => {
           const test = checks.find(row => row.key === c.key);
           const correction = behavior.reconciliation?.[c.key];
@@ -265,10 +296,11 @@ function History({ item, disabled, save, expire }: { item: Detail; disabled: boo
   </>;
 }
 
-type Props = { item: Detail; save: Save; disabled: boolean; edit: () => void; expire: () => void };
+type Props = { item: Detail; save: Save; disabled: boolean; edit: () => void; expire: () => void; allChecks: boolean };
 
-export default function StudioMaterials({ item, save, disabled, edit, expire }: Props) {
-  const [tab, setTab] = useState<Tab>(item.proof && (!item.discussions || item.proof.trials || item.stage === 'blocked') ? 'verify' : 'public');
+export default function StudioMaterials({ item, save, disabled, edit, expire, allChecks }: Props) {
+  const { view, change } = useMaterialView(item);
+  const { tab } = view;
   const data = item.content;
   const plan = !data.document && data.proposal && { ...data.proposal, ...data.adjustment };
   return <section className="studio-panel studio-materials">
@@ -278,7 +310,7 @@ export default function StudioMaterials({ item, save, disabled, edit, expire }: 
     </header>
     <div className="studio-tabs" role="group" aria-label="切换命题材料">
       {(Object.keys(tabs) as Tab[]).filter(k => data.document || (k !== 'marking' && k !== 'verify')).map(k =>
-        <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>{plan && k === 'public' ? '命题方案' : tabs[k]}</button>)}
+        <button key={k} aria-pressed={tab === k} onClick={() => change({ tab: k })}>{plan && k === 'public' ? '命题方案' : tabs[k]}</button>)}
     </div>
     <div className="studio-panel-body" key={tab}>
       {tab === 'public' && (plan ? <>
@@ -286,16 +318,16 @@ export default function StudioMaterials({ item, save, disabled, edit, expire }: 
         {data.decision?.amend && data.decision.approved_revision === item.revision ? <>
           <p>正在按最新要求调整原提纲。未提到的要求会继续保留。</p>
           <details><summary>查看调整前的方案</summary><Outline plan={plan} all={data.decision?.require_checks} /></details>
-        </> : <><Outline plan={plan} all={data.decision?.require_checks} />
-        <article className="studio-markdown">
+        </> : <><Outline plan={plan} all={allChecks || data.decision?.require_checks} />
+        {!plan.outline?.length && <article className="studio-markdown">
           <h3>建议考点与取舍</h3>
           <div dangerouslySetInnerHTML={renderMarkdown(plan.suggestion || plan.summary || '', true)} />
-        </article></>}
+        </article>}</>}
         <Visibility content={data} />
-      </> : item.preview ? <Preview item={item} /> : <>
+      </> : item.preview ? <Preview item={item} view={view} change={change} /> : <>
         <div className="studio-empty-materials"><WorkspaceIcon name="book" /><h3>等待起草</h3>
           <p>确认方案后，按考生实际看到的阶段预览题面。</p></div></>)}
-      {tab === 'marking' && (data.document ? <Rubric content={data} /> : <p>草稿生成后，可核对逐问评分项、参考结论和试考作答。</p>)}
+      {tab === 'marking' && (data.document ? <Rubric content={data} index={view.index} /> : <p>草稿生成后，可核对逐问评分项、参考结论和试考作答。</p>)}
       {tab === 'verify' && <>
         {item.proof && <Evidence proof={item.proof} content={data} />}
         {data.preliminary && <ReviewRecord title="起草前独立复审" review={data.preliminary} />}
