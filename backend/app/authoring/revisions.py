@@ -73,6 +73,33 @@ def displayed_checks(question):
     ]
 
 
+def required_examples(data, draft, targets):
+    """Repair a stale duplicated test without collapsing two distinct inputs."""
+    replace = constraints.input_conflicts(draft, constraints.input_limits(data))
+    conflicts = alignment.input_conflicts(draft)
+    if not conflicts:
+        return replace
+    calls = {
+        f"q{i}": digest([step.model_dump() for step in q.checks[0].steps])
+        for i, q in enumerate(draft.questions, 1)
+        if len(q.checks) == 1
+    }
+    for key, reason in conflicts.items():
+        if key not in targets:
+            continue
+        repeated = [
+            k for k, signature in calls.items() if k != key and signature == calls[key]
+        ]
+        if repeated:
+            replace[key] = (
+                reason
+                + " 旧检查与 "
+                + "、".join(repeated)
+                + " 完全重复。保留已确认的不同考点，依据题面更换检查。"
+            )
+    return replace
+
+
 def request(data, feedback, question):
     current = editable_document(data, question)
     # Keep the read-only display out of the editable representation. The
@@ -110,7 +137,7 @@ def request(data, feedback, question):
     # The prompt's call notation is intentionally not a runnable Scenario.
     packet["required_updates"] = review_targets(data["document"], feedback, question)
     packet["must_change"] = list(required_changes(data["document"], feedback))
-    replace = constraints.input_conflicts(draft, constraints.input_limits(data))
+    replace = required_examples(data, draft, packet["required_updates"])
     if replace:
         packet["replace_examples"] = replace
     scope = (
@@ -273,11 +300,8 @@ def reviewed_patch(data, files, row, question, feedback):
     # A revision sometimes fixes the whole question in prose but leaves the
     # obsolete actions implicit. Ask only for those arrays. Keep the actual
     # proposal and pass the merged result through all validators and re-runs.
-    limits = constraints.input_limits(data)
-    if limits:
-        required = constraints.input_conflicts(
-            Draft.model_validate(data["document"]), limits
-        )
+    required = required_examples(data, Draft.model_validate(data["document"]), targets)
+    if required:
         missing = {}
         answer = "findings" if data["kind"] == "code_review" else "sample"
         for key, reason in required.items():

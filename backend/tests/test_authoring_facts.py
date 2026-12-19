@@ -1035,6 +1035,18 @@ class QuestionEvidenceTest(unittest.TestCase):
         question.body = "`inc(True)`"
         self.assertIn("q2", alignment.input_conflicts(doc))
 
+    def test_repair_requires_replacing_a_duplicated_stale_test_only_on_conflict(self):
+        doc, *_ = material()
+        data = {"kind": doc.kind, "goal": "读源码"}
+        doc.questions[2].checks = copy.deepcopy(doc.questions[1].checks)
+        doc.questions[2].checks[0].key = "another"
+        doc.questions[2].body = "计算 `inc(3)`"
+        doc.questions[1].body = "计算 `inc(1)`"
+        self.assertEqual(set(revisions.required_examples(data, doc, {"q3"})), {"q3"})
+        self.assertFalse(revisions.required_examples(data, doc, {"q2"}))
+        doc.questions[2].body = "计算 `inc(1)`"
+        self.assertFalse(revisions.required_examples(data, doc, {"q3"}))
+
     def test_interrupted_review_can_only_return_complete_objections(self):
         doc, behavior, answers, _, reply = material()
         reviewer = Mock()
