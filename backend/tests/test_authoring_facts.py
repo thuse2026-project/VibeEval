@@ -415,6 +415,21 @@ class QuestionEvidenceTest(unittest.TestCase):
             self.assertFalse(certificate.distinguished(rows, check))
         self.assertFalse(certificate.distinguished(trials[:3], check))
         self.assertFalse(certificate.distinguished(trials, None))
+        trials[4]["scores"]["q3.reason"] = 4
+        self.assertEqual(certificate.contrast_outcome(trials, check), "disputed")
+        receipt = dict(trials=trials, contrast=check)
+        self.assertFalse(certificate.accepted_risk(receipt))
+        receipt["risk_decision"] = dict(
+            source="prior",
+            proof="proof",
+            examiner="reader",
+            at=1,
+            hash=certificate.risk_hash("prior", "proof", trials, check),
+        )
+        self.assertTrue(certificate.accepted_risk(receipt))
+        trials[2]["total"] = 1
+        self.assertFalse(certificate.accepted_risk(receipt))
+        self.assertIsNone(certificate.contrast_outcome(trials, check))
 
     def test_public_solve_is_blind_and_auditor_does_not_receive_guesses(self):
         doc, _, answers, grid, _ = material()

@@ -14,17 +14,39 @@ from app.authoring import certificate, compiler, prompts, records, trial, valida
 from app.authoring import evidence as gate
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import RunError
-from app.db.models import AuthoringItem, AuthoringRelease, PaperVersionBinding
+from app.db.models import (
+    AuthoringItem,
+    AuthoringRelease,
+    AuthoringRun,
+    PaperVersionBinding,
+)
 from app.exam_flow.types import digest
 from app.stage_resources.sandbox import StageSandboxAdapter
 
 
 def approval(db, draft, job):
     checked = records.proof_for(db, draft, "validation")
+    decision = job.checkpoint.get("risk_decision")
+    if decision:
+        prior = db.get(AuthoringRun, decision["source"])
+        risk = records.trial_risk(draft, prior, checked)
+        if (
+            not risk
+            or prior.creator != job.creator
+            or decision
+            != dict(
+                source=prior.id,
+                proof=checked.evidence_hash,
+                hash=risk["hash"],
+                examiner=job.creator,
+                at=job.checkpoint["confirmed_at"],
+            )
+        ):
+            raise RunError("STALE_APPROVAL")
     if (
         not checked
         or not checked.package
-        or draft.status != "review"
+        or (not decision and draft.status != "review")
         or job.checkpoint.get("proof_hash") != checked.evidence_hash
         or not job.checkpoint.get("confirmed_at")
         or checked.evidence_hash != digest(checked.evidence)
@@ -82,6 +104,11 @@ def release(lease, cfg, material):
     lease.step("approval")
     with lease.transaction() as (db, job, draft):
         reviewed = approval(db, draft, job)
+        decision = job.checkpoint.get("risk_decision")
+        if decision:
+            previous = db.get(AuthoringRun, decision["source"])
+            trials = previous.checkpoint["trials"]
+            trial_at = previous.updated_at
         evidence = reviewed.evidence
         evidence_hash = reviewed.evidence_hash
         raw = reviewed.package
@@ -92,6 +119,17 @@ def release(lease, cfg, material):
         raise RunError("IMAGE_MISMATCH")
     # A lost attempt must never silently resubmit a candidate or repeat billing.
     result = material.checkpoint.get("trial_result")
+    if decision:
+        lease.step("trial_review")
+        result = trial.accept_dispute(
+            lease,
+            candidate,
+            evidence["public"]["question_version_id"],
+            contrast,
+            decision,
+            trials,
+            trial_at,
+        )
     if result is None:
         if material.checkpoint.get("trial_started"):
             raise RunError("INTERRUPTED")
@@ -143,6 +181,7 @@ def promote(lease, cfg, candidate, manifest, fingerprint, evidence_hash, result)
         if (
             checked.evidence_hash != evidence_hash
             or receipt.get("protocol") != certificate.ADMISSION
+            or receipt.get("risk_decision") != job.checkpoint.get("risk_decision")
             or compiler.sha(checked.package) != public["checksum"]
             or manifest.task_id != draft.task_id
             or manifest.item_key != draft.item_key
@@ -170,6 +209,7 @@ def promote(lease, cfg, candidate, manifest, fingerprint, evidence_hash, result)
                 **public,
                 "trials": receipt["trials"],
                 "trial_contrast": receipt.get("contrast"),
+                "risk_accepted": bool(receipt.get("risk_decision")),
                 "published_at": now,
             },
             validation_hash=evidence_hash,

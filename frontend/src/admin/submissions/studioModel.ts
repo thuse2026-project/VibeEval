@@ -76,6 +76,7 @@ export type Proof = {
     questions: Record<string, QuestionEvidence>;
     contrast?: { question: string; anchor: string; before: string; equivalent: string; mistake: string; basis: string } | null };
   trial_contrast?: { criterion: string; maximum: number } | null;
+  risk_accepted?: boolean;
   citations?: Record<string, { citation: Line; basis: string }>;
   assignments?: Record<string, { demand: string; alignment: string }>;
   published_at?: number; trials?: { sample: string; answers: number; total: number; objective: number | null;
@@ -93,6 +94,8 @@ export type Proof = {
       reconciliation?: Record<string, { citation: Line; basis: string }> };
 };
 export type Detail = Item & {
+  trial_risk?: { hash: string; proof: string; criterion: string; maximum: number;
+    scores: Record<string, number>; reason?: string | null };
   automatic?: boolean; draft_count?: number; retain_original_topics?: boolean;
   verified_summary?: string | null;
   discussions?: Discussion[]; requirements?: string[];
@@ -117,7 +120,7 @@ export type Progress = {
   data: { step?: string; tool?: string; target?: string; code?: string; action?: string; count?: number; requests?: number } & NonNullable<Run['progress']>;
 };
 export type Change = Partial<Form> & { document?: Document; variants?: Variants; transfer?: string; restore?: number };
-export type Action = { resume_id?: string; discussion_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; auto_repair?: boolean; require_checks?: boolean; review_scope?: number[] };
+export type Action = { resume_id?: string; discussion_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; trial_risk_hash?: string; auto_repair?: boolean; require_checks?: boolean; review_scope?: number[] };
 export type Submit = (body: Action) => Promise<boolean>;
 export type Save = (changes: Change) => Promise<boolean>;
 
@@ -128,6 +131,7 @@ export const labels: Record<string, string> = {
 };
 export const steps: Record<string, string> = {
   discuss: '查阅当前材料，准备答复', replan: '根据新方向整理备选方案',
+  trial_review: '核对原试考答卷与锁定成绩',
   adjustment: '将最新要求合入执行方案',
   examples: '设计逐问验证用例', probe: '在固定源码上预跑用例',
   reuse_adjustment: '已核对当前执行方案', reuse_examples: '已核对并复跑本版用例',
@@ -170,7 +174,7 @@ const errors: Record<string, string> = {
   MODEL_FORBIDDEN: '模型服务拒绝了请求。请联系管理员检查访问权限和调用限制。',
   MODEL_MISMATCH: '模型服务返回了与本环节不符的模型。请联系管理员核对配置后继续。',
   CONTRAST: '两次审核对评分边界的判断有分歧。草稿已保存，可以继续核对，或修改给分条件后重新验证。',
-  TRIAL_CONTRAST: '试考未能按预期区分等义表达与关键误解。尚未入库，请核对相关评分点并修订。',
+  TRIAL_CONTRAST: '试考评分存在争议，请核对评分依据和试考记录。',
   TRIAL_FAILED: '试考没有通过，题目未入库。请根据下方说明核对材料或评分结果。',
   MODEL_CONFIGURATION: '命题服务的模型配置不完整，请联系管理员。', NO_COMPLETION: '模型没有完成本轮，可以从已保存的版本继续。',
   INTERRUPTED: '会话中断，平台没有重复发送未确认的请求。可以手动继续。',

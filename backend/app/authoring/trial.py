@@ -13,7 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
@@ -24,11 +24,13 @@ from app.authoring.certificate import (
     TEXT_SAMPLES,
     TrialPermit,
     binding_hash,
+    contrast_outcome,
     distinguished,
+    risk_hash,
 )
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import RunError
-from app.db.models import PaperVersionBinding
+from app.db.models import ExamGradePublication, PaperVersionBinding, StageGradingJob
 from app.db.session import create_db_engine
 from app.exam_flow.types import digest
 from app.grading.four_worker import strings
@@ -570,6 +572,71 @@ def retire(resources, sid, version):
         row.sandbox_id, row.status = None, "frozen"
 
 
+def accept_dispute(lease, compiled, version, contrast, decision, trials, trial_at):
+    """Recheck the locked isolated submissions. No candidate or model runs here."""
+    ensure(contrast and not compiled.draft.coding, "文字题评分对照")
+    check = dict(
+        criterion=contrast["criterion"],
+        maximum=contrast["maximum"],
+        digest=digest(contrast),
+    )
+    ensure(
+        contrast_outcome(trials, check) == "disputed"
+        and decision["hash"]
+        == risk_hash(decision["source"], decision["proof"], trials, check),
+        "考官确认的试考版本",
+    )
+    questions = compiled.phases[compiled.stage.phases[1].key]
+    with trial_factory(lease.factory) as factory, factory() as db:
+        archive = db.get(PaperVersionBinding, version)
+        ensure(archive is not None, "隔离试考归档")
+        seal = binding_hash(archive)
+        for row in trials:
+            sid = row["submission_id"]
+            grade_job = db.get(StageGradingJob, sid)
+            publication = db.scalar(
+                select(ExamGradePublication).where(
+                    ExamGradePublication.record["stages"][0]["submission_id"].astext
+                    == sid
+                )
+            )
+            ensure(grade_job and publication, "试考评分与发布记录")
+            answers = sample_answers(compiled.draft, questions, row["sample"], contrast)
+            graded = grade_job.components["answers"]
+            review = grade_job.components["examiner_review"]
+            suggestion = graded["suggestion"]
+            ensure(
+                grade_job.basis["question_version_id"] == version
+                and grade_job.basis["content_sha256"] == row["receipt"]
+                and digest(answers) == row["answers_hash"]
+                and graded["status"] == "suggested"
+                and digest(suggestion) == row["suggestion_hash"]
+                and grade_job.components["marking_rule_hash"]
+                == row["rule"]
+                == compiled.rule.fingerprint
+                and {m["key"]: m["score"] for m in suggestion["marks"]}
+                == row["scores"]
+                == review["scores"]
+                and len(publication.record["stages"]) == 1
+                and publication.record["total"] == review["final"] == row["total"],
+                "锁定的试考答卷和逐项得分",
+            )
+    return dict(
+        seal=seal,
+        proof=decision["proof"],
+        receipt=dict(
+            protocol=ADMISSION,
+            contrast=check,
+            version=version,
+            worker=compiled.release["worker"],
+            release_hash=digest(compiled.release),
+            trials=trials,
+            at=trial_at,
+            risk_decision=decision,
+        ),
+    )
+
+
 def discriminate(lease, trials, contrast):
     """Only compare completed, locked trial submissions on the chosen point."""
     ensure(
@@ -589,8 +656,7 @@ def discriminate(lease, trials, contrast):
         "TRIAL_CONTRAST",
         f"第 {probe['question'][1:]} 问第 {probe['mark'][1:]} 个评分点满分 {check['maximum']} 分。"
         f"试考中参考答案得 {scores['reference']} 分，等义表达得 {scores['equivalent']} 分，"
-        f"关键误解得 {scores['mistake']} 分。前两份应在该点评满分，第三份应扣分。"
-        "请结合源码核对评分条件和试答表述，保留考点和分值，修订后重新验证。",
+        f"关键误解得 {scores['mistake']} 分。前两份应在该点评满分，第三份应扣分。",
     )
 
 

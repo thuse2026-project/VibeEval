@@ -143,6 +143,7 @@ export function ContrastReview({ proof, document }: { proof: Proof; document: No
   })) : [];
   return <section className="studio-review studio-facts">
     <h3>评分区分度 · 第 {pair.question.slice(1)} 问</h3>
+    {proof.risk_accepted && <p>考官已确认此项评分争议并保留本版，阅卷时请人工复核。</p>}
     <Text value={pair.anchor} />
     {target ? <p>目标评分点满分 {target.maximum} 分。原回答得 {result('reference')} 分，等义改写得 {result('equivalent')} 分，易错回答得 {result('mistake')} 分。</p> :
       <p>试考将只替换一处表述，检查正确的改写能否得分，关键误解能否被识别。</p>}

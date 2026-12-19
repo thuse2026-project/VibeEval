@@ -100,7 +100,8 @@ function Published({ item, returnTo, download, pending }: {
   const target = (paper ? composeUrl(draft!, 'mine') : bankUrl('mine', draft))
       + '&' + new URLSearchParams({ locate: item.proof?.question_version_id ?? '' });
   return <div className="studio-success">
-    <h3><WorkspaceIcon name="check" />已通过试考并入库</h3>
+    <h3><WorkspaceIcon name="check" />{item.proof?.risk_accepted ? '已确认评分风险并入库' : '已通过试考并入库'}</h3>
+    {item.proof?.risk_accepted && <p>已保留试考争议记录。阅卷时请复核对应评分点，详情见「验证与审核」。</p>}
     <p>已归档第 {item.revision} 版与本题评分规则。{paper ? '返回后选择加入，原组卷草稿保持不变。' : '可以在我的题库中查看并组卷。'}</p>
     <small>题目版本 · {short(item.proof?.question_version_id ?? '')}</small>
     <div className="studio-actions">
@@ -108,6 +109,32 @@ function Published({ item, returnTo, download, pending }: {
       <button disabled={pending} onClick={download}><WorkspaceIcon name="download" />下载题包</button>
     </div>
   </div>;
+}
+
+function TrialRisk({ item, run, disabled }: { item: Detail; run: Submit; disabled: boolean }) {
+  const [ack, setAck] = useState(false);
+  const risk = item.trial_risk;
+  const pair = item.proof?.verification?.contrast;
+  if (!risk || !pair) return null;
+  const scores = risk.scores;
+  return <section className="studio-recommend studio-risk" aria-label="试考评分风险">
+    <h3>评分风险 · 第 {pair.question.slice(1)} 问</h3>
+    <p>五份试考已完成。自动评分未能按预期区分以下回答，可能影响实际阅卷。</p>
+    <dl>{([['reference', '原回答', pair.before], ['equivalent', '等义改写', pair.equivalent],
+      ['mistake', '预设错误', pair.mistake]] as const).map(([key, label, value]) =>
+      <div key={key}><dt>{label} · {scores[key]} / {risk.maximum} 分</dt>
+        <dd dangerouslySetInnerHTML={renderMarkdown(value, true)} /></div>)}</dl>
+    <details><summary>查看评分点和审核依据</summary>
+      <div dangerouslySetInnerHTML={renderMarkdown(pair.anchor, true)} />
+      <p>{pair.basis}</p>{risk.reason && <p>评分模型的解释 · {risk.reason}</p>}
+    </details>
+    <p>可保留第 {item.revision} 版直接入库，阅卷时由考官复核此项。也可以暂不入库，继续交流。</p>
+    <label className="studio-consent"><input type="checkbox" checked={ack} disabled={disabled}
+      onChange={e => setAck(e.target.checked)} />我已核对评分争议，接受本版风险</label>
+    <button className="studio-primary" disabled={!ack || disabled} onClick={() => void run({
+      action: 'release', confirm: true, proof_hash: risk.proof, trial_risk_hash: risk.hash,
+    })}>保留第 {item.revision} 版并入库</button>
+  </section>;
 }
 
 function Completion({ item }: { item: Detail }) {
@@ -191,7 +218,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
     if (!lastExchange || current || last?.reply?.change) body.scrollTop = body.scrollHeight;
     else body.scrollTop += lastExchange.getBoundingClientRect().top - body.getBoundingClientRect().top - 8;
   }, [chat, showLast, last?.status, last?.id, last?.reply?.change, checking, current]);
-  const failed = item.job?.revision === item.revision && ['paused', 'failed', 'cancelled'].includes(item.job.status);
+  const failed = !item.trial_risk && item.job?.revision === item.revision && ['paused', 'failed', 'cancelled'].includes(item.job.status);
   const resume = failed && item.job?.can_resume ? item.job : undefined;
   const formatIssue = resume?.error_code === 'PROPOSAL_FORMAT' && resume.step.startsWith('reconcile');
   const exampleIssue = resume?.step === 'probe' || resume?.step.startsWith('examples');
@@ -359,7 +386,8 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
           <p>{proposalNeedsScope ? '当前编程题仅能保存方案。可补选可编辑的 Python 文件重新确认范围，或导出草稿转交本地 Agent。' : '已有命题目标。选择源码，检查可见文件后开始分析。'}</p>
           <button className="studio-primary" disabled={busy} onClick={revise}>选择源码与范围</button>
         </div>}
-      {canCompose && !resume && !repair && data.document && data.preliminary?.verdict === '通过' && <section className="studio-recommend">
+      {item.trial_risk && !current && <TrialRisk key={item.trial_risk.hash} item={item} run={run} disabled={!canCompose || busy || item.release_enabled === false} />}
+      {canCompose && !item.trial_risk && !resume && !repair && data.document && data.preliminary?.verdict === '通过' && <section className="studio-recommend">
         {item.stage === 'review' && item.proof?.question_version_id ? <>
           <h3><WorkspaceIcon name="check" />验证与独立审核通过</h3>
           {chat && !showLast && !checking && <Completion item={item} />}

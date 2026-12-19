@@ -285,8 +285,10 @@ class Lease:
                     or code == "TRIAL_CONTRAST"
                 )
             ):
-                # Retain the old proof for history, never for another click.
-                # A new validation and an explicit approval are required.
+                # An ordinary release must not silently retry a disputed trial.
+                # Only a separate acknowledgement bound to its results can resume it.
+                if code == "TRIAL_CONTRAST" and job.checkpoint.get("trials"):
+                    job.status = "paused"
                 draft.status = "draft"
             if feedback:
                 job.checkpoint = {**job.checkpoint, "feedback": feedback}

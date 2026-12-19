@@ -206,6 +206,12 @@
 .studio-history article[data-speaker=examiner] { border-color:var(--accent); }
 .studio :is(.studio-context,.studio-panel-body) > details > summary { color:var(--accent); }
 .studio-recommend { border-color:var(--accent); }
+.studio-risk { border-color:#c28325; line-height:1.6; }
+.studio .studio-risk dl { margin:8px 0; }
+.studio .studio-risk dl > div { padding:6px 0; gap:8px 16px; flex-wrap:wrap; }
+.studio-risk dt { font-weight:600; }
+.studio .studio-risk dd { margin:0; overflow-wrap:anywhere; }
+.studio-risk details { margin-bottom:12px; }
 .studio-recommend > p { margin-top:5px; }
 .studio-recovery { gap:20px; margin:16px 0 12px; }
 .studio-recommend > details { margin-top:10px; overflow-wrap:anywhere; }

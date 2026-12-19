@@ -1750,6 +1750,93 @@ class StudioTests(unittest.TestCase):
             )
             self.assertEqual(denied.status_code, 409)
 
+    def test_locked_score_dispute_requires_its_own_decision_without_new_revision(self):
+        _, lease, case = self.start_repairs()
+        self.complete_check(lease, case, "通过", [])
+        row = self.client.get(self.q).raise_for_status().json()
+        body = dict(
+            action="release",
+            revision=row["revision"],
+            proof_hash=row["proof"]["hash"],
+            confirm=True,
+        )
+
+        def post(**extra):
+            return self.client.post(
+                self.q + "/runs", json={**body, "request_key": key(), **extra}
+            )
+
+        with patch.object(records, "releases_enabled", return_value=True):
+            self.assertEqual(post(trial_risk_hash="0" * 64).status_code, 409)
+            post().raise_for_status()
+            publish = jobs.claim(self.factory)
+            contrast = dict(
+                criterion="q2.result",
+                maximum=20,
+                probe=row["proof"]["verification"]["contrast"],
+            )
+            trials = [
+                dict(
+                    sample=name,
+                    answers_hash=name,
+                    total=total,
+                    scores={"q2.result": points},
+                    locked=True,
+                    worker_completed=True,
+                    rule="rule",
+                    receipt=name,
+                    submission_id=name,
+                    suggestion_hash=name,
+                )
+                for name, total, points in zip(
+                    trial.TEXT_SAMPLES,
+                    [100, 20, 0, 100, 100],
+                    [20, 0, 0, 20, 20],
+                    strict=True,
+                )
+            ]
+            publish.save(trials=trials)
+            with self.assertRaises(jobs.Rejected) as exc:
+                trial.discriminate(publish, trials, contrast)
+            publish.fail(exc.exception.code, exc.exception.feedback, repair=True)
+            detail = self.client.get(self.q).raise_for_status().json()
+            risk = detail["trial_risk"]
+            self.assertEqual(detail["repair_limit"], 0)
+            self.assertEqual(detail["proof"]["hash"], body["proof_hash"])
+            self.assertEqual(detail["revision"], row["revision"])
+            self.assertIsNone(jobs.claim(self.factory))
+            for wrong in (
+                {},
+                {"trial_risk_hash": "0" * 64},
+                {"trial_risk_hash": risk["hash"], "proof_hash": "0" * 64},
+            ):
+                self.assertEqual(post(**wrong).status_code, 409)
+            self.assertEqual(
+                post(trial_risk_hash=risk["hash"], confirm=False).status_code, 422
+            )
+            self.assertEqual(
+                post(action="discuss", trial_risk_hash=risk["hash"]).status_code, 422
+            )
+            accepted = dict(trial_risk_hash=risk["hash"], request_key=key())
+            first = post(**accepted).raise_for_status().json()
+            self.assertEqual(
+                post(**accepted).raise_for_status().json()["id"], first["id"]
+            )
+            release = jobs.claim(self.factory)
+            self.assertEqual(
+                (release.action, release.revision), ("release", row["revision"])
+            )
+            self.assertEqual(
+                agent.inputs(release).checkpoint["risk_decision"]["hash"], risk["hash"]
+            )
+            release.fail("INTERRUPTED")
+            restored = self.client.get(self.q).raise_for_status().json()
+            self.assertEqual(restored["trial_risk"], risk)
+            self.assertEqual(restored["proof"]["trials"], trials)
+            self.assertEqual(post().status_code, 409)
+            post(trial_risk_hash=risk["hash"]).raise_for_status()
+            self.assertEqual(jobs.claim(self.factory).revision, row["revision"])
+
     def test_failed_trial_retains_scores_and_targets_only_the_disputed_criterion(self):
         _, lease, case = self.start_repairs()
         self.complete_check(lease, case, "通过", [])

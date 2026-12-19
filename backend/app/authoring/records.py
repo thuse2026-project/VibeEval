@@ -16,7 +16,7 @@ from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy import func, select
 
 from app.admin.authoring import owned_task
-from app.authoring import constraints, preflight, sources
+from app.authoring import certificate, constraints, preflight, sources
 from app.authoring.draft import KIND_NAMES, Draft, Strict, apply_coding_rules
 from app.authoring.opencode import MODELS, effort_suffix
 from app.authoring.skill import skill_digest
@@ -116,6 +116,7 @@ class Action(Strict):
     discussion_id: str | None = Field(None, pattern=r"^job_[0-9a-f]{32}$")
     decision_id: str | None = Field(None, pattern="^[0-9a-f]{64}$")
     proof_hash: str | None = Field(None, pattern="^[0-9a-f]{64}$")
+    trial_risk_hash: str | None = Field(None, pattern="^[0-9a-f]{64}$")
     confirm: bool = False
     auto_repair: bool = False
     require_checks: bool = False
@@ -535,6 +536,71 @@ def edit_feedback(evidence):
     return review
 
 
+def risk_source(db, draft, job):
+    """Re-open the original dispute after an interrupted confirmation."""
+    if (
+        job
+        and job.action == "release"
+        and job.status in ("failed", "paused", "cancelled")
+        and (job.revision, job.digest) == (draft.revision, draft.digest)
+        and (decision := job.checkpoint.get("risk_decision"))
+    ):
+        source = db.get(AuthoringRun, decision["source"])
+        return source if source and source.creator == job.creator else None
+    return job
+
+
+def trial_risk(draft, job, proof):
+    """Read only sealed trial results for the exact reviewed revision."""
+    if not (
+        job
+        and job.action == "release"
+        and job.error_code == "TRIAL_CONTRAST"
+        and job.status in ("failed", "paused")
+        and (job.task_id, job.item_key, job.revision, job.digest)
+        == (draft.task_id, draft.item_key, draft.revision, draft.digest)
+        and draft.kind in ("repository_understanding", "code_review")
+        and draft.status == "draft"
+        and proof
+        and proof.package
+        and proof.evidence_hash == digest(proof.evidence)
+        and proof.evidence_hash == job.checkpoint.get("proof_hash")
+        and proof.evidence.get("draft") == draft.digest
+        and proof.evidence["public"]["review"]["verdict"] == "通过"
+    ):
+        return None
+    trials = job.checkpoint.get("trials")
+    issue = job.checkpoint.get("contrast_failure") or {}
+    if certificate.contrast_outcome(trials, issue) != "disputed":
+        return None
+    if not all(
+        row.get("locked") is True
+        and row.get("worker_completed") is True
+        and all(
+            row.get(k)
+            for k in (
+                "rule",
+                "receipt",
+                "submission_id",
+                "suggestion_hash",
+                "answers_hash",
+            )
+        )
+        for row in trials
+    ):
+        return None
+    contrast = {k: issue[k] for k in ("criterion", "maximum", "digest")}
+    return dict(
+        source=job.id,
+        proof=proof.evidence_hash,
+        hash=certificate.risk_hash(job.id, proof.evidence_hash, trials, contrast),
+        criterion=issue["criterion"],
+        maximum=issue["maximum"],
+        scores={t["sample"]: t["scores"][issue["criterion"]] for t in trials},
+        reason=trials[-1].get("contrast_reason"),
+    )
+
+
 def technical_feedback(job):
     checkpoint = job.checkpoint
     if (
@@ -688,6 +754,7 @@ def enqueue(db, owner, task, key, body):
             "require_checks",
             "discussion_id",
             "review_scope",
+            "trial_risk_hash",
         )
         if not getattr(body, name)
     }
@@ -713,6 +780,14 @@ def enqueue(db, owner, task, key, body):
     check(sources.visible_text(body.message), "请移除对话中的凭据", 422)
     job_id = "job_" + uuid4().hex
     action = body.action
+    risk_decision = None
+    confirmed_at = int(time.time()) if body.confirm else None
+    if body.trial_risk_hash:
+        check(
+            action == "release" and body.confirm and not body.resume_id,
+            "请单独确认当前试考评分风险",
+            422,
+        )
     message = body.message
     replacement = None
     suggestion = None
@@ -1113,8 +1188,23 @@ def enqueue(db, owner, task, key, body):
         draft.status = "draft"
     elif action == "release":
         proof = proof_for(db, draft, "validation")
+        if body.trial_risk_hash:
+            risk = trial_risk(draft, risk_source(db, draft, previous), proof)
+            check(
+                risk
+                and risk["hash"] == body.trial_risk_hash
+                and previous.creator == owner,
+                "试考记录已变化，请刷新并重新核对评分风险",
+            )
+            risk_decision = dict(
+                source=risk["source"],
+                proof=risk["proof"],
+                hash=risk["hash"],
+                examiner=owner,
+                at=confirmed_at,
+            )
         check(
-            draft.status == "review"
+            (draft.status == "review" or risk_decision)
             and proof
             and body.confirm
             and body.proof_hash == proof.evidence_hash,
@@ -1150,7 +1240,8 @@ def enqueue(db, owner, task, key, body):
                 and data.get("document")
             ),
             proof_hash=body.proof_hash,
-            confirmed_at=int(time.time()) if body.confirm else None,
+            confirmed_at=confirmed_at,
+            **({"risk_decision": risk_decision} if risk_decision else {}),
         ),
     )
 
@@ -1398,7 +1489,11 @@ def list_item(row, run=None):
         and run.revision == row.revision
         and run.status in ("failed", "cancelled", "paused")
     ):
-        status = "failed" if run.status == "failed" else "paused"
+        status = (
+            "review"
+            if run.error_code == "TRIAL_CONTRAST" and run.checkpoint.get("trials")
+            else ("failed" if run.status == "failed" else "paused")
+        )
     return dict(
         task_id=row.task_id,
         item_key=row.item_key,
@@ -1584,7 +1679,14 @@ def current(db, draft):
         result["pending_review"] = dict(
             revision=latest.revision, issues=carried["issues"]
         )
-    if draft.status in ("published", "review", "blocked"):
+    source = risk_source(db, draft, latest)
+    if source and source.error_code == "TRIAL_CONTRAST":
+        risk = trial_risk(draft, source, proof_for(db, draft, "validation"))
+        if risk:
+            result["trial_risk"] = risk
+            result["repair_limit"] = 0
+            result["feedback"] = None
+    if draft.status in ("published", "review", "blocked") or result.get("trial_risk"):
         proof = proof_for(
             db, draft, "publication" if draft.status == "published" else "validation"
         )
@@ -1594,6 +1696,11 @@ def current(db, draft):
             result["proof"] = dict(
                 hash=proof.evidence_hash, **proof.evidence.get("public", {})
             )
+            if result.get("trial_risk"):
+                result["proof"]["trials"] = source.checkpoint["trials"]
+                result["proof"]["trial_contrast"] = {
+                    k: result["trial_risk"][k] for k in ("maximum", "criterion")
+                }
             # Preserve the original seal. Only expose the independent source
             # evidence, never relay/session metadata or a model transcript.
             observed = result["proof"].get("behavior", {}).get("mode") == "observations"

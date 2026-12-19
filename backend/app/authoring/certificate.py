@@ -11,29 +11,57 @@ ADMISSION = "evidence-trial-1"
 TEXT_SAMPLES = ("reference", "partial", "blank", "equivalent", "mistake")
 
 
-def distinguished(trials, contrast):
-    """A whole-paper score difference cannot substitute for the selected criterion."""
+def contrast_outcome(trials, contrast):
+    """Only a disagreement on a complete, otherwise valid trial can be acknowledged."""
     try:
         if (
             not contrast["digest"]
             or tuple(t["sample"] for t in trials) != TEXT_SAMPLES
             or len({t["answers_hash"] for t in trials}) != len(TEXT_SAMPLES)
         ):
-            return False
+            return None
         target = contrast["criterion"]
         maximum = contrast["maximum"]
         ref, part, empty, positive, negative = trials
         scores = [t["scores"][target] for t in trials]
-        return (
-            all(type(s) in (float, int) and 0 <= s <= maximum for s in scores)
+        if not (
+            type(maximum) in (float, int)
+            and 0 < maximum <= 100
+            and all(type(s) in (float, int) and 0 <= s <= maximum for s in scores)
+            and all(
+                type(t["total"]) in (float, int) and 0 <= t["total"] <= 100
+                for t in trials
+            )
             and 80 <= ref["total"] <= 100
             and 80 <= positive["total"] <= 100
             and ref["total"] > part["total"] > empty["total"] == 0
-            and scores[0] == scores[3] == maximum > scores[4]
             and scores[2] == 0
+        ):
+            return None
+        return (
+            "distinct" if scores[0] == scores[3] == maximum > scores[4] else "disputed"
         )
     except (KeyError, ValueError, TypeError, IndexError):
+        return None
+
+
+def distinguished(trials, contrast):
+    return contrast_outcome(trials, contrast) == "distinct"
+
+
+def risk_hash(source, proof, trials, contrast):
+    return digest(["trial-risk-v1", source, proof, trials, contrast])
+
+
+def accepted_risk(receipt):
+    decision = receipt.get("risk_decision")
+    if not isinstance(decision, dict):
         return False
+    return all(
+        decision.get(k) for k in ("source", "proof", "examiner", "at")
+    ) and decision.get("hash") == risk_hash(
+        decision["source"], decision["proof"], receipt["trials"], receipt["contrast"]
+    )
 
 
 def binding_hash(row):
@@ -77,8 +105,15 @@ def compatible(archive, receipt):
             return False
         if not coding:
             expected = list(TEXT_SAMPLES)
-            if not distinguished(trials, receipt.get("contrast")):
+            outcome = contrast_outcome(trials, receipt.get("contrast"))
+            if outcome is None or (
+                outcome == "disputed" and not accepted_risk(receipt)
+            ):
                 return False
+            if outcome == "distinct" and "risk_decision" in receipt:
+                return False
+    if "risk_decision" in receipt and (coding or "protocol" not in receipt):
+        return False
     return (
         [t.get("sample") for t in trials if isinstance(t, dict)] == expected
         and len(trials) == len(expected)
@@ -104,7 +139,7 @@ def certified(db, resources, archive):
     ):
         return True
     rows = db.execute(
-        select(AuthoringRelease, AuthoringProof)
+        select(AuthoringRelease, AuthoringProof, AuthoringRun)
         .join(AuthoringProof, AuthoringProof.job_id == AuthoringRelease.job_id)
         .join(AuthoringRun, AuthoringRun.id == AuthoringRelease.job_id)
         .where(
@@ -119,7 +154,17 @@ def certified(db, resources, archive):
             AuthoringRelease.item_key == AuthoringRun.item_key,
         )
     )
-    for publication, proof in rows:
+    for publication, proof, job in rows:
+        decision = publication.receipt.get("risk_decision")
+        if decision is not None and (
+            not isinstance(decision, dict)
+            or decision != job.checkpoint.get("risk_decision")
+            or decision.get("proof") != proof.evidence.get("validation_hash")
+            or decision.get("examiner") != job.creator
+            or decision.get("examiner") != proof.evidence.get("approved_by")
+            or decision.get("at") != proof.evidence.get("approved_at")
+        ):
+            continue
         if (
             digest(proof.evidence) == proof.evidence_hash
             and proof.evidence.get("binding_hash") == seal
