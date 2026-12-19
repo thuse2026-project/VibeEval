@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from app.admin.authoring_package import TYPE_FIELDS
+from app.authoring.native import PythonCase, scenario
 from app.exam_flow.types import QuestionKind
 from app.grading.python_scenarios import Plan, Scenario
 from app.stage_resources.types import safe_path
@@ -17,7 +18,7 @@ Key = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,47}$")]
 # Compile recursive JSON under the execution models' own configuration.
 # The enclosing document trims human prose. Applying that rule to arguments,
 # object keys or expected values can change the program being tested.
-LiteralScenario = Annotated[Scenario, BeforeValidator(Scenario.model_validate)]
+LiteralScenario = Annotated[Scenario | PythonCase, BeforeValidator(scenario)]
 LiteralPlan = Annotated[Plan, BeforeValidator(Plan.model_validate)]
 
 KIND_NAMES = {
@@ -215,7 +216,7 @@ def apply_coding_rules(doc):
         source="默认",
         value=(
             f"客观测试共 {len(plan.criteria)} 项 70 分，公开 {len(visible)} 项计 {total} 分，"
-            f"非公开 {len(plan.criteria)-len(visible)} 项计 {70-total} 分。逐项判据、预期及权重见私有测试表。{cap}"
+            f"非公开 {len(plan.criteria) - len(visible)} 项计 {70 - total} 分。逐项判据、预期及权重见私有测试表。{cap}"
             "冻结问答每问 10 分，具体给分条件和源码依据见对应私有评分项。本人证据由评分时核对操作记录或冻结文件。"
             "过程 10 分，方向选择 3 分、独立判断 4 分、验证反馈 3 分。仅在编程阶段提供公开用例，私有测试、评分依据与参考实现不下发。"
         ),

@@ -41,7 +41,7 @@ export type Discussion = {
 export type Mark = { key: string; points: number; anchor: string; refs: string[]; evidence_required: boolean };
 export type Question = {
   title: string; body: string; marks: Mark[]; reference: string; sample?: string;
-  checks: { key: string; name: string; steps: unknown[]; expected: unknown[] }[];
+  checks: { key: string; name: string; steps?: unknown[]; python?: string; expected: unknown[] }[];
   findings?: Record<string, string>[];
 };
 export type Document = {

@@ -234,7 +234,7 @@ def compile_draft(draft, repository, commit, spec, files, *, control_hashes):
         "objective_sha256": objective.get("fingerprint"),
         "worker": worker_contract(draft.coding),
         "observation_driver": (
-            sha(python_scenarios.DRIVER.encode())
+            sha(observation_driver(draft).encode())
             if any(q.checks for q in draft.questions)
             else None
         ),
@@ -390,3 +390,11 @@ def pack(compiled, task, item, review):
         raw = output.read_bytes()
         read_package(raw)
         return raw
+
+
+def observation_driver(draft):
+    from app.authoring.native import DRIVER, PythonCase
+
+    if any(isinstance(c, PythonCase) for q in draft.questions for c in q.checks):
+        return python_scenarios.DRIVER + DRIVER
+    return python_scenarios.DRIVER

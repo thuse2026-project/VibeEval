@@ -162,7 +162,7 @@ function UnresolvedChecks({ item }: { item: Detail }) {
           <dt>固定源码实测</dt><dd><code>{outputs(row.actual)}</code></dd>
           <dt>独立环境复跑</dt><dd><code>{outputs(row.repeated)}</code></dd>
         </dl>
-        <details><summary>查看用例</summary><pre>{pretty(test.steps)}</pre></details>
+        <details><summary>{test.python ? '查看 Python 验证代码' : '查看用例'}</summary><pre>{test.python ?? pretty(test.steps)}</pre></details>
       </details>;
     })}
   </section>;
@@ -226,7 +226,7 @@ function Evidence({ proof, content, index, select }: { proof: Proof; content: Co
               <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(reference.basis, true)} />
               <code>{reference.citation.path} · L{reference.citation.start}–{reference.citation.end}</code>
               <details><summary>查看源码摘录和用例</summary><pre>{reference.citation.quote}</pre>
-                <pre>{pretty(test?.steps)}</pre></details>
+                <pre>{test?.python ?? pretty(test?.steps)}</pre></details>
             </>}
             {correction && <small>两次实测输出一致</small>}
             {correction && <details><summary>查看初次推演的分歧</summary>

@@ -414,6 +414,27 @@ def verify(material, doc, evidence):
         behavior = evidence["behavior"]
         public = evidence["public"]
         review = public["review"]
+        from app.authoring import native
+        from app.authoring.images import files_hash
+
+        for q in doc.questions:
+            for case in q.checks:
+                if isinstance(case, native.PythonCase):
+                    row = next(
+                        (
+                            r
+                            for r in behavior["results"]["checks"]
+                            if r["key"] == case.key
+                        ),
+                        None,
+                    )
+                    if (
+                        not row
+                        or row.get("source") != digest(files_hash(material.files))
+                        or row.get("visits") != behavior["execution"].get(case.key)
+                    ):
+                        raise ValueError("Python 实测证据与当前源码或复测记录不符")
+                    native.check_visits(case, material.files, row["visits"])
         context = context_hash(material.source, data["skill"])
         answers = checked_read(
             proof["solve"],

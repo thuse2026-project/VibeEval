@@ -231,8 +231,19 @@ def checked(case, files, report, expected):
 
 
 def collect(checks, report, files, image, docker_url, guard):
+    from app.authoring import native
+
     witness = {}
     for case, expected, _ in verification.measured(checks, report):
+        if isinstance(case, native.PythonCase):
+            first = next(r for r in report["checks"] if r["key"] == case.key)
+            repeat = verification.observations(
+                [case], files, image, docker_url, guard=guard
+            )["checks"][0]
+            if scenarios.encode(first) != scenarios.encode(repeat):
+                raise ValueError("原生 Python 复测结果或执行路径发生变化")
+            witness[case.key] = repeat["visits"]
+            continue
         guard()
         case.check_modules(files)
         steps = [step.model_dump() for step in case.steps]

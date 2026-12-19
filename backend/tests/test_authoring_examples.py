@@ -174,7 +174,7 @@ class PreparedTests(unittest.TestCase):
         self.assertEqual(prepared["cases"]["q2"][0]["expected"], [dict(value=4)])
         doc = Mock(
             questions=[
-                Mock(checks=[examples.Scenario.model_validate(r["checks"][0])])
+                Mock(checks=[examples.scenario(r["checks"][0])])
                 for r in draft["questions"]
             ]
         )
@@ -250,7 +250,7 @@ class PreparedTests(unittest.TestCase):
         partial = error.apply(previous, {"q2": self.row["q2"]})
         self.assertEqual(partial, self.row)
         self.assertEqual(set(previous), {"q1"})
-        self.assertIn("一次交齐 2 个数组", error.instruction())
+        self.assertIn("一次交齐全部编号", error.instruction())
         self.assertIn('"q3"', error.instruction())
         self.assertNotIn('"q1"', error.instruction())
         for wrong in ({"q1": []}, {"q4": []}, {}):
@@ -279,7 +279,8 @@ class PreparedTests(unittest.TestCase):
     def test_resume_only_requests_missing_examples_and_reprobes_saved_operations(self):
         with self.assertRaises(Parts) as failure:
             self.prepare({"q1": self.row["q1"]}, [[{"value": 4}]])
-        self.assertIn("操作数组", failure.exception.instruction())
+        self.assertIn("python", failure.exception.instruction())
+        self.assertIn("expected", failure.exception.instruction())
         saved = self.agent.lease.save.call_args.kwargs["partial_examples"]
         self.assertEqual(set(saved["rows"]), {"q1"})
         self.agent.inputs.checkpoint["prior_partial_examples"] = saved
@@ -510,7 +511,8 @@ class PreparedTests(unittest.TestCase):
             )
         prompt = examples.request(self.data, [1])
         self.assertNotIn("module.", prompt)
-        self.assertIn("以 items. 开头", prompt)
+        self.assertIn("唯一可用的仓库模块为 items", prompt)
+        self.assertIn("Python 3.12", prompt)
 
     def test_verification_option_is_not_a_topic_edit_even_after_old_acknowledgement(
         self,

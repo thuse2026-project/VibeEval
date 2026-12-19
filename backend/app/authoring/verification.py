@@ -3,7 +3,7 @@
 import json
 import re
 
-from app.authoring import sources
+from app.authoring import native, sources
 from app.authoring.images import files_hash, validate_files
 from app.exam_flow.types import digest
 from app.grading import datasette
@@ -25,15 +25,56 @@ def observations(checks, files, image, docker_url, *, guard=lambda: None):
     rows = []
     for case in checks:
         guard()
-        steps = [step.model_dump() for step in case.steps]
+        python = isinstance(case, native.PythonCase)
+        args = (
+            {
+                "python": case.python,
+                "paths": {"/workspace/" + p: p for p in files if p.endswith(".py")},
+            }
+            if python
+            else {"steps": [step.model_dump() for step in case.steps]}
+        )
         result = datasette.evaluate(
             [dict(path=k, content=v) for k, v in files.items()],
             {"baseline": files, "writable": []},
             image,
             docker_url,
-            runner=lambda channel: channel.call("observe", "claim", steps=steps),
-            worker=scenarios.DRIVER,
+            runner=lambda channel: channel.call("observe", "claim", **args),
+            worker=native.DRIVER if python else scenarios.DRIVER,
         )
+        proof = {}
+        if python and isinstance(result, dict):
+            if set(result) == {"setup_error", "line"}:
+                error = result["setup_error"]
+                if (
+                    not isinstance(error, str)
+                    or not re.fullmatch(scenarios.NAME, error)
+                    or type(result["line"]) is not int
+                ):
+                    raise ValueError("无效的运行报告")
+                line = result["line"]
+                lines = case.python.splitlines()
+                expr = lines[line - 1][:120] if 1 <= line <= len(lines) else ""
+                raise InvalidCheck(
+                    f"{case.key} Python 第 {line} 行 {error}（{expr}）。检查实际类型，预期异常放在 print 内，写入可用 print(operator.setitem(obj,key,value))。"
+                )
+            if "visits" in result:
+                visits = result.pop("visits")
+                try:
+                    native.check_visits(case, files, visits)
+                except ValueError as exc:
+                    raise InvalidCheck(str(exc)) from None
+                proof = dict(
+                    visits=visits,
+                    driver=digest(native.DRIVER),
+                    source=digest(files_hash(files)),
+                )
+                if not isinstance(result.get("observations"), list) or len(
+                    result["observations"]
+                ) != len(case.expected):
+                    raise InvalidCheck("原生 Python 输出数量不符")
+            elif "observations" in result:
+                raise InvalidCheck("缺少原生 Python 运行证据")
         if isinstance(result, dict) and set(result) == {"setup_error"}:
             name = result["setup_error"]
             if not isinstance(name, str) or not re.fullmatch(scenarios.NAME, name):
@@ -51,6 +92,7 @@ def observations(checks, files, image, docker_url, *, guard=lambda: None):
         rows.append(
             dict(
                 key=case.key,
+                **proof,
                 plan=digest(case.model_dump()),
                 actual=result["observations"],
                 matches=scenarios.encode(result)
@@ -74,7 +116,15 @@ def measured(checks, report):
         actual = row.get("actual")
         expected_matches = scenarios.encode(actual) == scenarios.encode(check.expected)
         if (
-            row.get("plan") != digest(check.model_dump())
+            (
+                isinstance(check, native.PythonCase)
+                and (
+                    row.get("driver") != digest(native.DRIVER)
+                    or not row.get("visits")
+                    or not row.get("source")
+                )
+            )
+            or row.get("plan") != digest(check.model_dump())
             or not isinstance(actual, list)
             or len(actual) != len(check.expected)
             or any(
@@ -192,7 +242,7 @@ def revision_issues(doc, report, predictions, *, before_blind=False):
             dict(
                 question=number,
                 key=case.key,
-                steps=digest(case.model_dump()["steps"]),
+                steps=digest(native.program(case.model_dump())),
                 observed=digest(actual),
                 # Only short, safe values can be offered for an explicit scoped repair.
                 replacement=(
@@ -226,7 +276,7 @@ def require_correction(document, issues, question):
         if question and question != number:
             continue
         checks = document["questions"][number - 1]["checks"]
-        same = [c for c in checks if digest(c["steps"]) == issue["steps"]]
+        same = [c for c in checks if digest(native.program(c)) == issue["steps"]]
         if not same and not any(c["key"] == issue["key"] for c in checks):
             raise ValueError(
                 f"第 {number} 问不能删去有分歧的检查 {issue['key']}。调整操作时请沿用原检查编号。"

@@ -8,7 +8,8 @@ import ast
 import re
 
 from app.authoring import call_notation
-from app.grading.python_scenarios import Scenario, encode
+from app.authoring.native import PythonCase, scenario
+from app.grading.python_scenarios import encode
 
 
 def input_conflicts(doc):
@@ -102,6 +103,8 @@ def strings(case, outputs):
 
 def _calls(case):
     """Link a saved result to its input and the source of any observed argument."""
+    if isinstance(case, PythonCase):
+        return
     observed = strings(case, case.expected)
     stored = {s.store: s for s in case.steps if s.store}
     steps = (step for step in case.steps if not step.store)
@@ -145,7 +148,7 @@ def marking_conflict(question):
     calls = [
         (case.key, *row)
         for raw in question.get("checks", [])
-        for case in [Scenario.model_validate(raw)]
+        for case in [scenario(raw)]
         for row in _calls(case)
     ]
     for mark in question.get("marks", []):
@@ -182,7 +185,7 @@ def marking_conflict(question):
                     ):
                         return (
                             f"评分项 {mark['key']} 使用了处理前的输入。"
-                            f"{key} 输出 {idx} 对应调用的第 {i+1} 个参数是上一步得到的 {inputs[i]!r}。"
+                            f"{key} 输出 {idx} 对应调用的第 {i + 1} 个参数是上一步得到的 {inputs[i]!r}。"
                             "按实际赋值核对题面、参考答案、试考作答与判分依据。"
                         )
     return None
@@ -246,13 +249,13 @@ def _wrong_substitution(text, lines, traces):
         if actual != after or not 2 <= n <= len(lines):
             continue
         assignment = re.compile(
-            rf"""^\s*{re.escape(row['parameter'])}\s*=\s*re\.sub\(\s*r(["'])([^"']+)\1\s*,"""
+            rf"""^\s*{re.escape(row["parameter"])}\s*=\s*re\.sub\(\s*r(["'])([^"']+)\1\s*,"""
         )
         earlier = assignment.match(lines[n - 2])
         changed = assignment.match(lines[n - 1])
         if earlier and changed and pattern == earlier[2] and pattern != changed[2]:
             return (
-                f"实测 {before!r} 在第 {n} 行才变成 {after!r}，说明引用的是第 {n-1} 行的模式。"
+                f"实测 {before!r} 在第 {n} 行才变成 {after!r}，说明引用的是第 {n - 1} 行的模式。"
                 "请依据实际生效的赋值核对题面、答案、试答和评分。"
             )
     return None
@@ -411,7 +414,7 @@ def literal_contradiction(text):
             return f"{word!r} 不以 {suffix!r} 结尾，不能说该字面量结尾规则匹配。请核实真正生效的条件。"
     for a, b, first, second in _PAIR_CLAIM.findall(text):
         if first[0] <= a <= first[2] and second[0] <= b <= second[2]:
-            return f"{a+b!r} 本身符合 [{first}][{second}]。请区分局部条件和整条规则，不猜测失败原因。"
+            return f"{a + b!r} 本身符合 [{first}][{second}]。请区分局部条件和整条规则，不猜测失败原因。"
     return None
 
 

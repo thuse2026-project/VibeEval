@@ -155,6 +155,10 @@ DRIVER = scenarios.OBSERVE + _TRACE + scenarios.DRIVER.removeprefix(scenarios.OB
 
 
 def eligible(case):
+    from app.authoring.native import PythonCase
+
+    if isinstance(case, PythonCase):
+        return False
     return any(
         "." in step.target
         and not step.target.startswith("$")

@@ -3,7 +3,7 @@
 import re
 from copy import deepcopy
 
-from app.authoring import alignment, constraints, examples, prompts, transitions
+from app.authoring import alignment, constraints, examples, native, prompts, transitions
 from app.authoring.corrections import Parts, RevisionParts
 from app.authoring.draft import Draft, Question
 from app.exam_flow.types import digest
@@ -80,7 +80,7 @@ def required_examples(data, draft, targets):
     if not conflicts:
         return replace
     calls = {
-        f"q{i}": digest([step.model_dump() for step in q.checks[0].steps])
+        f"q{i}": digest(native.program(q.checks[0].model_dump()))
         for i, q in enumerate(draft.questions, 1)
         if len(q.checks) == 1
     }
@@ -103,7 +103,7 @@ def required_examples(data, draft, targets):
 def request(data, feedback, question):
     current = editable_document(data, question)
     # Keep the read-only display out of the editable representation. The
-    # initial example designer and the editor share a single call notation.
+    # editor receives the same Python expressions as the independent reader.
     draft = Draft.model_validate(current)
     calls = {}
     for i, q in enumerate(draft.questions, 1):
@@ -181,7 +181,7 @@ qN 可单独交 refs（已有评分键到引用数组的映射），或交完整
 多问修订的结构为 {"q2":{"reference":"完整内容","sample":"完整内容"},"q3":{"reference":"完整内容"}}。正则或代码中的反斜杠一律转义为双反斜杠。只写有实际变动的字段。
 replace_examples 列出的每一问都必须更换操作，原检查违反考官约束，不能沿用。其他问仅当输入或行为本身有误、不能体现已确认的考点时才更换检查。
 确需替换操作时，必须在该问同时提交完整的 body、reference、marks、sample 或 findings 和 examples 数组。
-examples 直接提交操作数组，如 "examples":[{"call":"模块.函数('示例')","expect":1}]。按真实仓库模块写调用，预期值填 JSON 值，异常用 raises 替代 expect，保存中间结果用 let 替代 expect。禁止提交 checks、operations、print 或注释。减少输入数也须提交新 examples。
+examples 交原生 Python，如 "examples":[{"python":"from real_module import transform\\nprint(transform(1))","expected":[{"value":2}]}]。用实际仓库完整模块名，每次顶层 print 只观测一个源自仓库的值，异常预期写 {"raised":"异常类名"}，平台捕获后继续。不得提交 checks、operations 或输出常量。减少输入数也须提交新 examples。
 输出单个变更 JSON 对象，禁止输出 questions 数组。C1、C2、C4 和仓库理解 U2、U3 由平台维护。
 """
         + prompts.json_text(packet)
@@ -212,7 +212,7 @@ def change_question(data, files, number, old, patch):
     if not isinstance(patch, dict) or not patch or "checks" in patch:
         raise ValueError(
             "checks 是只读展示，不能提交。若输入改变请同时提交 body、reference、marks、"
-            'sample 或 findings 及 "examples":[{"call":"模块.函数(1)","expect":2}]。不写 print。'
+            "sample 或 findings 及含 python、expected 的 examples 数组。"
         )
     if "refs" in patch:
         refs = patch.pop("refs")
@@ -374,7 +374,7 @@ def missing_literals(old, new):
     inputs = [
         step["args"][0]
         for c in old["checks"]
-        for step in c["steps"]
+        for step in c.get("steps", [])
         if step.get("args") and "." in step["target"]
     ]
     outputs = [item.get("value") for c in old["checks"] for item in c["expected"]]
