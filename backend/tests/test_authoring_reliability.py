@@ -1054,6 +1054,44 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(Parts):
             revisions.reviewed_patch(self.data, self.files, changed, 2, feedback)
 
+    def test_new_citation_names_cannot_count_as_substantive_revisions(self):
+        current = self.data["document"]
+        same = deepcopy(current["sources"]["src"])
+        duplicate = dict(sources=dict(r_old=same), q2=dict(refs={"result": ["r_old"]}))
+        unchanged = deepcopy(self.data)
+        with self.assertRaisesRegex(ValueError, "没有变更|没有实质变更"):
+            revisions.reviewed_patch(
+                self.data,
+                self.files,
+                duplicate,
+                2,
+                dict(issues=["第 2 问缺少计算所依据的语句"]),
+            )
+        other = dict(path="maths.py", start=2, end=2)
+        patch = dict(
+            sources=dict(r_old=same, r_new=other, r_copy=other),
+            q2=dict(
+                refs={"result": ["src", "r_old", "r_new", "r_copy"]},
+                reference="修订后的说明",
+            ),
+        )
+        result, _ = revisions.apply(self.data, self.files, patch, 2)
+        self.assertEqual(self.data, unchanged)
+        self.assertEqual(result["questions"][1]["marks"][0]["refs"], ["src", "r_copy"])
+        self.assertEqual(set(result["sources"]), {"src", "r_copy"})
+        self.assertEqual(result["questions"][0], current["questions"][0])
+        with self.assertRaisesRegex(ValueError, "新增源码范围"):
+            revisions.apply(
+                self.data,
+                self.files,
+                dict(sources=duplicate["sources"], q2=dict(reference="新说明")),
+                2,
+            )
+        invalid = deepcopy(patch)
+        invalid["sources"]["r_copy"] = {**other, "quote": "not present"}
+        with self.assertRaises(Parts):
+            revisions.apply(self.data, self.files, invalid, 2)
+
     def test_echoed_operations_and_citation_alias_preserve_exact_meaning(self):
         original = self.data["document"]["questions"][1]
         echo = revisions.displayed_checks(self.doc.questions[1])

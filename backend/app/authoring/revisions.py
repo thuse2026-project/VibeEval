@@ -407,6 +407,31 @@ def _new_source_ids(extra, changes, occupied):
     return {aliases.get(k, k): v for k, v in extra.items()}
 
 
+def reuse_sources(draft, additions):
+    """Only a *new* ID with the exact same verified excerpt can be folded.
+
+    Keep older IDs stable for untouched marks and historical receipts. A
+    different span or quotation may support a different part of an argument.
+    """
+    known = {}
+    aliases = {}
+    for key in sorted(draft.sources, key=lambda k: (k in additions, k)):
+        source = draft.sources[key]
+        identity = (source.path, source.start, source.end, source.quote)
+        canonical = known.setdefault(identity, key)
+        if canonical != key and key in additions:
+            aliases[key] = canonical
+    if not aliases:
+        return draft
+    for key in aliases:
+        del draft.sources[key]
+    marks = [mark for q in draft.questions for mark in q.marks]
+    for entry in [*draft.fields.values(), *marks]:
+        if any(key in aliases for key in entry.refs):
+            entry.refs = list(dict.fromkeys(aliases.get(k, k) for k in entry.refs))
+    return Draft.model_validate(draft.model_dump(mode="json"))
+
+
 def apply(data, files, row, question, *, allow_retained=False):
     before = data["document"]
     doc = editable_document(data, question)
@@ -456,6 +481,7 @@ def apply(data, files, row, question, *, allow_retained=False):
     used.update(r for f in draft.fields.values() for r in f.refs)
     if set(extra) - used:
         raise ValueError("新增源码范围必须用于本次修订的源码依据")
+    draft = reuse_sources(draft, extra)
     result = prompts.finish(data, files, draft, data["variants"])
     if digest(before) == digest(result[0]) and not allow_retained:
         raise ValueError("没有变更，请按核实后的实际问题修订")
