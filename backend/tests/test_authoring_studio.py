@@ -1868,8 +1868,19 @@ class StudioTests(unittest.TestCase):
         _, lease, case = self.start_repairs()
         self.complete_check(lease, case, "通过", [])
         before = self.client.get(self.q).json()
-        plain = self.discussion("解释一下第二问")
+        plain = self.discussion("解释一下第二问如何给分")
         self.assertEqual(plain["reply"]["answer"], "根据输入加一")
+        original = before["content"]["document"]["questions"][1]["marks"]
+        self.assertEqual(
+            plain["rubric"],
+            {
+                "question": 2,
+                "marks": [
+                    {"points": m["points"], "anchor": m["anchor"]} for m in original
+                ],
+            },
+        )
+        self.assertIsNone(plain["reply"]["question"])
         apply = dict(
             action="draft",
             revision=4,
@@ -1919,6 +1930,7 @@ class StudioTests(unittest.TestCase):
         now = self.client.get(self.q).json()
         self.assertNotIn("proof", now)
         self.assertFalse(now["discussions"][-1]["current"])
+        self.assertEqual(now["discussions"][0]["rubric"], plain["rubric"])
         self.assertEqual(now["requirements"][-1], "保持其余问题")
         self.assertEqual(now["content"]["decision"]["suggestion"], change["change"])
         next_job = jobs.claim(self.factory)

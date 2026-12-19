@@ -35,6 +35,7 @@ export type Proposal = {
 export type Discussion = {
   id: string; revision: number; current: boolean; status: string; created_at: number; error_code?: string | null;
   message: string; mode: 'plan' | 'discuss'; proposal?: Proposal;
+  rubric?: { question: number; marks: Pick<Mark, 'points' | 'anchor'>[] };
   reply?: { answer: string; refs: string[]; change?: string | null; question?: number | null };
 };
 export type Mark = { key: string; points: number; anchor: string; refs: string[]; evidence_required: boolean };

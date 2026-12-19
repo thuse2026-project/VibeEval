@@ -9,7 +9,7 @@ from copy import deepcopy
 from pydantic import Field, model_validator
 
 from app.authoring import prompts, records, sources
-from app.authoring.constraints import discussion_target
+from app.authoring.constraints import discussion_target, rubric_target
 from app.authoring.constraints import scoped_target as explicit_target
 from app.authoring.draft import Detail, Key, Strict
 from app.db.models import AuthoringRun
@@ -171,7 +171,7 @@ def focus(packet):
     Do not repeatedly send unrelated test runs, solutions and rubrics. Case
     identifiers are opaque, so derive ownership from the immutable document.
     """
-    target = discussion_target(packet["message"])
+    target = discussion_target(packet["message"]) or rubric_target(packet["message"])
     doc = packet["document"]
     if (
         not target
@@ -258,6 +258,8 @@ interruption 是本版最近一次未完成的操作。问到进度时用考官�
 明确区分草稿预期、独立预测、固定源码运行结果和审核意见。证据不足要指出。
 document 中 expected 是本版草稿预期。behavior.results.checks[].actual 为固定源码实测。rechecked_cases 是初次盲推与实测有分歧、重新核验过的用例，原预测在工作台的验证与审核中查看，不猜测旧值。
 question_checks 是逐问审核者的判断和评分依据。isolated_trials 仅指入库时的隔离试考，不能当成实际考生成绩。没有相应证据时不要宣称试考或入库已通过。
+询问如何给分时，逐项依据本版同一小问 marks 的 anchor 和 points，区分结论、不同理由、未交代的信息。只解释每项实际要求，不用源码或参考答案增设门槛。
+对假设中的单个错误，指出哪条原文直接涉及它，明确不受影响的独立评分点。不要跨项重复扣分。未给完整作答时说明尚不能判断的部分，不推断遗漏，不报确定总分。不要把讨论意见说成已判分或已修改。
 普通咨询、质疑和假设讨论只解释，change 和 question 均为 null。明确希望修订时，在 change 中提供一条
 可单独确认执行的具体改稿要求（保留用户的限定，含需同步修改的评分与核验），仅改一问必须用 question 指定题号，
 整题调整用 null。原话中明确的数量、值、分配和排除项必须严格保留，不得扩大成备选范围。建议只说明必要变更。
@@ -274,6 +276,16 @@ question_checks 是逐问审核者的判断和评分依据。isolated_trials 仅
             lambda row: {doc["sources"][ref]["path"] for ref in row["refs"]},
         )
         turn["reply"] = result
+        # Keep a copy from this exact revision, outside the model's response.
+        # Later edits must not change the authority behind an old explanation.
+        target = rubric_target(turn["message"])
+        if target and target <= len(doc["questions"]):
+            marks = doc["questions"][target - 1]["marks"]
+            if marks:
+                turn["rubric"] = dict(
+                    question=target,
+                    marks=[dict(points=m["points"], anchor=m["anchor"]) for m in marks],
+                )
     lease = agent.lease
     with lease.transaction() as (db, job, _):
         job.checkpoint = {**job.checkpoint, "dialogue": turn, "reply_receipt": receipt}

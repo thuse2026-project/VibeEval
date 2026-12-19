@@ -431,6 +431,7 @@ test('new studio keeps a certified version during discussion and scopes any acce
       posts.push(post);
       if (post.action === 'discuss') {
         discussions.push({ id: replyId, revision: 8, current: true, status: 'done', mode: 'discuss',
+          rubric: { question: 2, marks: [{ points: 20, anchor: '取到 `value`' }] },
           created_at: 1750000000, message: post.message, reply: {
             answer: '根据 `shop.py` 分析。', refs: ['s1'], change: '只改第二问', question: 2,
           } });
@@ -552,15 +553,21 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await button('阶段二 · 作答').click();
   await button('第 2 问').click();
   await expect(page.locator('.studio-materials')).toContainText('考生的问题1');
-  await page.getByRole('textbox', { name: '给命题 Agent 的消息' }).fill('只修改第二问');
+  await page.getByRole('textbox', { name: '给命题 Agent 的消息' }).fill('只修改第二问的评分标准');
   await button('发送').click();
   const apply = button('仅修改第 2 问并复验');
   await expect(apply).toBeVisible();
   await expect(page.locator('.studio-talk')).toHaveCount(1);
   await expect(page.locator('.studio-materials')).toContainText('考生的问题1');
   expect(posts).toHaveLength(1);
-  expect(posts[0]).toMatchObject({ action: 'discuss', revision: 8, message: '只修改第二问' });
+  expect(posts[0]).toMatchObject({ action: 'discuss', revision: 8, message: '只修改第二问的评分标准' });
   expect(posts[0]).not.toHaveProperty('confirm');
+  const rubric = page.locator('.studio-rubric');
+  await rubric.getByText('核对第 2 问评分原文 · 第 8 版').click();
+  await expect(rubric.getByText('20 分')).toBeVisible();
+  await expect(rubric.locator('code')).toHaveText('value');
+  await expect(page.locator('.studio-materials')).not.toContainText('取到');
+  await rubric.locator('summary').click();
   await button('私有评分').click();
   await expect(page.locator('.studio-mark code').first()).toHaveText('value');
   await expect(page.locator('.studio-materials details[open] > summary').first()).toContainText('题目1');

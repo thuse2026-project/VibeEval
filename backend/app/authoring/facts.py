@@ -253,12 +253,14 @@ def review_question(sheet):
     )
 
 
-def batches(grid):
+def batches(grid, *, effort="none"):
     """Keep small reviews together. Never cut an individual question or fact.
 
     Each group needs its own source reads. Bound both input size and the
     number of links the reviewer has to *return*, not just the source length.
-    Stable ordering lets unchanged groups keep their own signed receipts.
+    Thinking shares the output window with the JSON. Give each question
+    a separate window and a stable, independently reusable receipt then.
+    This also avoids resending unchanged questions for a scoped edit.
     """
     groups = []
     group = {}
@@ -268,7 +270,8 @@ def batches(grid):
         count = len(question["marks"])
         required = len(question["required_items"])
         if group and (
-            size + length > GROUP_CHARS
+            effort != "none"
+            or size + length > GROUP_CHARS
             or marks + count > GROUP_MARKS
             or items + required > GROUP_ITEMS
         ):

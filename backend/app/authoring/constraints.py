@@ -64,6 +64,24 @@ def discussion_target(message):
     return target
 
 
+def rubric_target(message):
+    """Identify an unambiguous rubric lookup. Never use it to authorize an edit."""
+    if not re.search(_MARKS + r"|[扣得满减加]分|多少分|几分|打分", message):
+        return None
+    if re.search(
+        _EVERY + r"|整题|全题|各问|[其别][他余的]|其余|对比|比较|相较"
+        r"|第\s*[一二三四五1-5]\s*(?:和|及|与|到|至|或|、|，|,|~|-)\s*(?:第\s*)?[一二三四五1-5]"
+        r"|(?:问|小题|[qQ][1-5])\s*(?:和|及|与|到|至|或|、|，|,|~|-)\s*[一二三四五1-5]\s*(?:小题|小问|问)",
+        message,
+    ):
+        return None
+    numbers = set()
+    for match in re.finditer(_QUESTION, message):
+        raw = match[1] or match[2]
+        numbers.add(int(raw) if raw.isdigit() else _DIGITS.index(raw))
+    return next(iter(numbers)) if len(numbers) == 1 else None
+
+
 def marks_only(message):
     """A grading-only request must not cause an example redesign."""
     return weights_only(message) or bool(

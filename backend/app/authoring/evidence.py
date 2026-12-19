@@ -89,14 +89,23 @@ def separate(data, behavior, proof, final):
         raise RunError("REVIEW_REQUIRED")
 
 
-def assessments(grid, proof):
-    groups = facts.batches(grid)
+def review_groups(grid, proof):
+    """Reconstruct the partition from the recorded profile, never live config."""
+    effort = proof["audit"]["receipt"].get("effort", "none")
+    if effort not in EFFORTS:
+        raise ValueError("审核思考设置无效")
+    groups = facts.batches(grid, effort=effort)
     if set(proof) != {"solve", "grid_hash", *groups}:
         raise ValueError("逐问审核记录不完整")
     receipts = (proof[key]["receipt"] for key in groups)
     profiles = {(r["model"], r.get("effort", "none")) for r in receipts}
     if len(profiles) != 1:
         raise ValueError("审核模型或思考设置已变更")
+    return groups
+
+
+def assessments(grid, proof):
+    groups = review_groups(grid, proof)
     combined = {}
     for key in groups:
         result = proof[key]["result"]
@@ -172,7 +181,7 @@ def interrupted_objections(agent, doc, prior):
             dict(mode="observations", results=prior["observations"]),
             prior["solve"],
         )
-        packet = facts.batches(grid)[group]
+        packet = facts.batches(grid, effort=effort_of(agent))[group]
         tools = [tool for turn in attempts for tool in turn["tools"]]
         require_tools(tools, facts.audit_files(packet))
         row = prompts.parse(attempts[-1]["result"], reviewing=True)
@@ -199,7 +208,7 @@ def inspect(agent, doc, behavior, packet):
     )
     grid = review_grid(data, doc, behavior, solve["result"])
     proof = dict(solve=solve, grid_hash=digest(grid))
-    groups = facts.batches(grid)
+    groups = facts.batches(grid, effort=effort_of(agent))
     agent.lease.review_groups = {
         key: "、".join(q.removeprefix("q") for q in group["questions"])
         for key, group in groups.items()
@@ -268,7 +277,7 @@ def verify(material, doc, evidence):
             facts.solution_files,
         )
         grid = review_grid(data, doc, behavior, answers)
-        for key, group in facts.batches(grid).items():
+        for key, group in review_groups(grid, proof).items():
             checked_read(
                 proof[key],
                 context,

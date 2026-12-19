@@ -181,6 +181,21 @@ class QuestionEvidenceTest(unittest.TestCase):
         self.assertNotIn("sample", questions[0])
         self.assertNotIn("other", prompts.json_text(result["evidence"]))
         self.assertEqual(result["evidence"]["rechecked_cases"], ["private_case"])
+        for request in (
+            "第 2 问这段解释有误应该怎样给分？",
+            "Q2 能得几分？",
+            "第二小问扣分依据是什么",
+        ):
+            self.assertIsNone(dialogue.explicit_target(request))
+            self.assertEqual(dialogue.rubric_target(request), 2)
+            self.assertEqual(
+                dialogue.focus({**packet, "message": request})["document"],
+                result["document"],
+            )
+        with self.assertRaises(ValueError):
+            dialogue.validate(
+                dict(answer="意见", refs=["src"], rubric={}), packet["document"]
+            )
         self.assertEqual(
             result["evidence"]["behavior"]["results"]["checks"][0]["actual"],
             [{"value": 2}],
@@ -190,6 +205,12 @@ class QuestionEvidenceTest(unittest.TestCase):
             "只改第二问，请对比第三问的评分标准",
             "这些例子对吗",
             "只修改第二问和第五问",
+            "第1和第2问如何给分",
+            "第二问和三问的评分标准",
+            "第1、2问分别扣分吗",
+            "第二问和其他问给分相同吗",
+            "对比整题和第 2 问的分值",
+            "为什么要第二问",
         ):
             wide = {**packet, "message": msg}
             self.assertIs(dialogue.focus(wide), wide)
@@ -794,6 +815,41 @@ class QuestionEvidenceTest(unittest.TestCase):
             with patch.object(facts, "GROUP_CHARS", 1):
                 packets = facts.batches(material(kind)[3])
             self.assertFalse(any(facts.wants_probe(g) for g in packets.values()))
+
+    def test_thinking_audits_have_independent_output_windows_and_receipts(self):
+        for kind in (
+            "repository_understanding",
+            "code_review",
+            "feature_extension",
+            "bug_fix",
+        ):
+            grid = material(kind)[3]
+            with self.subTest(kind=kind):
+                groups = facts.batches(grid, effort="medium")
+                self.assertEqual(
+                    [list(g["questions"]) for g in groups.values()],
+                    [[k] for k in grid["questions"]],
+                )
+                self.assertEqual(
+                    sum(map(facts.wants_probe, groups.values())),
+                    int("controls" not in grid),
+                )
+                proof = {
+                    "solve": {},
+                    "grid_hash": "hash",
+                    **{
+                        k: {"receipt": {"model": "deepseek-flash", "effort": "medium"}}
+                        for k in groups
+                    },
+                }
+                self.assertEqual(evidence.review_groups(grid, proof), groups)
+                if len(groups) > 1:
+                    proof["audit2"]["receipt"]["effort"] = "none"
+                    with self.assertRaises(ValueError):
+                        evidence.review_groups(grid, proof)
+                    del proof["audit2"]
+                    with self.assertRaises(ValueError):
+                        evidence.review_groups(grid, proof)
 
     def test_auditors_see_scoped_examiner_directions_without_priming_the_solver(self):
         doc, behavior, answers, _, _ = material()

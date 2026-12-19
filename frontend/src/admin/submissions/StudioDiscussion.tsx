@@ -31,6 +31,14 @@ function Transcript({ turn, item }: { turn: Discussion; item: Detail }) {
         <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(turn.reply.answer, true)} />
         {turn.current && <small>{turn.reply.refs.map(id => sources?.[id] ?
           sources[id].path + ' L' + sources[id].start + '–' + sources[id].end : id).join(' · ')}</small>}
+        {turn.rubric && <details className="studio-rubric">
+          <summary>核对第 {turn.rubric.question} 问评分原文 · 第 {turn.revision} 版</summary>
+          <small>以上解释供讨论，判分以本版评分规则为准。</small>
+          <ol>{turn.rubric.marks.map((mark, i) => <li key={i}>
+            <b>{mark.points} 分</b>
+            <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(mark.anchor, true)} />
+          </li>)}</ol>
+        </details>}
         {turn.reply.change && <p className="studio-preline"><b>建议修改</b> {turn.reply.change}</p>}
       </>}
       {turn.proposal && <>

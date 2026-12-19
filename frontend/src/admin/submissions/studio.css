@@ -356,6 +356,11 @@
 .studio-turn[data-speaker=examiner] p { display:inline-block; text-align:left; background:var(--wash); color:var(--ink); border-radius:10px 0 10px 10px; padding:9px 14px; }
 .studio-exchange .studio-markdown { padding-bottom:0; }
 .studio-past > summary { font-size:var(--text-13); }
+.studio-rubric { margin-top:10px; }
+.studio-rubric > summary { color:var(--accent); font-size:var(--text-14); }
+.studio-rubric ol { margin:8px 0 0; padding:0; }
+.studio-rubric li { display:grid; grid-template-columns:3.4em minmax(0,1fr); padding-block:5px; line-height:1.8; font-size:var(--text-14); }
+.studio-rubric li .studio-markdown { padding:0; overflow-wrap:anywhere; }
 .studio-plan > p { font-weight:600; }
 .studio-plan ol { margin:12px 0; }
 .studio-plan li { margin-bottom:9px; padding-left:5px; line-height:1.65; }
