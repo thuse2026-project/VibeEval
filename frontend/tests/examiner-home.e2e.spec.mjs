@@ -104,6 +104,21 @@ test('dashboard rows stay aligned after the longer list changes sides', async ({
   expect((await bounds('tools')).bottom).toBeLessThan((await bounds('tasks')).top);
 });
 
+test('empty authoring workspace explains only the available routes', async ({ page }) => {
+  await setup(page);
+  const home = { online: true, tasks: [], questions: [] };
+  await page.route('**/api/v1/admin/r2/authoring', route => route.fulfill({ json: home }));
+  await page.goto('/admin/r2/authoring');
+  await expect(page.getByText('从一句命题想法开始')).toBeVisible();
+  await expect(page.getByText(/勾选允许读取的源码/)).toBeVisible();
+  await expect(page.getByRole('button', { name: '本地 Skill 命题' })).toBeVisible();
+  home.online = false;
+  await page.reload();
+  await expect(page.getByText(/下载命题 Skill 并上传题包/)).toBeVisible();
+  await expect(page.getByText('从一句命题想法开始')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '在线命题' })).toHaveCount(0);
+});
+
 test('first online question opens directly in setup and saving reveals the task list', async ({ page }) => {
   await setup(page);
   const id = 'author_' + 'd'.repeat(32);

@@ -302,7 +302,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
           return <li key={item.id}>
             <a href={page + '/' + item.id + (item.studio || item.drafts ? '/studio' : '') + returnQuery}>
               <span><strong>{title || '出题任务'}{count > 1 && ' 等 ' + count + ' 题'}</strong>
-                <small>{count ? '已入库 ' + success + ' 题' : '尚未上传'}
+                <small>{count ? '已入库 ' + success + ' 题' : home.online ? '尚无题目' : '尚未上传'}
                   {!!item.drafts && <span> · 在线草稿 {item.drafts} 题</span>}
                   {failed > 0 && <span className="task-correction"> · 待修正 {failed} 题</span>}
                   {' · #' + item.id.slice(-8)}
@@ -310,7 +310,11 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
               </span><time>{date(item.created_at)}</time><WorkspaceIcon name="forward" />
             </a>
           </li>;
-        })}</ul> : <p className="empty-state">还没有出题任务。新建任务后可下载命题 Skill 并上传题包。</p>}
+        })}</ul> : home.online ? <div className="empty-state">
+          <strong>从一句命题想法开始</strong>
+          <p>选择“在线命题”，填入仓库地址和版本，勾选允许读取的源码。</p>
+          <p>Agent 会先读源码，和你商量考点。确认方案后，它会起草题目并验证。</p>
+        </div> : <p className="empty-state">还没有出题任务。新建任务后可下载命题 Skill 并上传题包。</p>}
       </section> : <section className="author-records">
         {version && <div className="examiner-toolbar bank-locate">
           <span>当前版本的入库记录</span>
