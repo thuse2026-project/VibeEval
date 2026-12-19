@@ -242,6 +242,44 @@ class PreparedTests(unittest.TestCase):
         self.assertEqual(replacement, self.row)
         self.assertIn("顶层并列写出 q1、q2", examples.request(self.data, [1, 2]))
 
+    def test_unambiguous_operation_arrays_preserve_each_prediction(self):
+        operations = [
+            {"call": "{'key': 3}", "let": "box"},
+            {"call": "items.item(box)", "expect": 7},
+        ]
+
+        def parse(row):
+            return examples.cases(self.data, self.agent.inputs.files, 1, row)
+
+        self.assertEqual(parse(operations), parse({"steps": operations}))
+        self.assertEqual(parse(operations), parse({"lines": operations}))
+        self.assertEqual(parse(operations)[0].expected, [{"value": 7}])
+        for invalid in (
+            {"steps": operations, "expected": [3]},
+            [*operations, self.row["q1"]],
+        ):
+            with self.assertRaises(ValueError):
+                parse(invalid)
+
+    def test_resume_only_requests_missing_examples_and_reprobes_saved_operations(self):
+        with self.assertRaises(Parts) as failure:
+            self.prepare({"q1": self.row["q1"]}, [[{"value": 4}]])
+        self.assertIn("操作数组", failure.exception.instruction())
+        saved = self.agent.lease.save.call_args.kwargs["partial_examples"]
+        self.assertEqual(set(saved["rows"]), {"q1"})
+        self.agent.inputs.checkpoint["prior_partial_examples"] = saved
+        with self.assertRaisesRegex(ValueError, "仅提交指定编号"):
+            self.prepare(self.row, [])
+        prepared = self.prepare(
+            {"q2": self.row["q2"]},
+            [[{"value": 5}], [{"value": 5}], [{"value": 9}], [{"value": 9}]],
+        )
+        self.assertEqual(prepared["actual"]["q1_case1"], [{"value": 5}])
+        self.assertEqual(prepared["cases"]["q1"][0]["expected"], [{"value": 4}])
+        self.data["goal"] = "改变考点"
+        with self.assertRaisesRegex(Parts, "缺少本问"):
+            self.prepare({"q2": self.row["q2"]}, [[{"value": 4}]])
+
     def test_disappearing_contrast_is_returned_to_the_designer_before_drafting(self):
         row = deepcopy(self.row)
         row["q2"] = dict(

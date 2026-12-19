@@ -71,7 +71,25 @@ def bind_module(steps, files):
         )
 
 
-def request(data, numbers, *, feedback=None):
+class ExampleParts(Parts):
+    def instruction(self):
+        return (
+            super().instruction()
+            + ' 每个编号的值直接写成操作数组，例如 [{"call":"真实模块.函数(3)","expect":4}]。'
+            "每步必须是含 call 和 let、expect、raises 三者之一的对象。"
+            "不要返回平台内部的 steps 或 expected。保留具体输入，不要用占位符。"
+        )
+
+
+def operations(value):
+    return (
+        isinstance(value, list)
+        and value
+        and all(isinstance(step, dict) and "call" in step for step in value)
+    )
+
+
+def request(data, numbers, *, feedback=None, retained=None):
     plan = prompts.active_plan(data)
     packet = prompts.context(data)
     available = sorted(set(modules(data["scope"]["files"]).values()))
@@ -81,7 +99,12 @@ def request(data, numbers, *, feedback=None):
         packet["grouping"] = (
             "顶层并列写出 "
             + "、".join(packet["topics"])
-            + "，按同号考点各给一个对象。禁止把整套用例合成第一问的数组。"
+            + "，每个编号对应一个独立的操作数组，不得跨题合并。"
+        )
+    if retained:
+        packet["saved"] = {k: digest(v) for k, v in retained.items()}
+        packet["saved_policy"] = (
+            "saved 中的编号已保存，平台另行复跑。只返回 topics 中的编号。"
         )
     if feedback:
         packet["previous_format_problem"] = feedback
@@ -110,7 +133,7 @@ def request(data, numbers, *, feedback=None):
 现在只设计将被实际执行的最小行为检查，题面和参考答案稍后根据这些完全相同的输入起草。
 严格遵照考官最新限定，不附加难度或旧提案中的扩展考点。previous 仅用于定位旧稿，改变数据时按 decision.text 和 exact_requirements 确定实际数量与值。
 reviewed_scope 是起草前审核对考点的澄清，按其中核实的原意处理提纲偏差，考官原话始终优先。每个操作须符合考官指定的数据类型、调用次数、效果与排除项。
-每问一个短用例，除非考官明确要求或提纲必须的多个操作，每问 1 至 3 个观测即可。不要穷举无关分支。必须调用至少一个 available_modules 中的真实仓库模块接口，参数用具体、简短、易懂的业务数据。
+每问一个独立的短操作数组，除非考官明确要求或提纲必须的多个操作，每问 1 至 3 个观测即可。不要穷举无关分支。每个数组必须调用至少一个 available_modules 中的真实仓库模块接口，参数用具体、简短、易懂的业务数据。
 要求对比多个来源时，每个来源都要有独立输入和观测。不能只验证其中一个。提纲中的输入限定要落实到对应调用。要求给出中间结果时，保存并观测返回值，再用它继续调用。不能用未经定义的变量，不能在用例之间引用对象。
 用简短的 Python 调用记法，平台只提取操作与字面值，不执行文本。
 每一步都是一个对象，call 是表达式。配 expect 填独立推演的 JSON 值，或配 let 保存后续要复用的变量名，或配 raises 填异常类名。三者只能选一个。不写赋值语句、== 或连写的比较。
@@ -121,7 +144,7 @@ reviewed_scope 是起草前审核对考点的澄清，按其中核实的原意�
 只能用模块.函数、模块.构造器或已保存实例的单个公开方法，禁止 模块.类.方法、私有成员、属性访问。使用模块名以 available_modules 为准。
 返回顶层恰好含以下编号的对象："""
         + prompts.json_text([f"q{i}" for i in numbers])
-        + """。每个编号的值是 {"name":"检查主题","lines":[{"call":"真实模块.函数('输入')","expect":"预期值"}]}，key 由平台填写。
+        + """。每个编号的值是 [{"call":"真实模块.函数('输入')","expect":"预期值"}]，不另起名，平台按题号编号。禁止用占位符补足其他题号。
 只调评分或措辞而不变更原场景时，若有 previous 可以在本问写 {"reuse":true} 沿用原检查。不得猜测或伪造实测结果。
 """
         + prompts.json_text(packet)
@@ -138,6 +161,8 @@ def cases(data, files, number, value):
         and data["decision"].get("question") == number
     ):
         rows = deepcopy(old)
+    elif operations(value):
+        rows = [{"lines": value}]
     else:
         rows = value if isinstance(value, list) else [value]
     if not 1 <= len(rows) <= 8:
@@ -151,8 +176,13 @@ def cases(data, files, number, value):
             key = (
                 old[index - 1]["key"] if index <= len(old) else f"q{number}_case{index}"
             )
-            row = {**raw, "key": key}
+            # convert_calls removes each inline expectation from its step.
+            # Keep the original proposal intact for partial repair and resume.
+            row = {**deepcopy(raw), "key": key}
+            if "lines" not in row and operations(row.get("steps")):
+                row["lines"] = row.pop("steps")
             if "lines" in row:
+                row.setdefault("name", f"第 {number} 问 · 检查 {index}")
                 if set(row) != {"key", "name", "lines"}:
                     raise ValueError("使用 lines 时不要添加其他格式的调用或预期值")
                 row["steps"] = call_notation.lower(row.pop("lines"))
@@ -219,7 +249,13 @@ def prepare(agent, numbers):
     if cfg.sandbox.images.get(image).id != image:
         raise RunError("IMAGE_MISMATCH")
     cache = {}
+    binding = digest([request(data, numbers), agent.source, DRIVER, cfg.base])
+    saved = agent.inputs.checkpoint.get("prior_partial_examples") or {}
+    retained = saved.get("rows", {}) if saved.get("binding") == binding else {}
     expected = {f"q{i}" for i in numbers}
+    if not isinstance(retained, dict) or not set(retained) < expected:
+        retained = {}
+    pending = [n for n in numbers if f"q{n}" not in retained]
     observations = {}
     repeated = {}
 
@@ -230,25 +266,29 @@ def prepare(agent, numbers):
         return next(verification.measured([case], report))[1]
 
     def validate(row):
-        if set(row) - expected:
-            raise ValueError("仅提交指定编号 " + "、".join(sorted(expected)))
-        if len(expected) > 1 and len(row) == 1:
+        if set(row) - (expected - set(retained)):
+            raise ValueError("仅提交指定编号 " + "、".join(f"q{n}" for n in pending))
+        if len(pending) > 1 and len(row) == 1:
             only = next(iter(row.values()))
-            if isinstance(only, list) and len(only) > 1:
+            if isinstance(only, list) and len(only) > 1 and not operations(only):
                 # The order of an unlabelled array is not authoritative. Never
                 # run it as question 1 and then run the same cases again.
-                keys = sorted(expected)
-                raise Parts(
+                keys = sorted(expected - set(retained))
+                raise ExampleParts(
                     {
-                        k: "多问不能合到一个编号下。按提纲拆分，提交本问独立的 name、lines 对象"
+                        k: "多问不能合到一个编号下。按提纲拆分，提交本问独立的操作数组"
                         for k in keys
                     },
                     {k: (k,) for k in keys},
                 )
+        row = {**retained, **row}
         parsed = {}
         errors = {}
         for i in numbers:
             key = f"q{i}"
+            if key not in row:
+                errors[key] = "缺少本问的操作数组"
+                continue
             try:
                 parsed[key] = cases(data, files, i, row.get(key))
             except ValueError as exc:
@@ -257,6 +297,7 @@ def prepare(agent, numbers):
             raise ValueError("整题检查超过 20 条，请合并相关步骤")
         observations.clear()
         repeated.clear()
+        disproved = []
         for key, group in parsed.items():
             for case in group:
                 stamp = digest(case.model_dump())
@@ -285,8 +326,8 @@ def prepare(agent, numbers):
                     # Preserve the disproved setup separately. Never turn an
                     # ineffective comparison into a correct-looking answer.
                     errors[key] = issue
-                    lease.save(
-                        disproved_example={
+                    disproved.append(
+                        {
                             "question": key,
                             "cases": [c.model_dump(mode="json") for c in group],
                             "actual": {c.key: observations[c.key] for c in group},
@@ -298,7 +339,25 @@ def prepare(agent, numbers):
                         }
                     )
         if errors:
-            raise Parts(errors, {key: (key,) for key in errors})
+            # Save proposals, never actuals or approvals. A new worker must
+            # validate and execute them all again, under the same decision.
+            kept = {k: v for k, v in row.items() if k not in errors}
+            if len(encode(kept)) > 100000:
+                kept = {}
+            lease.save(
+                partial_examples={"binding": binding, "rows": kept},
+                **(
+                    {
+                        "disproved_example": disproved[-1],
+                        "disproved_examples": disproved,
+                    }
+                    if disproved
+                    else {}
+                ),
+            )
+            if set(errors) & set(retained):
+                raise ValueError("已保存的操作复跑失败，请按原输入核对源码和执行环境")
+            raise ExampleParts(errors, {key: (key,) for key in errors})
         return {
             k: [c.model_dump(mode="json") for c in group] for k, group in parsed.items()
         }
@@ -307,7 +366,14 @@ def prepare(agent, numbers):
         "examples",
         "examples",
         request(
-            data, numbers, feedback=agent.inputs.checkpoint.get("example_feedback")
+            data,
+            pending,
+            retained=retained,
+            feedback=(
+                agent.inputs.checkpoint.get("example_feedback")
+                if saved.get("binding") == binding
+                else None
+            ),
         ),
         validate,
         lambda _: {v["path"] for v in data["proposal"]["sources"].values()},

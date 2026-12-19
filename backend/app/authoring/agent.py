@@ -104,6 +104,10 @@ def inputs(lease):
                 ):
                     break
                 turns = prior.checkpoint.get("turns", {})
+                if prior.checkpoint.get("partial_examples"):
+                    checkpoint.setdefault(
+                        "prior_partial_examples", prior.checkpoint["partial_examples"]
+                    )
                 if (
                     prior.error_code == "PROPOSAL_FORMAT"
                     and prior.step.startswith("draft")

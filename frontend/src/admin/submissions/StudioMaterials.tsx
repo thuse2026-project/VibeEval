@@ -382,7 +382,7 @@ export default function StudioMaterials({ item, save, disabled, edit, expire, al
         {data.decision && <p className="studio-note studio-preline">{item.retain_original_topics
           ? '已保留原提纲。每一问都将用固定源码实测。' : '最新要求 · ' + data.decision.text}</p>}
         {data.decision?.amend && data.decision.approved_revision === item.revision ? <>
-          <p>正在按最新要求调整原提纲。未提到的要求会继续保留。</p>
+          <p>已保存补充要求，未提到的内容沿用原方案。</p>
           <details><summary>查看调整前的方案</summary><Outline plan={plan} all={data.decision?.require_checks} /></details>
         </> : <><Outline plan={plan} all={allChecks || data.decision?.require_checks} />
         {!plan.outline?.length && <article className="studio-markdown">
