@@ -1658,6 +1658,12 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
         )
         + instructions
         + (
+            "只退回影响已确认考点、正确性、作答条件、公平计分或材料隔离的具体问题。"
+            "仍须独立推导的提示和不改变含义的文风差异不要求重写。"
+            if delivery and data.get("review_policy") == "material-v1"
+            else ""
+        )
+        + (
             "evidence.pair 提供一个评分压力测试。把 sample 中唯一的 before 分别换为 options.pick_1 和 options.pick_2，其他内容保持原样。"
             "只根据给出的 mark、源码和题面独立识别哪种等义正确且另一种确实应扣分。"
             '仅本轮通过结论须在顶层额外返回 "contrast":{"equivalent":"pick_1 或 pick_2 或 无法区分","basis":"源码中的判分条件"}。'

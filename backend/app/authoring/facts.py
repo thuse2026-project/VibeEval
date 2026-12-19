@@ -289,6 +289,7 @@ def batches(grid, *, effort="none"):
         required = len(question["required_items"])
         if group and (
             effort != "none"
+            or (grid.get("policy") == "material-v1" and len(group) >= 2)
             or size + length > GROUP_CHARS
             or marks + count > GROUP_MARKS
             or items + required > GROUP_ITEMS
@@ -429,7 +430,12 @@ conditions 是各评分点首句之后的附加条件，每个 c 要单独核对
         conditions += """
 先独立核实考点有没有被偷换，再核对结果。amendment.before 是考官给出 change 时看到的原提纲。列清原来的对象、操作、数据位置、类型及对照关系，并逐一在题面和调用中找对应。只改场景、举例、某个输入值或作答形式时，不能删掉其中任何一项。只满足后来举例但缺原考点时，无论实测是否一致，都用 issues.body 退回并指出差异。明确被后续考官要求替换或排除的条件不用恢复。
 """
-    if any(q.get("check_assignment") for q in questions.values()):
+    if packet.get("policy") == "material-v1":
+        conditions += """
+按考官要求和难度判断影响。题面和 calls 的输入不同、缺失核心考点、答案或判分与源码矛盾、可照抄得分结论时必须退回，指出受影响的操作或评分点。输入不符用 issues.calls 引用原调用。对 check_assignment 核实哪些分值可由考生直接抄得。普通情境提示、作答形式、仍需推导的部分线索和不改变判分的措辞建议只在 basis 中简述，不列入 issues。不要为了偏好要求改稿。
+每个 c 只引用支持该条条件且已关联指定 m 的 r。若依据不足须指出实际缺口，不能为凑编号虚构关联。
+"""
+    elif any(q.get("check_assignment") for q in questions.values()):
         conditions += """
 对 check_assignment，先遮住所有私有材料，把第一阶段、标题和题干当成考生唯一信息。若要求预测结果或某个特征并为此给分，则说明原因的问法也不能预先断言该结果、类型、顺序或分支。逐个对照给分条件。能从题干直接抄出得分结论时用 issues.body 或对应的 title、first 退回，指出给出的答案及对应 m。明确给定现象、只考原因且不给已知现象计分的题不受此限。
 """
@@ -480,6 +486,11 @@ def review_targets(q):
     return {
         "body": q["body"],
         "title": q["title"],
+        **(
+            {"calls": prompts.json_text([c["program"] for c in q["calls"]])}
+            if q.get("calls")
+            else {}
+        ),
         **q["reference"],
         **{k: v["text"] for k, v in q["sample"].items()},
         **{k: v["anchor"] for k, v in q["marks"].items()},
@@ -502,11 +513,18 @@ def negative(item):
     )
 
 
+class ConditionLinks(ValueError):
+    def __init__(self, errors):
+        self.keys = tuple(errors)
+        super().__init__("。".join(errors.values()))
+
+
 class AuditParts(Parts):
     """Patch missing links without rewriting reviewed claims or losing a veto."""
 
-    def __init__(self, error, missing, need_probe):
+    def __init__(self, error, missing, need_probe, conditions=None):
         self.missing = missing
+        self.conditions = conditions or {}
         self.need_probe = need_probe
         super().__init__({"核对": str(error)}, error.paths)
 
@@ -520,7 +538,13 @@ class AuditParts(Parts):
                 + '，每问只写 {"add":{"m1":{"items":["r6"],"basis":"补充核对的具体依据"}}}。'
                 "使用真实评分点和本问遗漏编号，逐条重新核对，不要重发已关联的项。发现问题则交该问完整的需修订结论和具体 issues。"
             )
-        if set(self.paths) - self.missing.keys():
+        if self.conditions:
+            message += (
+                "对以下问题只补交列出的 c 字段，逐条重新查证后写对应 r 编号、空格和具体依据："
+                + prompts.json_text(self.conditions)
+                + "。不必重发正确内容。若原关联有误可交本问完整对象，确有矛盾交需修订及具体 issues。"
+            )
+        if set(self.paths) - self.missing.keys() - self.conditions.keys():
             message += "其余待修正的小问返回该问完整对象。"
         if self.need_probe:
             message += "本组全部无需修订时还须在顶层补交 probe。"
@@ -533,6 +557,15 @@ class AuditParts(Parts):
             value = patch.get(key)
             if negative(original.get(key)) and not negative(value):
                 raise ValueError("格式修正时不能撤回退回意见")
+            if (
+                key in self.conditions
+                and isinstance(value, dict)
+                and set(value) == set(self.conditions[key])
+            ):
+                result = deepcopy(expanded(original[key]))
+                result["conditions"].update(value)
+                patch[key] = result
+                continue
             if key not in self.missing or negative(value):
                 continue
             if (
@@ -577,7 +610,15 @@ def check_question(sheet, value, coding):
         allowed = set(review_targets(sheet)) | {"first"}
         if coding:
             allowed.add("controls")
-        if not assessed.issues or set(assessed.issues) - allowed:
+        invalid = set(assessed.issues) - allowed
+        if invalid:
+            raise ValueError(
+                "无效退回编号 "
+                + "、".join(sorted(invalid))[:160]
+                + "。请保留退回结论，定位到 "
+                + "、".join(sorted(allowed))
+            )
+        if not assessed.issues:
             raise ValueError("退回时请列出具体的本问问题编号和依据，保持退回结论")
         # A negative finding is never silently lost to a contradictory label.
         assessed.verdict = "需修订"
@@ -619,15 +660,21 @@ def check_question(sheet, value, coding):
         raise ValueError(
             "逐项检查附加判分条件，须与本问 c 编号完全一致：" + "、".join(conditions)
         )
+    errors = {}
     for key, claim in conditions.items():
         mark = claim["mark"]
         link = re.fullmatch(
             r"(r[1-9][0-9]*)\s+(\S.{7,599})", assessed.conditions[key].strip(), re.S
         )
         if not link or link[1] not in assessed.marks[mark].items:
-            raise ValueError(
-                f"{key} 应写 {mark} 已关联的一个 r 编号和至少 8 字的具体说明，条件没有依据时应退回。"
+            available = "、".join(
+                k for k in assessed.marks[mark].items if k in sheet["reference"]
             )
+            errors[key] = (
+                f"{key} 应写 {mark} 已关联的一个 r 编号（{available}）和至少 8 字的具体说明，条件没有依据时应退回。"
+            )
+    if errors:
+        raise ConditionLinks(errors)
     return assessed.model_dump(exclude_none=True)
 
 
@@ -685,12 +732,16 @@ def contrast(doc, audit):
 def assessments(doc, packet, row):
     questions = packet["questions"]
     missing = {}
+    conditions = {}
 
     def read(key, value):
         try:
             return check_question(questions[key], value, doc.coding)
         except Unlinked as exc:
             missing[key] = exc.ids
+            raise
+        except ConditionLinks as exc:
+            conditions[key] = exc.keys
             raise
 
     try:
@@ -703,7 +754,7 @@ def assessments(doc, packet, row):
             and "probe" not in row
             and not any(negative(row.get(k)) for k in questions)
         )
-        raise AuditParts(exc, missing, need_probe) from None
+        raise AuditParts(exc, missing, need_probe, conditions) from None
     if any(a["issues"] for a in graded.values()):
         return graded
     if not wants_probe(packet):

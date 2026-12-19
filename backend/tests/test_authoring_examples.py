@@ -242,6 +242,21 @@ class PreparedTests(unittest.TestCase):
         self.assertEqual(replacement, self.row)
         self.assertIn("顶层并列写出 q1、q2", examples.request(self.data, [1, 2]))
 
+    def test_partial_example_patch_accumulates_without_overwriting_saved_rows(self):
+        error = examples.ExampleParts(
+            {"q2": "缺少", "q3": "缺少"}, {"q2": ("q2",), "q3": ("q3",)}
+        )
+        previous = {"q1": self.row["q1"]}
+        partial = error.apply(previous, {"q2": self.row["q2"]})
+        self.assertEqual(partial, self.row)
+        self.assertEqual(set(previous), {"q1"})
+        self.assertIn("一次交齐 2 个数组", error.instruction())
+        self.assertIn('"q3"', error.instruction())
+        self.assertNotIn('"q1"', error.instruction())
+        for wrong in ({"q1": []}, {"q4": []}, {}):
+            with self.assertRaises(ValueError):
+                error.apply(previous, wrong)
+
     def test_unambiguous_operation_arrays_preserve_each_prediction(self):
         operations = [
             {"call": "{'key': 3}", "let": "box"},

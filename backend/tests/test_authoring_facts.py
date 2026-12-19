@@ -9,6 +9,7 @@ from test_authoring_compiler import FILES, example
 
 from app.authoring import (
     agent,
+    alignment,
     certificate,
     compiler,
     dialogue,
@@ -599,8 +600,22 @@ class QuestionEvidenceTest(unittest.TestCase):
         reply["q2"].update(
             c1="r1 源码与题面都只要求说明计算依据", c2="r99 没有这段原文不能冒充依据"
         )
-        with self.assertRaisesRegex(ValueError, "c2"):
+        with self.assertRaisesRegex(facts.AuditParts, "c2") as fix:
             facts.assessments(doc, grid, reply)
+        self.assertEqual(fix.exception.conditions, {"q2": ("c2",)})
+        amended = fix.exception.apply(
+            reply, {"q2": {"c2": "r1 这是已独立复核的有效关联依据"}}
+        )
+        self.assertEqual(
+            facts.assessments(doc, grid, amended)["q2"]["conditions"]["c1"],
+            reply["q2"]["c1"],
+        )
+        self.assertTrue(reply["q2"]["c2"].startswith("r99"))
+        invalid = fix.exception.apply(
+            reply, {"q2": {"c2": "r98 仍然不能证明该项的有效性"}}
+        )
+        with self.assertRaisesRegex(facts.AuditParts, "c2"):
+            facts.assessments(doc, grid, invalid)
         rejected = copy.deepcopy(reply)
         rejected["q2"] = dict(
             verdict="需修订",
@@ -998,6 +1013,28 @@ class QuestionEvidenceTest(unittest.TestCase):
         self.assertNotIn("只考负数", facts.audit_prompt(after["audit"]))
         self.assertNotIn("不应当成为限制的建议", facts.audit_prompt(after["audit2"]))
 
+    def test_input_preflight_preserves_literals_and_declines_ambiguous_matches(self):
+        doc, *_ = material()
+        question = doc.questions[1]
+        step = question.checks[0].steps[0]
+        step.args = [{"part": [" blue ", 1]}]
+        question.body = "计算 `inc({'part':['blue', 1]})` 的结果"
+        self.assertEqual(set(alignment.input_conflicts(doc)), {"q2"})
+        question.body = "计算 `maths.inc({'part':[' blue ',1]})` 的结果"
+        self.assertFalse(alignment.input_conflicts(doc))
+        step.args = [1]
+        for text in [
+            "`inc(1)` 和 `inc(2)`",
+            "`inc(missing)`",
+            "`inc(unknown())`",
+            "`other.inc(2)`",
+            "`inc(n=2)`",
+        ]:
+            question.body = text
+            self.assertFalse(alignment.input_conflicts(doc))
+        question.body = "`inc(True)`"
+        self.assertIn("q2", alignment.input_conflicts(doc))
+
     def test_interrupted_review_can_only_return_complete_objections(self):
         doc, behavior, answers, _, reply = material()
         reviewer = Mock()
@@ -1039,6 +1076,36 @@ class QuestionEvidenceTest(unittest.TestCase):
         self.assertEqual(read({**turn, "role": "author"}), {})
         self.assertEqual(read(turn, {**turn, "session": "other"}), {})
         self.assertEqual(read(turn, {**turn, "result": '{"q3":{}}'}), {})
+
+        # New sessions recover only a checked negative from a broken group.
+        grid = facts.facts(doc, behavior, answers)
+        grid["policy"] = "material-v1"
+        groups = facts.batches(grid)
+        self.assertTrue(all(len(g["questions"]) <= 2 for g in groups.values()))
+        key, packet = next((k, p) for k, p in groups.items() if "q2" in p["questions"])
+        row = dict(
+            q1={},
+            q2=dict(
+                verdict="需修订",
+                basis="题面调用参数和用例不一致",
+                issues={"calls": "两处输入实参不同，应重新对照。"},
+            ),
+        )
+        turn.update(
+            role=key, request=digest(facts.audit_prompt(packet)), result=json.dumps(row)
+        )
+
+        def recover(**changes):
+            reviewer.journal = {key: {**turn, **changes}}
+            return evidence.partial_objections(reviewer, doc, key, packet)
+
+        self.assertEqual(set(recover()), {"q2"})
+        self.assertEqual(recover(tools=tools[:2]), {})
+        self.assertEqual(recover(request="stale"), {})
+        self.assertEqual(recover(role="author"), {})
+        self.assertEqual(recover(result="invalid"), {})
+        row["q2"]["issues"] = {"r999": "不存在的评分依据"}
+        self.assertEqual(recover(result=json.dumps(row)), {})
 
     def test_missing_reads_can_only_raise_bound_questions_for_a_fresh_auditor(self):
         doc, behavior, answers, grid, reply = material()

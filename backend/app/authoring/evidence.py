@@ -147,6 +147,8 @@ def review_grid(data, doc, behavior, answers):
         doc, behavior, answers, data["author_receipt"].get("review_responses")
     )
     grid["examiner"] = constraints.directions(data)
+    if data.get("review_policy") == "material-v1":
+        grid["policy"] = data["review_policy"]
     if data.get("review_assignment") and doc.kind == "repository_understanding":
         for sheet in grid["questions"].values():
             sheet["check_assignment"] = True
@@ -202,6 +204,43 @@ def interrupted_objections(agent, doc, prior):
         return facts.objections(packet, audit)
     except (KeyError, IndexError, ValueError, AttributeError, TypeError):
         return {}
+
+
+def partial_objections(agent, doc, key, packet):
+    """A broken sibling may not erase a valid objection or authorize a pass."""
+    if doc.coding or packet.get("policy") != "material-v1":
+        return {}
+    try:
+        attempts = [agent.journal[key]]
+        if key + "_repair" in agent.journal:
+            attempts.append(agent.journal[key + "_repair"])
+        _interrupted_session(agent, dict(group=key, attempts=attempts))
+        if attempts[0]["request"] != digest(facts.audit_prompt(packet)):
+            return {}
+        require_tools(
+            [t for a in attempts for t in a["tools"]], facts.audit_files(packet)
+        )
+    except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+        return {}
+    blocked = {}
+    for turn in attempts:
+        try:
+            row = prompts.parse(turn["result"], reviewing=True)
+        except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+            continue
+        for name, sheet in packet["questions"].items():
+            if not isinstance(row, dict) or not facts.negative(row.get(name)):
+                continue
+            try:
+                checked = facts.check_question(sheet, row[name], doc.coding)
+                objections = facts.objections(
+                    dict(packet, questions={name: sheet}), {name: checked}
+                )
+                if sources.safe_material(objections):
+                    blocked.update(objections)
+            except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+                continue
+    return blocked
 
 
 def pending_questions(agent, doc, grid, prior):
@@ -288,13 +327,32 @@ def inspect(agent, doc, behavior, packet):
         for key, group in groups.items()
     }
     for key, group in groups.items():
-        proof[key] = read(
-            agent,
-            key,
-            facts.audit_prompt(group),
-            lambda row, g=group: facts.assessments(doc, g, row),
-            lambda row, g=group: facts.audit_files(g),
-        )
+        try:
+            proof[key] = read(
+                agent,
+                key,
+                facts.audit_prompt(group),
+                lambda row, g=group: facts.assessments(doc, g, row),
+                lambda row, g=group: facts.audit_files(g),
+            )
+        except Rejected as exc:
+            if (
+                exc.code != "PROPOSAL_FORMAT"
+                or grid.get("policy") != "material-v1"
+                or doc.coding
+            ):
+                raise
+            blocked = partial_objections(agent, doc, key, group)
+            for name, earlier in groups.items():
+                if name in proof:
+                    blocked.update(facts.objections(earlier, proof[name]["result"]))
+            if not blocked or not sources.safe_material(blocked):
+                raise
+            agent.lease.step("explanation")
+            agent.lease.save(review_objections=blocked)
+            raise Rejected(
+                "MATERIALS", "逐项审核已发现具体问题，修订后须重新核对。"
+            ) from None
     audit = assessments(grid, proof)
     separate(data, behavior, proof, None)
     table = presentation(doc, grid, proof)

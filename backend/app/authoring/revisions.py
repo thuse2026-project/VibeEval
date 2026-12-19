@@ -308,6 +308,7 @@ def reviewed_patch(data, files, row, question, feedback):
         if c["key"] in feedback.get("transitions", {}) and previous.get(c["key"]) == c
     }
     discrepancies = prompts.verified_conflicts(data, doc, files, traces)
+    discrepancies.update(alignment.input_conflicts(Draft.model_validate(doc)))
     for key, issue in prompts.reading_conflicts(doc).items():
         discrepancies[key] = discrepancies.get(key, "") + issue
     for i, (old, new) in enumerate(

@@ -11,6 +11,62 @@ from app.authoring import call_notation
 from app.grading.python_scenarios import Scenario, encode
 
 
+def input_conflicts(doc):
+    """Compare unambiguous literal calls. Never evaluate text or infer variable values."""
+    if doc.kind != "repository_understanding":
+        return {}
+    conflicts = {}
+    for number, question in enumerate(doc.questions, 1):
+        if len(question.checks) != 1 or len(question.checks[0].steps) != 1:
+            continue
+        step = question.checks[0].steps[0]
+        if step.store or "." not in step.target or "$" in step.target:
+            continue
+        candidates = []
+        for snippet in re.findall(r"`([^`\n]{3,2048})`", question.body):
+            if "(" not in snippet:
+                continue
+            try:
+                node = ast.parse(snippet.strip(), mode="eval").body
+                if not isinstance(node, ast.Call):
+                    continue
+                target = call_notation.path(node.func)
+                if target not in (step.target, step.target.rsplit(".", 1)[-1]):
+                    continue
+                # Only compare identical argument layouts. Positional vs
+                # named arguments and omitted defaults require source review.
+                call = call_notation.call(
+                    node,
+                    set(),
+                    argument=lambda arg: call_notation.value(arg, references=False),
+                )
+                candidates.append(call)
+            except (SyntaxError, ValueError, TypeError, RecursionError, OverflowError):
+                continue
+        if len(candidates) != 1:
+            continue
+        call = candidates[0]
+        if (
+            len(step.args) != len(call["args"])
+            or step.kwargs.keys() != call["kwargs"].keys()
+        ):
+            continue
+        pairs = [
+            (f"第 {i} 个参数", x, y)
+            for i, (x, y) in enumerate(zip(call["args"], step.args, strict=True), 1)
+        ]
+        pairs += [(k, v, step.kwargs[k]) for k, v in call["kwargs"].items()]
+        for label, given, tested in pairs:
+            if encode(given) != encode(tested):
+                conflicts[f"q{number}"] = (
+                    f"第 {number} 问 {step.target} 的{label}在题面为 {given!r}，"
+                    f"用例为 {tested!r}。按考官已确认的输入同步题面、用例、答案与评分。"
+                    "若更换用例请提交完整 examples 和本问材料。"
+                )[:1200]
+                break
+    return conflicts
+
+
 def printed_name(step):
     if step.target != "getitem" or len(step.args) != 2:
         return None

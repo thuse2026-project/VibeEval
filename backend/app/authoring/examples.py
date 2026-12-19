@@ -71,13 +71,37 @@ def bind_module(steps, files):
         )
 
 
+def response_shape(keys):
+    if len(keys) < 2:
+        return ""
+    shape = {key: [{"call": "本问实际调用", "expect": "独立预期"}] for key in keys}
+    return (
+        f"\n一次交齐 {len(keys)} 个数组，逐问独立指数组之间不共用变量，不要分次交付。"
+        "按此结构一次输出，替换全部占位值，保留所有顶层键。每个数组可按要求包含多步。\n"
+        + prompts.json_text(shape)
+    )
+
+
 class ExampleParts(Parts):
+    def apply(self, original, patch):
+        # Incomplete replies can add proposals, never certify a subset. The
+        # full validator rechecks them and saves only executable groups.
+        if (
+            isinstance(patch, dict)
+            and patch
+            and set(patch) < set(self.paths)
+            and all(path == (key,) for key, path in self.paths.items())
+        ):
+            return {**deepcopy(original), **deepcopy(patch)}
+        return super().apply(original, patch)
+
     def instruction(self):
         return (
             super().instruction()
             + ' 每个编号的值直接写成操作数组，例如 [{"call":"真实模块.函数(3)","expect":4}]。'
             "每步必须是含 call 和 let、expect、raises 三者之一的对象。"
             "不要返回平台内部的 steps 或 expected。保留具体输入，不要用占位符。"
+            + response_shape(self.paths)
         )
 
 
@@ -383,7 +407,8 @@ def prepare(agent, numbers):
                 if saved.get("binding") == binding
                 else None
             ),
-        ),
+        )
+        + response_shape([f"q{i}" for i in pending]),
         validate,
         lambda _: {v["path"] for v in data["proposal"]["sources"].values()},
     )

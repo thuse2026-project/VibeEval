@@ -1075,6 +1075,7 @@ def enqueue(db, owner, task, key, body):
             # Bind new reader-facing audits to the approved revision. Do not
             # reinterpret existing receipts when a service is upgraded.
             data["review_assignment"] = True
+            data["review_policy"] = "material-v1"
         data.pop("preliminary", None)
         # Resolve references such as "keep the same five topics" against
         # the proposal the examiner actually saw, before the author rewords it.
@@ -1304,7 +1305,16 @@ def repair_validation(db, draft, job):
     elif job.error_code in CORRECTABLE:
         reason = job.checkpoint.get("feedback")
         if reason and sources.safe_material(reason):
-            follow_up(db, draft, job, "draft", feedback=technical_feedback(job))
+            feedback = technical_feedback(job)
+            targets = set(feedback.get("targets", {})) | set(
+                feedback.get("conflicts", {})
+            )
+            question = None
+            if len(targets) == 1 and feedback.get("stage") == "explanation":
+                key = next(iter(targets))
+                if key in {"q1", "q2", "q3", "q4", "q5"}:
+                    question = int(key[1:])
+            follow_up(db, draft, job, "draft", question=question, feedback=feedback)
 
 
 def cancel(db, owner, task, key, jid):
