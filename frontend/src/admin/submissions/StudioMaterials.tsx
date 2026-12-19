@@ -399,6 +399,17 @@ export default function StudioMaterials({ item, save, disabled, edit, expire, al
       {tab === 'verify' && <>
         {item.proof && <Evidence proof={item.proof} content={data} index={view.index} select={index => change({ index, second: true })} />}
         {!item.proof && !!item.disputed_checks?.length && <UnresolvedChecks item={item} />}
+        {!item.proof && !item.disputed_checks?.length && data.document?.questions.some(q => q.checks.some(c => c.python)) &&
+          <section className="studio-review">
+            <h3>Python 验证用例</h3>
+            <p>以下为当前草稿的验证代码与预期。交付验证完成后可核对独立推演和固定源码实测结果。</p>
+            {data.document.questions.flatMap((q, i) => q.checks.filter(c => c.python).map(c =>
+              <details key={c.key}>
+                <summary>第 {i + 1} 问 · {q.title}{q.checks.length > 1 ? ' · ' + c.key : ''}</summary>
+                <pre>{c.python}</pre>
+                <dl className="studio-results"><dt>草稿预期</dt><dd><code>{outputs(c.expected)}</code></dd></dl>
+              </details>))}
+          </section>}
         {data.preliminary && <ReviewRecord title="起草前独立复审" review={data.preliminary} />}
         {!item.proof && !item.disputed_checks?.length && <p>当前修订尚未完成交付验证。修改后需要重新验证。</p>}
       </>}
