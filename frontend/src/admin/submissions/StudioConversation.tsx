@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useStudioInput } from './studioInput';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { renderMarkdown } from '../../shared/markdown';
 import { DiscussionComposer, DiscussionThread, Outline } from './StudioDiscussion';
@@ -21,9 +22,25 @@ function eventLabel(event: Progress) {
     '读取 ' + (event.data.target?.split('/').pop() ?? '材料');
   return progressLabel(event.data.step ?? event.kind, event.data);
 }
+const runNames = { draft: '起草与修订', validate: '验证与审核', discuss: '回复', plan: '方案讨论', release: '试考与入库' };
+function RunTime({ job, events }: { job: Run; events: Progress[] }) {
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  if (!job.created_at) return null;
+  const elapsed = Math.max(0, now - job.created_at);
+  const calls = Math.max(job.usage?.requests ?? 0, ...events.map(e =>
+    e.kind === 'request' ? e.data.count ?? 0 : e.kind === 'usage' ? e.data.requests ?? 0 : 0));
+  return <small className="studio-elapsed">本次{runNames[job.action]}已用 {elapsed < 60 ? elapsed + ' 秒' :
+    Math.floor(elapsed / 60) + ' 分 ' + String(elapsed % 60).padStart(2, '0') + ' 秒'}
+    {calls > 0 && <> · 已发出 {calls} 次模型请求</>}</small>;
+}
 function LiveProgress({ job, events, cancel, pending, kind }: { job: Run; events: Progress[]; cancel: () => void; pending: boolean; kind: string }) {
-  const rows = events.filter(e => e.job_id === job.id && ['tool', 'progress'].includes(e.kind)).slice(-6);
-  const latest = rows.filter(e => e.kind === 'progress').at(-1);
+  const activity = events.filter(e => e.job_id === job.id);
+  const latest = activity.filter(e => e.kind === 'progress' && e.created_at >= job.updated_at).at(-1);
+  const rows = activity.filter(e => ['tool', 'progress'].includes(e.kind)).slice(-6);
   const step = latest?.data.step ?? job.step;
   const unit = latest?.data ?? job.progress;
   const release = job.action === 'release';
@@ -50,6 +67,7 @@ function LiveProgress({ job, events, cancel, pending, kind }: { job: Run; events
   return <section className="studio-live">
     <div className="studio-row"><strong role="status"><i />{headline}</strong>
       <button disabled={pending} className="studio-accent" onClick={cancel}><WorkspaceIcon name="stop" />{job.action === 'release' ? '暂停' : job.action === 'discuss' ? '停止回复' : '暂停并修改要求'}</button></div>
+    <RunTime job={job} events={activity} />
     {release && <>
       <p>在独立考场核对材料、阶段权限与评分。全部通过后，当前版本才会进入私有题库。</p>
       <ol className="studio-progress">{[...trials.map(key => samples[key] + '试考'), '确认回执并入库'].map((title, i) => {
@@ -132,17 +150,18 @@ function Completion({ item }: { item: Detail }) {
 }
 
 type Props = {
+  inputId: string;
   item: Detail; active: Run | null; events: Progress[]; pending: boolean; readOnly: boolean;
   run: Submit; cancel: (job: Run) => void; save: Save; revise: () => void;
   returnTo: string | null; local: string; download: () => void;
   allChecks: boolean; setAllChecks: (value: boolean) => void;
 };
 
-export default function StudioConversation({ item, readOnly, active, events, pending, run, cancel, save, revise, returnTo, local, download, allChecks, setAllChecks }: Props) {
+export default function StudioConversation({ inputId, item, readOnly, active, events, pending, run, cancel, save, revise, returnTo, local, download, allChecks, setAllChecks }: Props) {
   const data = item.content;
   const proposed = confirmedPlan(item);
-  const [message, setMessage] = useState('');
-  const [partChoice, setPart] = useState('');
+  const input = useStudioInput(inputId + ':requirements', { text: '' });
+  const { text: message, target: partChoice } = input;
   const [editing, setEditing] = useState(false);
   const [changeAfterFailure, setChangeAfterFailure] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -217,8 +236,8 @@ export default function StudioConversation({ item, readOnly, active, events, pen
       if (await run({ action: 'draft', confirm: true, decision_id: proposed.id, message: body,
         ...(verifyEveryQuestion && { require_checks: true }),
         ...((repair || item.automatic) && { auto_repair: true }),
-        ...(part !== 'all' && { question: Number(part) }) })) setMessage('');
-    } else if (await run({ action: 'plan', message: body, ...(verifyEveryQuestion && { require_checks: true }) })) setMessage('');
+        ...(part !== 'all' && { question: Number(part) }) })) input.clear();
+    } else if (await run({ action: 'plan', message: body, ...(verifyEveryQuestion && { require_checks: true }) })) input.clear();
   }
 
   function addChecks() {
@@ -283,6 +302,8 @@ export default function StudioConversation({ item, readOnly, active, events, pen
           revisionIssue ? 'Agent 提交的修改不完整。继续后会核对原要求并补全修改。你也可以先查看上一版，或与 Agent 讨论。' :
           inconsistent ? '两次实测一致，但复核报告中的结论和结果对不上。继续后会重新运行用例并独立复核，通过前不能入库。' :
           formatIssue ? '两次运行结果一致，独立复核的回复格式有误。已保留当前草稿，可继续核验。' :
+          resume.error_code === 'PROPOSAL_FORMAT' && resume.action === 'validate' ?
+            '核验记录不完整，当前版本还没有通过审核。继续后会重新核对缺失的部分，无需重新起草。' :
           resume.error_code === 'PROPOSAL_FORMAT' ? 'Agent 未能生成完整材料，继续后会重新处理这一步。' : errorText(resume.error_code ?? '')}</p>
         {!incomplete && !inconsistent && <small>停在「{stepLabel(resume.step)}」 · {data.document ? '已保留上一份草稿' : '已保留确认的方案'}</small>}
         {quickResume && canCompose && <div className="studio-actions studio-recovery">
@@ -296,7 +317,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
       </section>}
       {!current && failed && !resume && !!explanations.length && <section className="studio-recommend" role="status">
         <h3>第 {explanations.map(x => x.question).join('、')} 问需要修正</h3>
-        <p>草稿预期与实测一致，题面、答案或评分仍有冲突。草稿已保留，修订后会重新验证和独立审核。</p>
+        <p>现有材料和要求或核验依据有冲突。草稿已保留，修订后会重新验证和独立审核。</p>
         <details onToggle={revealDetails}><summary>查看逐问依据</summary>
           <ul>{explanations.map(x => <li key={x.question}>{x.message}</li>)}</ul>
         </details>
@@ -382,7 +403,7 @@ export default function StudioConversation({ item, readOnly, active, events, pen
       </div>}
     </>}
     {chat && !current && !readOnly && <div hidden={checking}>
-      <DiscussionComposer item={item} disabled={busy || checking} run={run} changed={() => setConfirmed(false)}
+      <DiscussionComposer inputId={inputId + ':discussion'} item={item} disabled={busy || checking} run={run} changed={() => setConfirmed(false)}
         resume={!!resume} repair={repair} needsAnswer={needsAnswer} />
     </div>}
     {!chat && canCompose && !quickResume && (item.stage !== 'review' || editing) && <div className="studio-composer">
@@ -396,15 +417,16 @@ export default function StudioConversation({ item, readOnly, active, events, pen
         <span className="studio-row">{resume ? '修改要求（可选）' : needsAnswer ? '回复审核问题' : repair ? '修改命题要求（可选）' : data.document ? '要求 Agent 修订' : '补充要求（可选）'}
           <small aria-hidden="true">{message.length} / {messageLimit}</small></span>
         <textarea rows={5} maxLength={messageLimit} value={message} disabled={busy}
-          onChange={e => setMessage(e.target.value)} placeholder={draftIssue ? '只需说明想调整的地方，其余要求会保留。' : repair ?
+          onChange={e => input.update({ text: e.target.value })} placeholder={draftIssue ? '只需说明想调整的地方，其余要求会保留。' : repair ?
             '留空沿用原要求。也可以写下新的考点、难度或限制，Agent 会结合验证反馈修订。' : interrupted && !checks.length ?
             '可在下方选择小问，继续上次修订。也可以在这里补充新的要求。' : actionHint(item)} />
       </label>
+      {input.restored && <small>已恢复此标签页尚未发送的要求。</small>}
       {proposed && item.automatic && !resume && !repair && <small>确认后自动起草、验证和审核，最多 3 轮。可随时暂停修改，入库前由你确认。</small>}
       {repair && !resume && <small>{atLimit ? '已达本次修订上限。' : '已停下，等待你确认。'}点击后最多修订和复验 {item.repair_limit} 轮，可随时暂停。通过后由你确认入库。</small>}
       <div className="studio-actions">
         {data.document && (!resume || !!message.trim()) && <label>修订范围
-          <select value={part} disabled={busy} onChange={e => setPart(e.target.value)}>
+          <select value={part} disabled={busy} onChange={e => input.update({ target: e.target.value })}>
             <option value="all">整题及评分材料</option>
             {data.document.questions.map((q, i) => <option key={i} value={String(i + 1)}>仅第 {i + 1} 问 · {q.title}</option>)}
           </select>

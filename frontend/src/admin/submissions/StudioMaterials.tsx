@@ -241,7 +241,7 @@ function Evidence({ proof, content, index, select }: { proof: Proof; content: Co
           {r.observations && <details><summary>实测输出</summary><pre>{pretty(r.observations)}</pre></details>}
         </details>)}
       </section>}
-    <ContrastReview proof={proof} />
+    {content.document && <ContrastReview proof={proof} document={content.document} />}
     {!!proof.trials?.length && <section className="studio-review"><h3>试考回执</h3>
       {proof.trials.map(t => <details key={t.sample}>
         <summary>{samples[t.sample]} · {t.total} 分 · {t.locked ? '已锁定' : '待核实'}</summary>

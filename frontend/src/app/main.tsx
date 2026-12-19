@@ -12,6 +12,7 @@ import QuestionAuthoring from '../admin/submissions/QuestionAuthoring';
 import type { ReviewDraft } from '../admin/submissions/reviewModel';
 import { bankPath, clearFilters } from '../admin/submissions/paperDraft';
 import { saveRoomView } from '../admin/submissions/roomModel';
+import { clearStudioInputs } from '../admin/submissions/studioInput';
 import { api, ApiError, type Examiner } from '../shared/api';
 import './style.css';
 import { CandidateAppearance } from '../shared/components/CandidateAppearance';
@@ -148,6 +149,7 @@ function App() {
       if (user) {
         saveRoomView(user.username, null);
         clearFilters(user.username);
+        clearStudioInputs(user.username);
       }
       authRequest.current++; setUser(null);
       clearInterrupted();

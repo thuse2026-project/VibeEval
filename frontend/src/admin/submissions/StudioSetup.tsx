@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useStudioInput } from './studioInput';
 import { ApiError } from '../../shared/api';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { questionKinds } from './questionLabels';
@@ -65,13 +66,15 @@ function SourceInfo({ source }: { source: Inventory }) {
 type Props = {
   task: string; detail?: Detail; original?: Original; sources: Source[]; pending: boolean;
   registered: (source: Source) => void; cancel?: () => void; expire: () => void;
-  submit: (value: Form, run: boolean) => Promise<void>;
+  inputId: string;
+  submit: (value: Form, run: boolean) => Promise<boolean>;
 };
 
-export default function StudioSetup({ task, detail, original, sources, pending, registered, cancel, expire, submit }: Props) {
+export default function StudioSetup({ task, inputId, detail, original, sources, pending, registered, cancel, expire, submit }: Props) {
   const scope = detail?.content.scope;
   const [kind, setKind] = useState(original?.kind ?? detail?.kind ?? 'auto');
-  const [goal, setGoal] = useState(detail?.content.goal ?? (original ? '保留《' + original.title + '》的考点与约束，按原题补齐考试材料。' : ''));
+  const input = useStudioInput(inputId, { text: detail?.content.goal ?? (original ? '保留《' + original.title + '》的考点与约束，按原题补齐考试材料。' : '') });
+  const goal = input.text;
   const [mode, setMode] = useState<Mode>(scope ? 'saved' : 'github');
   const [repo, setRepo] = useState(original?.repository ?? scope?.repository ?? '');
   const [ref, setRef] = useState(original?.source_version ?? '');
@@ -168,7 +171,8 @@ export default function StudioSetup({ task, detail, original, sources, pending, 
     }
     void submit({ kind, goal: goal.trim(), ...(original && { from_item: original.item_key }),
       ...(source && { selection: { source_id: source.id, consent: true, files: selected,
-        writable: fixed ? writable : [], ...(kind === 'bug_fix' && reference && { reference_id: reference }) } }) }, start);
+        writable: fixed ? writable : [], ...(kind === 'bug_fix' && reference && { reference_id: reference }) } }) }, start)
+      .then(saved => { if (saved) input.clear(); });
   }
 
   return <section className="studio-setup studio-panel" aria-label="设置命题范围">
@@ -177,13 +181,14 @@ export default function StudioSetup({ task, detail, original, sources, pending, 
         <p>{original ? '从已上传的原题生成新题号，保留原件。' :
           detail ? '修改范围会保留历史版本，重新进行方案确认和验证。' : '从一个想法开始。选好源码后，Agent 会阅读仓库，和你一起确定考点。'}</p>
       </div>
-      {cancel && <button type="button" disabled={busy} onClick={cancel}>取消</button>}
+      {cancel && <button type="button" disabled={busy} onClick={() => { input.clear(); cancel(); }}>取消</button>}
     </div>
     <label className="studio-brief">
       <span className="studio-row">考查目标与边界<small aria-hidden="true">{goal.length} / 6000</small></span>
-      <textarea rows={8} value={goal} onChange={e => setGoal(e.target.value)} maxLength={6000}
+      <textarea rows={8} value={goal} onChange={e => input.update({ text: e.target.value })} maxLength={6000}
         placeholder={hints[kind]} disabled={busy} />
     </label>
+    {input.restored && <small>已恢复此标签页的目标文字，请重新核对题型、源码范围与授权。</small>}
     <div className="studio-form">
       <div className="studio-column">
         <fieldset disabled={busy || !!original || !!detail?.content.original} className="studio-kinds">

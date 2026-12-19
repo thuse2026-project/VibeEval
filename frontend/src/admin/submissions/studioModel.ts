@@ -17,7 +17,7 @@ export type Run = {
   progress?: { sample?: string; sample_index?: string; review_questions?: string };
   repair_cycle?: number; repair_limit?: number;
   id: string; item_key: string; revision: number; action: 'draft' | 'plan' | 'validate' | 'release' | 'discuss';
-  status: string; step: string; error_code: string | null; usage: Usage; updated_at: number;
+  status: string; step: string; error_code: string | null; usage: Usage; created_at?: number; updated_at: number;
 };
 export type Item = {
   task_id: string; item_key: string; kind: string; title: string; revision: number;
@@ -25,7 +25,8 @@ export type Item = {
 };
 export type Task = { id: string; read_only?: boolean; items: Item[]; usage: Usage; model_usage?: (Usage & { name: string })[]; active: Run | null; sequence: number };
 export type Line = { path: string; start: number; end: number; quote: string };
-export type Review = { verdict: string; fields: string[]; refs: string[]; issues: string[]; conclusion: string };
+export type Review = { verdict: string; fields: string[]; refs: string[]; issues: string[]; conclusion: string;
+  contrast?: { basis: string } };
 export type Proposal = {
   title: string; id: string; summary: string; suggestion: string; question: string;
   audience?: string; difficulty?: string; outline?: string[]; static?: Record<string, string>; check_questions?: number[];
@@ -107,7 +108,7 @@ export function confirmedPlan(item: Detail) {
 }
 export type Progress = {
   sequence: number; item_key: string; kind: string; job_id: string | null; created_at: number;
-  data: { step?: string; tool?: string; target?: string; code?: string; action?: string } & NonNullable<Run['progress']>;
+  data: { step?: string; tool?: string; target?: string; code?: string; action?: string; count?: number; requests?: number } & NonNullable<Run['progress']>;
 };
 export type Change = Partial<Form> & { document?: Document; variants?: Variants; transfer?: string; restore?: number };
 export type Action = { resume_id?: string; discussion_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; auto_repair?: boolean; require_checks?: boolean };

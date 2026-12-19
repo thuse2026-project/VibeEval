@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useStudioInput } from './studioInput';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { renderMarkdown } from '../../shared/markdown';
 import { minute } from './roomModel';
@@ -95,19 +95,20 @@ function requestedQuestion(text: string) {
   return matches.size === 1 ? [...matches][0] : undefined;
 }
 
-export function DiscussionComposer({ item, disabled, run, changed, resume, repair, needsAnswer }: {
+export function DiscussionComposer({ inputId, item, disabled, run, changed, resume, repair, needsAnswer }: {
+  inputId: string;
   item: Detail; disabled: boolean; run: Submit; changed: () => void;
   resume: boolean; repair: boolean; needsAnswer: boolean;
 }) {
   const pausedForEdits = resume && item.job?.status === 'cancelled';
-  const [mode, setMode] = useState<Mode>(needsAnswer || pausedForEdits ? 'draft' : 'discuss');
-  const [text, setText] = useState('');
-  const [choice, setTarget] = useState('');
+  const published = item.stage === 'published';
+  const input = useStudioInput(inputId, { text: '', mode: needsAnswer || pausedForEdits ? 'draft' : 'discuss' });
+  const mode = published ? 'discuss' : input.mode ?? 'discuss';
+  const { text, target: choice } = input;
   const requested = mode === 'draft' ? requestedQuestion(text) : undefined;
   const target = choice || requested || String((resume && item.job?.question) || 'all');
   const mismatch = requested && target !== requested;
   const outside = requested && Number(requested) > (item.content.document?.questions.length ?? 0);
-  const published = item.stage === 'published';
   const proposal = item.content.proposal;
   const prompt = mode === 'discuss' ? (repair || resume ? '可以先问问这次为什么停下，或选择“直接修改”补充要求。' : '例如，为什么这样设计第 3 问？请解释它的参考答案。') :
     mode === 'plan' ? '说说你想换成什么考查方向。确认新方案前会保留本稿。' :
@@ -120,28 +121,29 @@ export function DiscussionComposer({ item, disabled, run, changed, resume, repai
       action: mode, message, decision_id: proposal.id, confirm: true, auto_repair: true,
       ...(target !== 'all' && { question: Number(target) }),
     }) : await run({ action: mode, message });
-    if (ok) setText('');
+    if (ok) input.clear();
   };
   return <div className="studio-composer studio-discussion">
     <div className="studio-row">
       {!published ? <div className="studio-switch" role="group" aria-label="对话方式">
         {(Object.keys(modes) as Mode[]).map(m => <button key={m} aria-pressed={mode === m} disabled={disabled}
-          onClick={() => { setMode(m); changed(); }}>{modes[m]}</button>)}
+          onClick={() => { input.update({ mode: m }); changed(); }}>{modes[m]}</button>)}
       </div> : <strong>咨询已归档的题目</strong>}
       <small aria-hidden="true">{text.length} / 6000</small>
     </div>
     <textarea aria-label={mode === 'draft' ? '修改要求' : '给命题 Agent 的消息'} rows={4} maxLength={6000}
-      disabled={disabled} value={text} onChange={e => { setText(e.target.value); changed(); }}
+      disabled={disabled} value={text} onChange={e => { input.update({ text: e.target.value }); changed(); }}
       onKeyDown={e => {
         if (mode !== 'draft' && (e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
           e.preventDefault(); void send();
         }
       }} placeholder={prompt} />
+    {input.restored && <small>已恢复此标签页尚未发送的文字。</small>}
     {outside ? <small role="alert">本题没有第 {requested} 问，请检查题号。</small> :
       mismatch ? <small role="alert">文字要求只改第 {requested} 问，请核对修订范围。</small> : null}
     <div className="studio-actions">
       {mode === 'draft' ? <label>修订范围
-        <select value={target} disabled={disabled} onChange={e => setTarget(e.target.value)}>
+        <select value={target} disabled={disabled} onChange={e => input.update({ target: e.target.value })}>
           <option value="all">整题及评分材料</option>
           {item.content.document?.questions.map((q, i) => <option key={i} value={String(i + 1)}>仅第 {i + 1} 问 · {q.title}</option>)}
         </select>

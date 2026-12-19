@@ -105,21 +105,42 @@ export function FactReview({ proof, content, index, select }: {
   </section>;
 }
 
-export function ContrastReview({ proof }: { proof: Proof }) {
+export function ContrastReview({ proof, document }: { proof: Proof; document: NonNullable<Content['document']> }) {
   const pair = proof.verification?.contrast;
   if (!pair) return null;
   const target = proof.trial_contrast;
   const scores = (sample: string) => proof.trials?.find(t => t.sample === sample)?.scores;
   const result = (sample: string) => target ? scores(sample)?.[target.criterion] : undefined;
+  // The trial varies one span. Report any collateral score movement without
+  // inferring its cause or changing the locked grades.
+  const baseline = scores('reference');
+  const changes = target && baseline ? document.questions.flatMap((q, i) => q.marks.flatMap((mark, j) => {
+    const key = 'q' + (i + 1) + '.' + mark.key;
+    if (key === target.criterion || typeof baseline[key] !== 'number') return [];
+    return ['equivalent', 'mistake'].flatMap(sample => {
+      const after = scores(sample)?.[key];
+      return typeof after === 'number' && after !== baseline[key] ?
+        [{ key, sample, before: baseline[key], after, question: i + 1, number: j + 1, anchor: mark.anchor }] : [];
+    });
+  })) : [];
   return <section className="studio-review studio-facts">
     <h3>评分区分度 · 第 {pair.question.slice(1)} 问</h3>
     <Text value={pair.anchor} />
     {target ? <p>目标评分点满分 {target.maximum} 分。原回答得 {result('reference')} 分，等义改写得 {result('equivalent')} 分，易错回答得 {result('mistake')} 分。</p> :
       <p>试考将只替换一处表述，检查正确的改写能否得分，关键误解能否被识别。</p>}
+    {!!changes.length && <details>
+      <summary>其他评分点也发生变化 · {changes.length} 处</summary>
+      <p>试答只改了一处。请核对是否有重复扣分或评分波动。</p>
+      {changes.map(c => <div key={c.sample + c.key}>
+        <strong>第 {c.question} 问 · 评分点 {c.number} · {c.sample === 'equivalent' ? '等义改写' : '易错回答'}从 {c.before} 分变为 {c.after} 分</strong>
+        <Text value={c.anchor} />
+      </div>)}
+    </details>}
     <details><summary>对照三种表述</summary>
       <dl>{[['原回答', pair.before], ['等义改写', pair.equivalent], ['故意写错', pair.mistake]].map(([label, value]) =>
         <div className="studio-excerpt" key={label}><dt>{label}</dt><dd><Text value={value} /></dd></div>)}</dl>
-      <Text value={pair.basis} />
+      <small>技术审核的判分依据</small><Text value={pair.basis} />
+      {proof.review.contrast && <><small>独立终审的判分依据</small><Text value={proof.review.contrast.basis} /></>}
     </details>
   </section>;
 }

@@ -10,13 +10,14 @@ import StudioConversation from './StudioConversation';
 import StudioEditor from './StudioEditor';
 import StudioMaterials from './StudioMaterials';
 import StudioSetup from './StudioSetup';
+import { inputKey } from './studioInput';
 import './studio.css';
 
 type Props = {
   account: string; taskId: string; search: string; onNavigate: (url: string, replace?: boolean) => void; onExpired: () => void;
 };
 
-export default function AuthoringStudio({ taskId, search, onNavigate, onExpired }: Props) {
+export default function AuthoringStudio({ account, taskId, search, onNavigate, onExpired }: Props) {
   const path = taskPath(taskId);
   const params = new URLSearchParams(search);
   const returnTo = safeReturn(search);
@@ -158,7 +159,7 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
     setEvents([]);
   }
   async function submit(form: Form, start: boolean) {
-    await operate(async () => {
+    return operate(async () => {
       const row = sourcing && item
         ? await mutate<Detail>('/drafts/' + item.item_key, { ...form, revision: item.revision }, 'PATCH')
         : await mutate<Detail>('/drafts', form);
@@ -252,6 +253,7 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
           <span>{active.item_key.toUpperCase()} 正在运行，同一任务一次处理一道题。</span>
           <button onClick={() => select(active.item_key)}>查看进度</button></div>}
         {setup && task.read_only ? <a href={path + back}>前往本地命题与上传</a> : setup ? <StudioSetup key={(sourcing ? 'scope' : 'add') + (original?.item_key ?? '')}
+          inputId={inputKey(account, taskId, 'goal', sourcing ? currentView : original?.item_key)}
           task={taskId} detail={sourcing ? item : undefined} original={original}
           sources={sources} registered={s => setSources(old => [s, ...old.filter(x => x.id !== s.id)])}
           pending={pending || !!active} expire={onExpired} submit={submit}
@@ -275,6 +277,7 @@ export default function AuthoringStudio({ taskId, search, onNavigate, onExpired 
               </button>
             </div>}
             <StudioConversation key={'talk:' + (item.proof?.hash ?? item.digest)} item={item} readOnly={!!task.read_only} active={task.active} pending={pending} events={events} save={save} run={perform}
+              inputId={inputKey(account, currentView, item.proof?.hash)}
               allChecks={allChecks} setAllChecks={value => setVerifyAll(value ? currentView : '')}
               cancel={cancel} local={path + back} returnTo={returnTo} revise={() => setSourcing(true)}
               download={() => void operate(() => download(taskId, item.item_key))} />

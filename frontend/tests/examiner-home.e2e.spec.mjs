@@ -127,8 +127,11 @@ test('first online question opens directly in setup and saving reveals the task 
   const goal = page.getByLabel('考查目标与边界');
   await expect(goal).toBeVisible();
   await expect(page.locator('.studio-side')).toHaveCount(0);
-  await page.getByRole('radio', { name: /代码审阅/ }).check();
   await goal.fill('检查会议时间段是否有重叠');
+  await page.reload();
+  await expect(goal).toHaveValue('检查会议时间段是否有重叠');
+  await expect(page.getByText('已恢复此标签页的目标文字，请重新核对题型、源码范围与授权。')).toBeVisible();
+  await page.getByRole('radio', { name: /代码审阅/ }).check();
   await page.getByRole('button', { name: '上传源码 ZIP' }).click();
   await expect(page.getByLabel('仓库名称')).toBeVisible();
   await page.getByRole('button', { name: 'GitHub', exact: true }).click();
@@ -189,6 +192,10 @@ test('automatic authoring offers a checkpoint or changed instructions after a pa
   expect(posts[1]).not.toHaveProperty('confirm');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('.studio-composer textarea').fill('空队列指定默认值');
+  await page.reload();
+  await expect(page.locator('.studio-composer textarea')).toHaveValue('空队列指定默认值');
+  await expect(page.getByText('已恢复此标签页尚未发送的要求。')).toBeVisible();
+  expect(posts).toHaveLength(2);
   await expect(resume).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.getByRole('button', { name: '更新要求并继续' }).click();
@@ -198,6 +205,11 @@ test('automatic authoring offers a checkpoint or changed instructions after a pa
   expect(posts[2]).not.toHaveProperty('resume_id');
   Object.assign(job, { status: 'paused', error_code: 'BUDGET' });
   await page.reload();
+  // The mocked 409 did not accept the message. A reload must not discard
+  // the edits or default to resuming with the old requirements.
+  await expect(page.locator('.studio-composer textarea')).toHaveValue('空队列指定默认值');
+  await expect(page.getByRole('button', { name: '额度调整后继续' })).toHaveCount(0);
+  await page.locator('.studio-composer textarea').clear();
   await expect(page.getByRole('button', { name: '额度调整后继续' })).toBeEnabled();
   expect(posts).toHaveLength(3);
   Object.assign(job, { action: 'validate', step: 'reconcile_repair_repair', status: 'failed', error_code: 'PROPOSAL_FORMAT' });
@@ -219,6 +231,8 @@ test('automatic authoring offers a checkpoint or changed instructions after a pa
   await expect(resume).toHaveCount(0);
   await expect(page.getByRole('button', { name: '更新要求并继续' })).toBeEnabled();
   await page.reload();
+  await expect(page.getByLabel('修改要求（可选）')).toHaveValue('保留第 2 问');
+  await page.getByLabel('修改要求（可选）').clear();
   await resume.click();
   await expect.poll(() => posts.length).toBe(5);
   expect(posts[4]).toMatchObject({ action: 'draft', revision: 3, resume_id: job.id });
@@ -280,6 +294,9 @@ test('a failed validation can target one wrong question without rewriting a corr
     path: '/api/v1/admin/r2/authoring/' + id + '/drafts/q1/decisions/approved/answer' });
   await expect(editor).toHaveValue('第二问改为负数输入');
   await page.reload();
+  await expect(editor).toHaveValue('第二问改为负数输入');
+  await expect(fix).toHaveCount(0);
+  await editor.clear();
   await fix.click();
   await expect.poll(() => requests.length).toBe(2);
   expect(requests[1]).toMatchObject({ question: 2, auto_repair: true, action: 'draft', message: '' });
@@ -450,6 +467,12 @@ test('new studio keeps a certified version during discussion and scopes any acce
     }])),
     contrast: { question: 'q2', anchor: '说明返回值如何得到', before: '取首项', equivalent: '取第一项', mistake: '取最后一项', basis: '检查顺序' },
   };
+  item.proof.review = { ...review, contrast: { basis: '下标零取首项' } };
+  item.proof.trial_contrast = { criterion: 'q2.x', maximum: 20 };
+  item.proof.trials = ['reference', 'equivalent', 'mistake'].map((sample, i) => ({
+    sample, total: i === 2 ? 78 : 100, scores: { 'q2.x': i === 2 ? 0 : 20, 'q1.x': i === 2 ? 18 : 20 },
+    objective: null, process: null, answers: i === 2 ? 78 : 100, locked: true,
+  }));
   item.proof.behavior = {
     mode: 'observations', results: { checks: [{ key: 'slug', matches: true, actual: [{ value: 'hello_x' }] }] },
     predictions: { slug: [{ value: 'Hello_X' }] },
@@ -488,10 +511,15 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(page.locator('.studio-fact > summary code')).toHaveText('value');
   await expect(page.getByText('样例回答1', { exact: true })).toBeVisible();
   await page.getByText('对照三种表述', { exact: true }).click();
+  await expect(page.getByText('下标零取首项')).toBeVisible();
+  await page.getByText('其他评分点也发生变化 · 1 处').click();
+  await expect(page.getByText('第 1 问 · 评分点 1 · 易错回答从 20 分变为 18 分')).toBeVisible();
   await expect(page.getByText('取最后一项', { exact: true })).toBeVisible();
   await button('考生预览').click();
   await expect(trace).toHaveCount(0);
   await expect(page.getByText('取最后一项', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('下标零取首项')).toHaveCount(0);
+  await expect(page.getByText(/其他评分点也发生变化/)).toHaveCount(0);
   await expect(page.getByText('独立回答1', { exact: true })).toHaveCount(0);
   await expect(page.getByText('怀疑选取了末项', { exact: true })).toHaveCount(0);
   await expect(page.locator('.studio-materials')).toContainText('考生的问题1');
@@ -522,6 +550,8 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(apply).toBeVisible();
   await page.reload();
   await expect(apply).toBeVisible();
+  await expect(unsent).toHaveValue('我还需要核对评分点');
+  expect(posts).toHaveLength(1);
   await expect(button('私有评分')).toHaveAttribute('aria-pressed', 'true');
   await button('考生预览').click();
   await expect(page.locator('.studio-materials')).toContainText('考生的问题1');
@@ -542,6 +572,10 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(page.getByRole('combobox', { name: '修订范围' })).toHaveValue('2');
   await expect(button('修改第 2 问并复验')).toBeEnabled();
   await page.getByRole('combobox', { name: '修订范围' }).selectOption('3');
+  await page.reload();
+  await expect(button('直接修改')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('combobox', { name: '修订范围' })).toHaveValue('3');
+  await expect(page.getByRole('textbox', { name: '修改要求' })).toHaveValue('第 2 问只改评分规则');
   await expect(page.getByText('文字要求只改第 2 问，请核对修订范围。')).toBeVisible();
   await expect(button('修改第 3 问并复验')).toBeDisabled();
   await page.getByRole('textbox', { name: '修改要求' }).fill('改成按门店查询');
@@ -568,9 +602,14 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(button('按原要求修订并复验')).toBeVisible();
   await page.getByText('查看逐问依据').click();
   await expect(page.getByText(/返回值和中间态写反/)).toBeVisible();
+  item.job = { id: 'audit-format', action: 'validate', status: 'failed', revision: 8,
+    step: 'audit2_repair', error_code: 'PROPOSAL_FORMAT', can_resume: true };
+  delete item.explanation_issues;
+  await page.reload();
+  await expect(page.getByText(/核验记录不完整/)).toBeVisible();
+  await expect(button('按原要求继续')).toHaveCount(1);
   item.job = { id: 'incomplete', action: 'draft', status: 'failed', revision: 8,
     step: 'draft_repair', error_code: 'PROPOSAL_FORMAT', can_resume: true };
-  delete item.explanation_issues;
   await page.reload();
   await expect(page.getByRole('heading', { name: '修订未完成，上一版草稿已保留' })).toBeVisible();
   await expect(button('按原要求继续')).toHaveCount(1);
@@ -583,8 +622,10 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await page.reload();
   await expect(page.locator('.studio-live').getByRole('status')).toContainText('排队等待验证');
   active = { ...active, status: 'running', step: 'audit2_repair', limit_question: 2,
+    created_at: Math.floor(Date.now() / 1000) - 70, usage: { requests: 4 },
     progress: { review_questions: '3、4' } };
   await page.reload();
+  await expect(page.locator('.studio-elapsed')).toHaveText(/本次验证与审核已用 1 分 .*已发出 4 次模型请求/);
   await expect(page.locator('.studio-live').getByRole('status')).toContainText('第 2 问已修改，正在复验整题');
   await expect(page.locator('.studio-live [aria-current="step"]')).toContainText('补充核对 · 第 3、4 问');
   active = { ...active, repair_cycle: 0, limit_question: undefined };
