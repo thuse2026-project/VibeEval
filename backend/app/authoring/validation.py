@@ -476,10 +476,17 @@ def validate(agent):
         image = prepared["image"]
         lease.save(image=image)
     if not image:
-        image = images.create_image(
-            cfg.sandbox, cfg.base, files, data["scope"]["writable"]
+        writable = data["scope"]["writable"]
+        if checkpoint.get("resumed_from"):
+            image = images.resumed_image(
+                cfg.sandbox, checkpoint.get("resume_image"), cfg.base, files, writable
+            )
+        if not image:
+            image = images.create_image(cfg.sandbox, cfg.base, files, writable)
+        lease.save(
+            image=image,
+            image_binding=images.image_binding(image, cfg.base, files, writable),
         )
-        lease.save(image=image)
     if cfg.sandbox.images.get(image).id != image:
         raise RunError("IMAGE_MISMATCH")
     compiled = compile_version(doc, subject, files, image)

@@ -915,6 +915,7 @@ class StudioTests(unittest.TestCase):
         self.client.post(self.q + "/runs", json=body).raise_for_status()
         lease = jobs.claim(self.factory)
         lease.step("audit2_repair")
+        lease.save(image_binding={"image": "fixture", "seal": "immutable"})
         lease.fail("PROPOSAL_FORMAT", "格式中断")
         self.assertTrue(self.client.get(self.q).json()["job"]["can_resume"])
         self.client.post(
@@ -923,6 +924,10 @@ class StudioTests(unittest.TestCase):
         resumed = jobs.claim(self.factory)
         checkpoint = agent.inputs(resumed).checkpoint
         self.assertEqual(checkpoint["resumed_from"], lease.id)
+        self.assertEqual(
+            checkpoint["resume_image"], {"image": "fixture", "seal": "immutable"}
+        )
+        self.assertNotIn("image", checkpoint)
         self.assertFalse(checkpoint["auto_repair"])
         self.assertEqual(checkpoint["cycle"], 0)
         resumed.fail("DISAGREEMENT", "需修订", repair=True)
@@ -1472,7 +1477,7 @@ class StudioTests(unittest.TestCase):
 
     def complete_check(self, lease, case, verdict, issues, *, conflict=None):
         image = "sha256:" + "b" * 64
-        cfg = Mock(audit_model="deepseek-v4-pro")
+        cfg = Mock(audit_model="deepseek-v4-pro", base="sha256:" + "b" * 64)
         cfg.sandbox.images.get.return_value.id = image
         reviewer = agent.Agent(lease, cfg, agent.inputs(lease))
         result = dict(wrong=dict(outputs=case["expected"], citation={}, basis="加一"))

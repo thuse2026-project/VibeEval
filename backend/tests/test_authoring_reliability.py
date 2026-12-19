@@ -427,6 +427,33 @@ class ResponseTests(unittest.TestCase):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_resume_uses_only_the_same_immutable_image_payload_and_permissions(self):
+        from docker.errors import ImageNotFound
+
+        from app.authoring import images
+
+        image, base = ("sha256:" + c * 64 for c in "ab")
+        engine = Mock()
+        engine.images.get.return_value.id = image
+        pin = images.image_binding(image, base, FILES, [])
+        for token, runtime, content, edits in (
+            (None, base, FILES, []),
+            ({**pin, "image": base}, base, FILES, []),
+            (pin, image, FILES, []),
+            (pin, base, {"example.py": "new"}, []),
+            (pin, base, FILES, ["example.py"]),
+        ):
+            self.assertIsNone(
+                images.resumed_image(engine, token, runtime, content, edits)
+            )
+        engine.images.get.assert_not_called()
+        self.assertEqual(images.resumed_image(engine, pin, base, FILES, []), image)
+        engine.images.get.return_value.id = base
+        with self.assertRaises(ValueError):
+            images.resumed_image(engine, pin, base, FILES, [])
+        engine.images.get.side_effect = ImageNotFound("pruned")
+        self.assertIsNone(images.resumed_image(engine, pin, base, FILES, []))
+
     def setUp(self):
         from test_authoring_compiler import FILES as SOURCE
         from test_authoring_compiler import example

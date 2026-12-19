@@ -721,6 +721,10 @@ def enqueue(db, owner, task, key, body):
             )
         }
         checkpoint["resumed_from"] = previous.id
+        if action == "validate" and previous.checkpoint.get("image_binding"):
+            # The creator, item, revision and digest have already been checked.
+            # No measured outputs, trial state or approvals cross this boundary.
+            checkpoint["resume_image"] = previous.checkpoint["image_binding"]
         if previous.error_code == "PROPOSAL_FORMAT" and previous.action == "draft":
             reason = previous.checkpoint.get("feedback")
             if reason and sources.safe_material(reason):

@@ -70,6 +70,34 @@ def workspace_archive(files, writable):
     return out.getvalue()
 
 
+def image_binding(image, base, files, writable):
+    """Seal an immutable image with the exact payload used to create it."""
+    archive = hashlib.sha256(workspace_archive(files, writable)).hexdigest()
+    return {"image": image, "seal": digest([image, base, archive])}
+
+
+def resumed_image(engine, binding, base, files, writable):
+    """Only a worker checkpoint can supply the image for an exact resume."""
+    from docker.errors import ImageNotFound
+
+    if not isinstance(binding, dict):
+        return None
+    image = binding.get("image")
+    if (
+        not isinstance(image, str)
+        or not re.fullmatch("sha256:[a-f0-9]{64}", image)
+        or image_binding(image, base, files, writable) != binding
+    ):
+        return None
+    try:
+        local = engine.images.get(image)
+    except ImageNotFound:
+        return None
+    if local.id != image:
+        raise ValueError("snapshot image identity mismatch")
+    return image
+
+
 def create_image(engine, base, files, writable):
     payload = workspace_archive(files, writable)
     if (
