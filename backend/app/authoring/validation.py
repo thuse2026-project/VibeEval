@@ -88,20 +88,38 @@ def compile_version(doc, material, files, image):
     )
 
 
-def repeat_checks(agent, compiled, files, issues, report):
+def repeat_checks(agent, compiled, files, issues, report, *, replays=None):
     lease = agent.lease
     lease.step("repeat")
     keys = {issue["key"] for issue in issues}
     cases = [c for q in compiled.draft.questions for c in q.checks if c.key in keys]
     measured = {r["key"]: r["actual"] for r in report["checks"] if r["key"] in keys}
     try:
-        repeat = verification.observations(
-            cases,
-            files,
-            compiled.spec.image_ref,
-            agent.cfg.docker_url,
-            guard=lease.check,
-        )
+        # Native evidence was obtained by running a second disposable guest in
+        # this very validation. Never accept a cached model or client report.
+        replays = replays or {}
+        missing = [c for c in cases if c.key not in replays]
+        if not replays:
+            repeat = verification.observations(
+                cases,
+                files,
+                compiled.spec.image_ref,
+                agent.cfg.docker_url,
+                guard=lease.check,
+            )
+        else:
+            runs = dict(replays)
+            if missing:
+                fresh = verification.observations(
+                    missing,
+                    files,
+                    compiled.spec.image_ref,
+                    agent.cfg.docker_url,
+                    guard=lease.check,
+                )
+                list(verification.measured(missing, fresh))
+                runs.update({r["key"]: r for r in fresh["checks"]})
+            repeat = {"status": "completed", "checks": [runs[c.key] for c in cases]}
         lease.save(repeat=repeat)
         repeated = {
             c.key: actual for c, actual, _ in verification.measured(cases, repeat)
@@ -212,11 +230,11 @@ def prior_resolution(
     return None
 
 
-def reconcile(agent, compiled, files, issues, behavior):
+def reconcile(agent, compiled, files, issues, behavior, *, replays=None):
     """Resolve prediction errors without granting any permission to edit."""
     lease = agent.lease
     cases, measured, repeat = repeat_checks(
-        agent, compiled, files, issues, behavior["results"]
+        agent, compiled, files, issues, behavior["results"], replays=replays
     )
     prompt = prompts.reconcile_prompt(
         cases,
@@ -247,7 +265,9 @@ def reconcile(agent, compiled, files, issues, behavior):
         # Within the existing turn budget, allow one correction of an
         # internally contradictory report. Keep a repeated mismatch as
         # evidence so the independent gate below can block delivery.
-        result = prompts.reconcile_results(cases, files, row)
+        result = prompts.reconcile_results(
+            cases, files, row, predictions=behavior["predictions"], measured=measured
+        )
         if not checked:
             checked = True
             prompts.check_explanation(cases, result, measured)
@@ -400,6 +420,7 @@ def verify_behavior(agent, compiled, files):
             lease.save(explanation_conflicts=conflicts, transitions=traces)
             raise Rejected("MATERIALS", "\n".join(conflicts.values())[:1600])
     lease.step("execution")
+    replays = {}
     try:
         witness = execution.collect(
             checks,
@@ -408,6 +429,7 @@ def verify_behavior(agent, compiled, files):
             compiled.spec.image_ref,
             agent.cfg.docker_url,
             lease.check,
+            replays=replays,
         )
     except ValueError as exc:
         raise RunError("RUNTIME") from exc
@@ -450,7 +472,7 @@ def verify_behavior(agent, compiled, files):
         behavior["transitions"] = traces
         behavior["transition_driver"] = digest(transitions.DRIVER)
     if issues:
-        reconcile(agent, compiled, files, issues, behavior)
+        reconcile(agent, compiled, files, issues, behavior, replays=replays)
     return behavior
 
 

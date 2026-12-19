@@ -86,7 +86,7 @@ class NativeTests(TestCase):
                 visits=[dict(step=2, lines={"inventory.py": [2]}, arguments={})],
             )
 
-        channel.call.side_effect = [reply(6), reply(7)]
+        channel.call.side_effect = [reply(6), reply(6), reply(7)]
 
         def fake(files, policy, image, url, *, runner, worker):
             self.assertEqual(worker, native.DRIVER)
@@ -97,6 +97,26 @@ class NativeTests(TestCase):
             report = verification.observations([c], self.files, "image", "daemon")
             self.assertFalse(report["checks"][0]["matches"])
             self.assertEqual(set(channel.call.call_args.kwargs), {"paths", "python"})
+            from app.authoring import validation
+
+            replays = {}
+            execution.collect(
+                [c],
+                report,
+                self.files,
+                "image",
+                "daemon",
+                lambda: None,
+                replays=replays,
+            )
+            compiled = Mock()
+            compiled.draft.questions = [Mock(checks=[c])]
+            _, _, second = validation.repeat_checks(
+                Mock(), compiled, self.files, [{"key": c.key}], report, replays=replays
+            )
+            self.assertEqual(channel.call.call_count, 2)
+            self.assertIsNot(second["checks"][0], report["checks"][0])
+            self.assertEqual(second, report)
             with self.assertRaisesRegex(ValueError, "复测"):
                 execution.collect(
                     [c], report, self.files, "image", "daemon", lambda: None
@@ -104,6 +124,38 @@ class NativeTests(TestCase):
             report["checks"][0]["driver"] = "different"
             with self.assertRaises(ValueError):
                 list(verification.measured([c], report))
+
+    def test_reconciliation_is_an_explicit_choice_not_implicit_agreement(self):
+        case = self.case()
+        predicted = {case.key: [{"value": {"a": [False]}}]}
+        measured = {case.key: [{"value": {"a": [0]}}]}
+        choices = prompts.output_options(case, predicted, measured)
+        self.assertEqual(len(choices), 2)
+        prompt = prompts.reconcile_prompt([case], predicted, measured)
+        self.assertNotIn('"measured":', prompt)
+        self.assertNotIn('"prediction":', prompt)
+
+        def read(selection, verdict="已解释"):
+            row = {
+                "case1": dict(
+                    outputs=selection,
+                    verdict=verdict,
+                    evidence=dict(path="inventory.py", start=1, end=2),
+                    basis="第一个输出保留原数值和布尔类型差异。",
+                )
+            }
+            return prompts.reconcile_results(
+                [case], self.files, row, predictions=predicted, measured=measured
+            )
+
+        first, second = choices
+        with self.assertRaises(ValueError):
+            read("not-a-choice")
+        with self.assertRaises(ValueError):
+            prompts.check_explanation([case], read(first), measured)
+        self.assertEqual(read([], "存疑")[case.key]["verdict"], "存疑")
+        self.assertEqual(read(second)[case.key]["outputs"], measured[case.key])
+        prompts.check_explanation([case], read(second), measured)
 
     def test_no_evidence_no_success(self):
         for visits in (

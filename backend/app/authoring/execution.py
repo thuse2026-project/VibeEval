@@ -230,7 +230,7 @@ def checked(case, files, report, expected):
     return out
 
 
-def collect(checks, report, files, image, docker_url, guard):
+def collect(checks, report, files, image, docker_url, guard, *, replays=None):
     from app.authoring import native
 
     witness = {}
@@ -242,6 +242,8 @@ def collect(checks, report, files, image, docker_url, guard):
             )["checks"][0]
             if scenarios.encode(first) != scenarios.encode(repeat):
                 raise ValueError("原生 Python 复测结果或执行路径发生变化")
+            if replays is not None:
+                replays[case.key] = repeat
             witness[case.key] = repeat["visits"]
             continue
         guard()
