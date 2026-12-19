@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from app.admin.authoring import owned_task
 from app.authoring import constraints, preflight, sources
 from app.authoring.draft import KIND_NAMES, Draft, Strict, apply_coding_rules
-from app.authoring.opencode import MODELS
+from app.authoring.opencode import MODELS, effort_suffix
 from app.authoring.skill import skill_digest
 from app.db.models import (
     AuthoringDraft,
@@ -1174,7 +1174,7 @@ def usage(calls):
 def model_usage(calls):
     by_model = {}
     for call in calls:
-        name = MODELS.get(call.get("model"), "未记录型号")
+        name = MODELS.get(call.get("model"), "未记录型号") + effort_suffix(call)
         by_model.setdefault(name, []).append(call)
     return [dict(name=name, **usage(rows)) for name, rows in sorted(by_model.items())]
 

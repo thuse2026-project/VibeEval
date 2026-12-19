@@ -28,6 +28,7 @@ from app.exam_flow.types import digest
 NAME = "vibeeval-question-authoring"
 MODEL = "deepseek-flash"
 MODELS = {MODEL: "DeepSeek Flash", "deepseek-v4-pro": "DeepSeek Pro"}
+EFFORTS = {"none": "none", "low": "low", "medium": "high", "high": "high", "max": "max"}
 GUEST = Path(__file__).with_name("guest.py")
 LIMIT = 2 * 1024 * 1024
 
@@ -38,6 +39,45 @@ class RunError(Exception):
     def __init__(self, code):
         super().__init__(code)
         self.code = code
+
+
+def effort_suffix(record):
+    effort = record.get("effort", "none")
+    if effort == "none" or effort not in EFFORTS:
+        return ""
+    if effort == "medium":
+        return " · 思考 medium（按 high 执行）"
+    return " · 思考 " + effort
+
+
+def effort_options(payload, effort):
+    """Only the worker can select the upstream thinking mode.
+
+    The native OpenCode variant governs tool-history serialization. At the
+    DeepSeek boundary preserve the requested alias (medium maps to high).
+    Never log, extract or persist reasoning text in a job or its receipts.
+    """
+    if effort not in EFFORTS:
+        raise RunError("MODEL_CONFIGURATION")
+    request = dict(payload)
+    request.pop("reasoning_effort", None)
+    if effort == "none":
+        request["thinking"] = {"type": "disabled"}
+    else:
+        request["thinking"] = {"type": "enabled"}
+        request["reasoning_effort"] = effort
+        messages = request.get("messages")
+        if not isinstance(messages, list) or any(
+            not isinstance(m, dict) for m in messages
+        ):
+            raise RunError("MODEL_PROTOCOL")
+        if request.get("tools") and any(
+            m.get("role") == "assistant"
+            and not isinstance(m.get("reasoning_content"), str)
+            for m in messages
+        ):
+            raise RunError("MODEL_PROTOCOL")
+    return request
 
 
 def policy(model=MODEL):
@@ -354,7 +394,12 @@ def relay(settings, channel, payload, usage, reserve, *, retry=True):
         raise RunError("MODEL_CONFIGURATION")
     if not payload.get("stream") or not isinstance(payload.get("messages"), list):
         raise RunError("MODEL_PROTOCOL")
-    payload["max_tokens"] = min(int(payload.get("max_tokens", 8192)), 8192)
+    # Reasoning tokens share the output window with the final JSON. Charge
+    # the entire window before transmission, including any tool follow-ups.
+    limit = 12288 if payload.get("thinking") == {"type": "enabled"} else 8192
+    payload["max_tokens"] = min(int(payload.get("max_tokens", limit)), limit)
+    if payload["max_tokens"] < 1:
+        raise RunError("MODEL_PROTOCOL")
     payload["stream_options"] = {"include_usage": True}
     raw = json.dumps(payload, ensure_ascii=False).encode()
     reserve(len(raw), payload["max_tokens"])
@@ -492,7 +537,10 @@ def run_turn(
     usage,
     timeout=600,
     complete=None,
+    effort="none",
 ):
+    if effort not in EFFORTS:
+        raise RunError("MODEL_CONFIGURATION")
     if not re.fullmatch("[A-Za-z0-9_-]{1,128}", key) or (recover and not session):
         raise RunError("TURN_ID")
     end = time.monotonic() + timeout
@@ -507,7 +555,12 @@ def run_turn(
     with isolated(engine, image, scope, files, source, model) as connection:
         channel = Channel(connection, guard)
         channel.send(
-            prompt=prompt, key=key, session=session, recover=recover, model=model
+            prompt=prompt,
+            key=key,
+            session=session,
+            recover=recover,
+            model=model,
+            variant=EFFORTS[effort],
         )
         ready = False
         current = None
@@ -535,7 +588,9 @@ def run_turn(
                 if recover:
                     raise RunError("INTERRUPTED")
                 progress.before(event["payload"])
-                payload = structured_delivery(event["payload"], complete)
+                payload = effort_options(
+                    structured_delivery(event["payload"], complete), effort
+                )
                 truncated = relay(settings, channel, payload, usage, reserve)
                 if truncated:
                     progress.truncated += 1

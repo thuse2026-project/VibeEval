@@ -19,7 +19,7 @@ from app.authoring import (
 from app.authoring import (
     evidence as gate,
 )
-from app.authoring.agent import require_tools
+from app.authoring.agent import effort_of, require_tools
 from app.authoring.draft import Draft
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import MODEL, RunError
@@ -116,7 +116,7 @@ def repeat_checks(agent, compiled, files, issues, report):
     return cases, measured, repeat
 
 
-def _reparse_resolution(prior, cases, files, prompt, measured, model):
+def _reparse_resolution(prior, cases, files, prompt, measured, model, effort):
     """Only recover complete, unanimous records rejected at the format gate.
 
     A doubt or disagreement anywhere in the original transcript disqualifies
@@ -132,6 +132,7 @@ def _reparse_resolution(prior, cases, files, prompt, measured, model):
     for turn in turns:
         if (
             turn["model"] != model
+            or turn.get("effort", "none") != effort
             or turn["role"] != "reconcile"
             or turn["scope"] != first["scope"]
             or turn["session"] != first["session"]
@@ -150,6 +151,7 @@ def _reparse_resolution(prior, cases, files, prompt, measured, model):
         "findings": findings,
         "receipt": dict(
             model=model,
+            effort=effort,
             tools=tools,
             input_hash=first["request"],
             output_hash=digest(findings),
@@ -160,20 +162,23 @@ def _reparse_resolution(prior, cases, files, prompt, measured, model):
 
 
 def prior_resolution(
-    cases, files, prompt, prior, blind, image, measured, *, model=MODEL
+    cases, files, prompt, prior, blind, image, measured, *, model=MODEL, effort="none"
 ):
     """Bind a completed second reading to the exact blind read and fresh reruns."""
     if not prior:
         return None
     try:
         if "transcripts" in prior:
-            prior = _reparse_resolution(prior, cases, files, prompt, measured, model)
+            prior = _reparse_resolution(
+                prior, cases, files, prompt, measured, model, effort
+            )
             if not prior:
                 return None
         receipt = prior["receipt"]
         if (
             not prior["job"]
             or receipt.get("model", MODEL) != model
+            or receipt.get("effort", "none") != effort
             or prior["job"] != blind.get("reused_from")
             or prior["image"] != image
             or not receipt["session_hash"]
@@ -230,6 +235,7 @@ def reconcile(agent, compiled, files, issues, behavior):
             compiled.spec.image_ref,
             measured,
             model=agent.model_for("reconcile"),
+            effort=effort_of(agent),
         )
     if prior:
         lease.step("reuse_reconciliation")
@@ -273,7 +279,7 @@ def reconcile(agent, compiled, files, issues, behavior):
     behavior["reconciliation_receipt"] = receipt
 
 
-def prior_prediction(checks, files, prompt, prior):
+def prior_prediction(checks, files, prompt, prior, *, effort="none"):
     """Only replay a complete, sealed read of this exact blind prompt."""
     if not prior:
         return None
@@ -283,6 +289,7 @@ def prior_prediction(checks, files, prompt, prior):
             not receipt["session_hash"]
             or receipt["input_hash"] != digest(prompt)
             or receipt.get("model", MODEL) != MODEL
+            or receipt.get("effort", "none") != effort
         ):
             return None
         row = {
@@ -405,7 +412,9 @@ def verify_behavior(agent, compiled, files):
         raise RunError("RUNTIME") from exc
     checkpoint = agent.inputs.checkpoint
     prompt = prompts.predict_prompt(checks, retry=bool(checkpoint.get("cycle")))
-    prior = prior_prediction(checks, files, prompt, checkpoint.get("prior_blind"))
+    prior = prior_prediction(
+        checks, files, prompt, checkpoint.get("prior_blind"), effort=effort_of(agent)
+    )
     if prior:
         lease.step("reuse_blind")
     assessment, receipt = prior or agent.ask(

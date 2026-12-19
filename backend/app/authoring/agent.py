@@ -483,7 +483,7 @@ def repair_note(error):
     return "返回内容不符合本轮 JSON 契约"
 
 
-def recovered_draft(prior, prompt, validate, references):
+def recovered_draft(prior, prompt, validate, references, *, effort="none"):
     """Replay a rejected draft and its last metadata supplement, never a review.
 
     Only for the same scoped resume chain, after rerunning the actual examples.
@@ -501,6 +501,8 @@ def recovered_draft(prior, prompt, validate, references):
             or not 1 <= len(turns) <= 3
             or any(
                 t["role"] != "author"
+                or t.get("model", opencode.MODEL) != opencode.MODEL
+                or t.get("effort", "none") != effort
                 or t["scope"] != first["scope"]
                 or t["session"] != first["session"]
                 or not t["result"]
@@ -521,6 +523,8 @@ def recovered_draft(prior, prompt, validate, references):
         tools = [read for turn in turns for read in turn["tools"]]
         require_tools(tools, references(result))
         return result, dict(
+            model=opencode.MODEL,
+            effort=effort,
             input_hash=first["request"],
             output_hash=digest(result),
             session_hash=digest([first["scope"], first["session"]]),
@@ -573,10 +577,18 @@ def framed_object(raw, marker):
     return payload.strip()
 
 
+def effort_of(member):
+    # Older local sessions and receipts predate configurable thinking.
+    return vars(member).get("effort", "none")
+
+
 class Agent:
+    effort = "none"
+
     def __init__(self, lease, settings, material):
         self.lease = lease
         self.cfg = settings
+        self.effort = effort_of(settings) if settings is not None else "none"
         self.inputs = material
         self.source = material.source
         self.files = {p: v.encode() for p, v in material.files.items()}
@@ -595,32 +607,37 @@ class Agent:
     def turn(self, step, role, prompt, *, format_only=False):
         lease = self.lease
         model = self.model_for(role)
-        if model not in opencode.MODELS:
+        if model not in opencode.MODELS or self.effort not in opencode.EFFORTS:
             raise RunError("MODEL_CONFIGURATION")
         request = digest(prompt)
         trace = self.journal.setdefault(
-            step, dict(request=request, model=model, role=role)
+            step, dict(request=request, model=model, role=role, effort=self.effort)
         )
         if (
             trace["request"] != request
             or trace.get("model", opencode.MODEL) != model
+            or trace.get("effort", "none") != self.effort
             or trace.get("role", role) != role
         ):
             raise RunError("CHECKPOINT_MISMATCH")
         previous = self.sessions.get(role, {})
-        if previous.get("model", opencode.MODEL) != model:
+        if (
+            previous.get("model", opencode.MODEL) != model
+            or previous.get("effort", "none") != self.effort
+        ):
             previous = {}
+        profile = dict(model=model, effort=self.effort)
         scope = previous.get("scope") or digest(
-            [lease.owner, lease.task, lease.item, lease.id, role, model]
+            [lease.owner, lease.task, lease.item, lease.id, role, model, self.effort]
         )
         scope = trace.get("scope", scope)
         session = trace.get("session") or previous.get("session")
         if session:
-            self.sessions[role] = dict(scope=scope, session=session, model=model)
+            self.sessions[role] = dict(scope=scope, session=session, **profile)
         if trace.get("result"):
             return trace
         recover = bool(trace.get("session"))
-        lease.step(step, recover=recover, resume=bool(session), model=model)
+        lease.step(step, recover=recover, resume=bool(session), **profile)
         key = digest([lease.id, step])
         frame = result_frame(request) if role == "reconcile" else None
         if frame:
@@ -666,7 +683,8 @@ class Agent:
             recover=recover,
             notify=note,
             check=lease.check,
-            reserve=lambda size, limit: lease.reserve(size, limit, model=model),
+            reserve=lambda size, limit: lease.reserve(size, limit, **profile),
+            effort=self.effort,
             usage=lease.meter,
             timeout=self.cfg.timeout,
             # A full set of receipts does not mean the reviewer is finished.
@@ -676,7 +694,7 @@ class Agent:
         )
         if not sources.visible_text(answer.text) or len(answer.text) > 100000:
             raise RunError("UNSAFE_OUTPUT")
-        self.sessions[role] = dict(scope=scope, session=answer.session, model=model)
+        self.sessions[role] = dict(scope=scope, session=answer.session, **profile)
         trace.update(
             result=framed_object(answer.text, frame) if frame else answer.text,
             tools=[
@@ -690,6 +708,7 @@ class Agent:
         def sealed(trace, tools, result):
             return result, dict(
                 model=trace.get("model", opencode.MODEL),
+                effort=trace.get("effort", "none"),
                 input_hash=digest(prompt),
                 output_hash=digest(result),
                 session_hash=digest([trace["scope"], trace["session"]]),
@@ -702,7 +721,11 @@ class Agent:
             and self.inputs.checkpoint.get("prior_draft")
         ):
             recovered = recovered_draft(
-                self.inputs.checkpoint["prior_draft"], prompt, validate, references
+                self.inputs.checkpoint["prior_draft"],
+                prompt,
+                validate,
+                references,
+                effort=self.effort,
             )
             if recovered:
                 self.lease.step("reuse_draft")
@@ -713,6 +736,8 @@ class Agent:
                 prior
                 and prior.get("request") == digest(prompt)
                 and prior.get("role") == role
+                and prior.get("effort", "none") == self.effort
+                and prior.get("model", opencode.MODEL) == self.model_for(role)
             ):
                 try:
                     require_tools(prior["tools"])
@@ -743,6 +768,8 @@ class Agent:
                         result["verdict"] == "通过"
                         and prior["decision"] == self.inputs.data["decision"]["id"]
                         and receipt["session_hash"]
+                        and receipt.get("effort", "none") == self.effort
+                        and receipt.get("model", opencode.MODEL) == self.model_for(role)
                         and receipt["input_hash"] == digest(prompt)
                         and receipt["output_hash"] == digest(result)
                     ):
@@ -751,7 +778,12 @@ class Agent:
                 except (ValueError, TypeError, KeyError, AttributeError, IndexError):
                     pass
             prior = self.inputs.checkpoint.get("prior_preliminary")
-            if prior and prior.get("request") == digest(prompt):
+            if (
+                prior
+                and prior.get("request") == digest(prompt)
+                and prior.get("effort", "none") == self.effort
+                and prior.get("model", opencode.MODEL) == self.model_for(role)
+            ):
                 try:
                     result = validate(prompts.parse(prior["result"]))
                     require_tools(prior["tools"], references(result))

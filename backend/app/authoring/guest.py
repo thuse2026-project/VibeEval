@@ -153,7 +153,10 @@ def turn(api, job):
         raise ValueError("unexpected model")
     sid = job.get("session")
     if not sid:
-        model = dict(providerID="deepseek", id=selected, variant="none")
+        variant = job.get("variant", "none")
+        if variant not in ("none", "low", "high", "max"):
+            raise ValueError("unexpected effort")
+        model = dict(providerID="deepseek", id=selected, variant=variant)
         sid = api("session", dict(title="VibeEval", agent="build", model=model))[
             "data"
         ]["id"]

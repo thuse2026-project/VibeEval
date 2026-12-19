@@ -145,6 +145,11 @@ class QuestionEvidenceTest(unittest.TestCase):
             self.assertEqual(sum(row[key] for row in rows), totals[key])
         self.assertEqual(totals["output"], 9)
         self.assertEqual(totals["uncertain"], 1)
+        rows = records.model_usage([calls[0], {**calls[0], "effort": "medium"}])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(sum(row["output"] for row in rows), 4)
+        self.assertIn("medium", rows[1]["name"])
+        self.assertIn("high", rows[1]["name"])
 
     def test_scoped_discussion_keeps_questions_and_their_actual_case_ids(self):
         doc, behavior, *_ = material()
@@ -653,7 +658,7 @@ class QuestionEvidenceTest(unittest.TestCase):
         )
         entry = dict(receipt=receipt, result=answers, context="original")
 
-        def checked(item):
+        def checked(item, effort=None):
             return evidence.checked_read(
                 item,
                 "original",
@@ -661,10 +666,21 @@ class QuestionEvidenceTest(unittest.TestCase):
                 inp,
                 lambda value: facts.solutions(doc, FILES, value),
                 facts.solution_files,
+                effort=effort,
             )
 
         self.assertEqual(checked(entry), answers)
+        self.assertEqual(checked(entry, "none"), answers)
+        with self.assertRaises(ValueError):
+            checked(entry, "medium")
+        thinking = {**entry, "receipt": {**receipt, "effort": "medium"}}
+        with self.assertRaises(ValueError):
+            checked(thinking, "none")
+        self.assertEqual(checked(thinking, "medium"), answers)
+        # Verification of an immutable, complete receipt uses its recorded mode.
+        self.assertEqual(checked(thinking), answers)
         for update in [
+            dict(effort="unknown"),
             dict(model="deepseek-v4-pro"),
             dict(input_hash="changed"),
             dict(output_hash="changed"),

@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from app.authoring import examples, jobs, prompts, records, revisions, verification
 from app.authoring.agent import Agent, inputs
 from app.authoring.draft import Draft
-from app.authoring.opencode import MODEL, MODELS, RunError
+from app.authoring.opencode import EFFORTS, MODEL, MODELS, RunError
 from app.llm.config import LLMSettings
 
 
@@ -28,6 +28,7 @@ class Settings:
     budget: jobs.Budget
     timeout: int = 600
     audit_model: str = MODEL
+    effort: str = "none"
 
 
 def model_settings():
@@ -63,7 +64,8 @@ def configured():
         raise RunError("DISABLED")
     llm = model_settings()
     audit_model = os.getenv("VIBEEVAL_AUTHORING_AUDIT_MODEL", MODEL)
-    if audit_model not in MODELS:
+    effort = os.getenv("VIBEEVAL_AUTHORING_REASONING_EFFORT", "none")
+    if audit_model not in MODELS or effort not in EFFORTS:
         raise RunError("MODEL_CONFIGURATION")
     base = os.getenv("VIBEEVAL_AUTHORING_BASE_IMAGE", "")
     cli = os.getenv("VIBEEVAL_AUTHORING_CLI_IMAGE", "")
@@ -93,6 +95,7 @@ def configured():
             llm,
             budget,
             audit_model=audit_model,
+            effort=effort,
         )
 
 

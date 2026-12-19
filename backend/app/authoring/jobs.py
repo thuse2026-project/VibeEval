@@ -214,10 +214,13 @@ class Lease:
         rows = db.scalars(select(Run.calls).where(Run.task_id == self.task))
         return self.budget.reserve([c for row in rows for c in row], size, limit)
 
-    def reserve(self, size, limit, *, model=None):
+    def reserve(self, size, limit, *, model=None, effort="none"):
         with self.transaction() as (db, job, _):
             charge = self.capacity(db, size, limit)
-            job.calls = [*job.calls, dict(**charge, role=job.step, model=model)]
+            job.calls = [
+                *job.calls,
+                dict(**charge, role=job.step, model=model, effort=effort),
+            ]
             self.record(db, job, "request", dict(count=len(job.calls)))
 
     def meter(self, actual):

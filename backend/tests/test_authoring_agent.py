@@ -18,6 +18,88 @@ from app.llm.config import LLMSettings
 
 
 class RelayTests(unittest.TestCase):
+    def test_thinking_is_worker_owned_and_preserves_tool_context(self):
+        initial = dict(
+            messages=[dict(role="user", content="read")],
+            tools=[{"name": "read"}],
+            thinking={"type": "disabled"},
+            reasoning_effort="max",
+            model=oc.MODEL,
+            stream=True,
+        )
+        configured = oc.effort_options(initial, "medium")
+        self.assertEqual(oc.EFFORTS["medium"], "high")
+        self.assertEqual(configured["reasoning_effort"], "medium")
+        self.assertEqual(configured["thinking"], {"type": "enabled"})
+        self.assertEqual(initial["reasoning_effort"], "max")
+        self.assertEqual(initial["thinking"], {"type": "disabled"})
+        disabled = oc.effort_options(configured, "none")
+        self.assertNotIn("reasoning_effort", disabled)
+        self.assertEqual(disabled["thinking"], {"type": "disabled"})
+        with self.assertRaisesRegex(oc.RunError, "MODEL_CONFIGURATION"):
+            oc.effort_options(initial, "from_repository")
+        initial["messages"].append({"role": "assistant", "tool_calls": []})
+        with self.assertRaisesRegex(oc.RunError, "MODEL_PROTOCOL"):
+            oc.effort_options(initial, "medium")
+        initial["messages"][-1]["reasoning_content"] = "opaque-test-field"
+        configured = oc.effort_options(initial, "medium")
+        self.assertEqual(configured["messages"], initial["messages"])
+        reserve = Mock(side_effect=oc.RunError("BUDGET"))
+        with patch.object(oc.httpx, "Client") as client:
+            with self.assertRaisesRegex(oc.RunError, "BUDGET"):
+                oc.relay(
+                    LLMSettings("http://localhost", "test", oc.MODEL),
+                    Mock(),
+                    configured,
+                    Mock(),
+                    reserve,
+                )
+            client.assert_not_called()
+        self.assertEqual(reserve.call_args.args[1], 12288)
+        self.assertNotIn("opaque-test-field", str(reserve.call_args))
+
+    def test_effort_change_starts_fresh_and_does_not_reuse_completed_turn(self):
+        cfg = SimpleNamespace(
+            effort="medium",
+            timeout=90,
+            engine=Mock(),
+            cli="test",
+            audit_model=oc.MODEL,
+            llm=LLMSettings("http://localhost", "x", oc.MODEL),
+        )
+        lease = Mock(owner="local", task="item", item="q1", id="lease", attempt=1)
+        member = agent.Agent(
+            lease,
+            cfg,
+            agent.Inputs(
+                {"scope": {"repository": "example/demo", "version": "abc"}},
+                {"main.py": "x"},
+                {},
+                {},
+                {},
+            ),
+        )
+        member.sessions["author"] = dict(scope="old", session="old-id", model=oc.MODEL)
+        member.journal["draft"] = dict(
+            model=oc.MODEL, role="author", request=agent.digest("row"), result="{}"
+        )
+        with self.assertRaisesRegex(oc.RunError, "CHECKPOINT_MISMATCH"):
+            member.turn("draft", "author", "row")
+
+        def answer(*args, **kwargs):
+            self.assertEqual(kwargs["effort"], "medium")
+            self.assertIsNone(kwargs["session"])
+            self.assertNotEqual(kwargs["scope"], "old")
+            kwargs["notify"]({"event": "session", "session": "fresh"})
+            kwargs["reserve"](50, 200)
+            return oc.Answer("fresh", "{}", ())
+
+        with patch.object(oc, "run_turn", side_effect=answer):
+            trace = member.turn("plan", "author", "plan")
+        self.assertEqual(trace["effort"], "medium")
+        self.assertEqual(member.sessions["author"]["effort"], "medium")
+        lease.reserve.assert_called_once_with(50, 200, model=oc.MODEL, effort="medium")
+
     def test_finish_in_json_only_after_the_small_repository_and_skill_reads(self):
         files = {"stock.py": b"x=0"}
         messages = []

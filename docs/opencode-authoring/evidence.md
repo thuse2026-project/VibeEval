@@ -59,7 +59,11 @@
 
 ## 模型和费用控制
 
-由 Worker 的 `VIBEEVAL_AUTHORING_AUDIT_MODEL` 选择技术审核和分歧复核模型。保留默认 `deepseek-flash`，本轮隔离验收指定 `deepseek-v4-pro`。其他命题环节继续使用 Flash。前端和仓库材料无权选择模型。上游返回的模型与请求不符会中止。
+由 Worker 的 `VIBEEVAL_AUTHORING_AUDIT_MODEL` 选择技术审核和分歧复核模型。默认 `deepseek-flash`，也可选 `deepseek-v4-pro`。其他命题环节使用 Flash。前端和仓库材料无权选择模型或思考强度。上游返回的模型与请求不符会中止。
+
+命题 Worker 独立读取 `VIBEEVAL_AUTHORING_REASONING_EFFORT`，默认 `none` 保持现有部署行为。可选 `low`、`medium`、`high` 或 `max`。本机新一轮隔离验收将两项分别设为 `deepseek-flash` 和 `medium`。[DeepSeek 的兼容映射](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)会按 high 执行 medium。OpenCode 会话使用对应原生档位，网关向上游发送考官服务配置的值。思考开启时，连续调用工具须携带接口要求的上下文。思考内容不写入任务、凭据、对话或用量记录。此选项只控制在线命题，不会改变考生 Agent 或评分 Worker。
+
+单次请求输出预留上限在开启思考时为 12,288，关闭时为 8,192，实际用量包括思考消耗。继续任务时校验会话、回执和请求的思考设置，切换强度后重新获取相应证据。旧回执缺少此字段时按关闭处理。完整不可变的历史验证仍按原签署材料核对。用量按模型与请求强度分别汇总。详见[配对实测](flash-medium-2026-12-19.md)。
 
 OpenCode 以一次请求一次预留的方式计量，已返回的截断内容也计量。一个回合连续三轮重复相同工具和参数、超过回合预算或反复触发输出截断时会暂停。不同偏移的源码读取和新的检索分开计算。未知结果的中断不会自动重新收费。已有作者任务的整体预算和自动修订轮数限制继续有效。
 

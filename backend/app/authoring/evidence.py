@@ -1,9 +1,9 @@
 """Worker-side proof construction and re-verification before a paid trial."""
 
 from app.authoring import constraints, facts, prompts
-from app.authoring.agent import audit_role, require_tools
+from app.authoring.agent import audit_role, effort_of, require_tools
 from app.authoring.jobs import Rejected
-from app.authoring.opencode import MODEL, MODELS, RunError
+from app.authoring.opencode import EFFORTS, MODEL, MODELS, RunError, effort_suffix
 from app.exam_flow.types import digest
 
 
@@ -11,13 +11,15 @@ def context_hash(source, skill):
     return digest([facts.PROTOCOL, source, skill])
 
 
-def checked_read(entry, context, model, prompt, validate, paths):
+def checked_read(entry, context, model, prompt, validate, paths, *, effort=None):
     receipt = entry["receipt"]
     result = validate(entry["result"])
     require_tools(receipt["tools"], paths(result))
     if (
         model not in MODELS
         or receipt["model"] != model
+        or receipt.get("effort", "none") not in EFFORTS
+        or (effort is not None and receipt.get("effort", "none") != effort)
         or not receipt["session_hash"]
         or entry["context"] != context
         or receipt["input_hash"] != digest(prompt)
@@ -35,7 +37,9 @@ def read(agent, key, prompt, validate, paths):
     if key in prior and key not in agent.journal:
         item = prior[key]
         try:
-            result = checked_read(item, context, model, prompt, validate, paths)
+            result = checked_read(
+                item, context, model, prompt, validate, paths, effort=effort_of(agent)
+            )
             if audit_role(key) and any(
                 item.get("issues") for name, item in result.items() if name != "probe"
             ):
@@ -49,7 +53,9 @@ def read(agent, key, prompt, validate, paths):
             return saved
     result, receipt = agent.ask(key, key, prompt, validate, paths)
     entry = dict(context=context, result=result, receipt=receipt)
-    checked_read(entry, context, model, prompt, validate, paths)
+    checked_read(
+        entry, context, model, prompt, validate, paths, effort=effort_of(agent)
+    )
     agent.lease.save(**{key + "_read": entry})
     return entry
 
@@ -87,8 +93,10 @@ def assessments(grid, proof):
     groups = facts.batches(grid)
     if set(proof) != {"solve", "grid_hash", *groups}:
         raise ValueError("逐问审核记录不完整")
-    if len({proof[key]["receipt"]["model"] for key in groups}) != 1:
-        raise ValueError("审核模型已变更")
+    receipts = (proof[key]["receipt"] for key in groups)
+    profiles = {(r["model"], r.get("effort", "none")) for r in receipts}
+    if len(profiles) != 1:
+        raise ValueError("审核模型或思考设置已变更")
     combined = {}
     for key in groups:
         result = proof[key]["result"]
@@ -113,7 +121,10 @@ def presentation(doc, grid, proof):
             if contrast
             else None
         ),
-        models={k: proof[k]["receipt"]["model"] for k in ("solve", "audit")},
+        models={
+            k: proof[k]["receipt"]["model"] + effort_suffix(proof[k]["receipt"])
+            for k in ("solve", "audit")
+        },
         reused=[k for k in reads(proof) if proof[k].get("reused_from")],
         questions=facts.summarize(doc, grid, proof["solve"]["result"], audit),
     )
@@ -147,6 +158,7 @@ def interrupted_objections(agent, doc, prior):
             or not first["scope"]
             or any(
                 t["model"] != agent.model_for(group)
+                or t.get("effort", "none") != effort_of(agent)
                 or t["role"] != group
                 or t["session"] != first["session"]
                 or t["scope"] != first["scope"]
