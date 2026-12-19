@@ -314,6 +314,30 @@ class ResponseTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     prompts.parse('{"case1":{}}\n' + extra, **kwargs)
 
+    def test_only_the_outer_delimiter_of_complete_review_records_is_recoverable(self):
+        row = {
+            "q1": {"verdict": "一致"},
+            "q2": {"verdict": "需修订", "issues": {"o1": "不同"}},
+        }
+        raw = json.dumps(row, ensure_ascii=False)
+        self.assertEqual(prompts.parse(raw[:-1], reviewing=True), row)
+        for invalid in (
+            raw[:-2],
+            raw[:-5],
+            raw[:-1] + ",",
+            raw + "尾注",
+            "前言" + raw,
+            '{"q1":{},"q1":{}',
+            '{"q1":{},"other":{}',
+            '{"verdict":"通过","issues":{}',
+            '{"probe":{}',
+            '{"q1":"text","q2":{}',
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                prompts.parse(invalid, reviewing=True)
+        with self.assertRaises(ValueError):
+            prompts.parse(raw[:-1])
+
     def test_reparse_never_discards_negative_or_disagreeing_reports(self):
         from app.authoring.opencode import MODEL
         from app.authoring.validation import prior_resolution

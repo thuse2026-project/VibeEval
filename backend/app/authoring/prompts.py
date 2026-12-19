@@ -279,6 +279,28 @@ def parse(
             try:
                 return decoder.decode(text)
             except json.JSONDecodeError as exc:
+                # A numbered answer can end after the last complete record.
+                # Restore only the outer delimiter. Never complete a string,
+                # record, verdict, missing question or other contract field.
+                if (
+                    reviewing
+                    and exc.pos == len(text)
+                    and text.startswith("{")
+                    and text.endswith("}")
+                    and exc.msg == "Expecting ',' delimiter"
+                ):
+                    closed = decoder.decode(text + "}")
+                    if (
+                        isinstance(closed, dict)
+                        and any(re.fullmatch(r"q[1-5]", k) for k in closed)
+                        and all(
+                            (k == "probe" or re.fullmatch(r"q[1-5]", k))
+                            and isinstance(v, dict)
+                            for k, v in closed.items()
+                        )
+                    ):
+                        return closed
+                    raise
                 if exc.msg != "Extra data" or "\n" not in text:
                     raise
                 return _numbered_records(text, decoder)

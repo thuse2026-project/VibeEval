@@ -507,7 +507,7 @@ class Agent:
             else opencode.MODEL
         )
 
-    def turn(self, step, role, prompt):
+    def turn(self, step, role, prompt, *, format_only=False):
         lease = self.lease
         model = self.model_for(role)
         if model not in opencode.MODELS:
@@ -584,7 +584,10 @@ class Agent:
             reserve=lambda size, limit: lease.reserve(size, limit, model=model),
             usage=lease.meter,
             timeout=self.cfg.timeout,
-            complete=completed if audit_role(role) else None,
+            # A full set of receipts does not mean the reviewer is finished.
+            # Keep tools available for any follow-up reads. Only a pure
+            # serialization repair may request a tool-free JSON response.
+            complete=completed if format_only and audit_role(role) else None,
         )
         if not sources.visible_text(answer.text) or len(answer.text) > 100000:
             raise RunError("UNSAFE_OUTPUT")
@@ -684,10 +687,11 @@ class Agent:
         proposal = None
         parts = None
         read_only = False
+        delivery = {}
         seen = set()
         for index in range(attempts):
             key = step + ("_repair" * index)
-            trace = self.turn(key, role, request)
+            trace = self.turn(key, role, request, **delivery)
             tools.extend(trace["tools"])
             try:
                 row = prompts.parse(
@@ -728,6 +732,13 @@ class Agent:
                 if isinstance(exc, Parts):
                     parts = exc
                 note = repair_note(exc)
+                if (
+                    audit_role(role)
+                    and isinstance(exc, json.JSONDecodeError)
+                    and not parts
+                    and not read_only
+                ):
+                    delivery = {"format_only": True}
                 if parts:
                     if parts is not exc:
                         note = note[:280] + "。" + str(parts)

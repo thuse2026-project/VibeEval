@@ -909,6 +909,25 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(self.client.get(self.q).json()["job"]["progress"], {})
         lease.fail("INTERRUPTED")
 
+    def test_manual_validation_resume_does_not_authorize_automatic_rewriting(self):
+        self.compose_initial(self.confirm_plan(automatic=False))
+        body = dict(action="validate", revision=4, request_key=key())
+        self.client.post(self.q + "/runs", json=body).raise_for_status()
+        lease = jobs.claim(self.factory)
+        lease.step("audit2_repair")
+        lease.fail("PROPOSAL_FORMAT", "格式中断")
+        self.assertTrue(self.client.get(self.q).json()["job"]["can_resume"])
+        self.client.post(
+            self.q + "/runs", json={**body, "request_key": key(), "resume_id": lease.id}
+        ).raise_for_status()
+        resumed = jobs.claim(self.factory)
+        checkpoint = agent.inputs(resumed).checkpoint
+        self.assertEqual(checkpoint["resumed_from"], lease.id)
+        self.assertFalse(checkpoint["auto_repair"])
+        self.assertEqual(checkpoint["cycle"], 0)
+        resumed.fail("DISAGREEMENT", "需修订", repair=True)
+        self.assertIsNone(jobs.claim(self.factory))
+
     def test_explicit_pause_changes_request_and_fences_old_attempt(self):
         initial = self.confirm_plan()
         old = agent.inputs(initial).data

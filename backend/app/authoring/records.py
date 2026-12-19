@@ -1027,8 +1027,12 @@ def resumable(job):
         and all(v.get("verdict") == "已解释" for v in findings.values())
     )
     return bool(
-        job.action in ("draft", "validate")
-        and job.checkpoint.get("auto_repair")
+        # Resuming a manual validation preserves cycle=0 and auto_repair=False.
+        # Only a previously authorised draft may resume writing.
+        (
+            job.action == "validate"
+            or (job.action == "draft" and job.checkpoint.get("auto_repair"))
+        )
         and (
             job.status in ("cancelled", "paused")
             or (
