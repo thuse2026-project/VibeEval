@@ -189,6 +189,25 @@ def inputs(lease):
                 # Validation reconstructs and compares the exact prompts, model,
                 # source, skill, read receipts and typed outputs before reuse.
                 cached = previous.checkpoint
+                group = previous.step.partition("_repair")[0]
+                if (
+                    checkpoint.get("resumed_from") == previous.id
+                    and previous.revision == lease.revision
+                    and previous.digest == lease.digest
+                    and previous.error_code == "PROPOSAL_FORMAT"
+                    and audit_role(group)
+                    and records.resumable(previous)
+                ):
+                    # Unsealed text can supply objections, never an approval.
+                    checkpoint["interrupted_audit"] = dict(
+                        group=group,
+                        attempts=[
+                            cached.get("turns", {}).get(group + "_repair" * index)
+                            for index in range(previous.step.count("_repair") + 1)
+                        ],
+                        observations=cached.get("observations"),
+                        solve=cached["solve_read"]["result"],
+                    )
                 checkpoint["prior_evidence"] = {
                     "job": previous.id,
                     "solve": cached["solve_read"],
@@ -263,16 +282,25 @@ def inputs(lease):
                             if key in turns
                         ],
                     }
-                # Only resume a completed resolution interrupted downstream.
-                # No findings from a different revision or a rejected review.
+                # The reconciliation decides only the anonymous operations.
+                # An automatic editorial child has already passed the exact
+                # check/decision/source comparison above. Replay still needs
+                # the same prompt, image and model and two new measurements.
+                editorial = (
+                    previous.status == "done"
+                    and previous.revision == lease.revision - 1
+                    and (checkpoint.get("cycle") or 0) > 1
+                )
                 if (
-                    checkpoint.get("resumed_from") == previous.id
-                    and previous.revision == lease.revision
-                    and previous.digest == lease.digest
-                    and previous.step.startswith(("solve", "audit", "final"))
-                    and previous.checkpoint.get("reconciliation_receipt")
-                    and records.resumable(previous)
-                ):
+                    editorial
+                    or (
+                        checkpoint.get("resumed_from") == previous.id
+                        and previous.revision == lease.revision
+                        and previous.digest == lease.digest
+                        and previous.step.startswith(("solve", "audit", "final"))
+                        and records.resumable(previous)
+                    )
+                ) and previous.checkpoint.get("reconciliation_receipt"):
                     checkpoint["prior_resolution"] = {
                         "job": previous.id,
                         "image": previous.checkpoint.get("image"),

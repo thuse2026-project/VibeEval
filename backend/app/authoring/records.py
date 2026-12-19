@@ -546,11 +546,17 @@ def technical_feedback(job):
             conflicts={failure["probe"]["question"]: checkpoint["feedback"]},
             contrast=failure,
         )
-    if job.step == "explanation" and checkpoint.get("explanation_conflicts"):
+    if job.step == "explanation" and (
+        checkpoint.get("explanation_conflicts") or checkpoint.get("review_objections")
+    ):
+        disputed = checkpoint.get("review_objections") or {}
+        conflicts = checkpoint.get("explanation_conflicts") or {}
         return dict(
             stage=job.step,
-            issues=list(checkpoint["explanation_conflicts"].values()),
-            conflicts=checkpoint["explanation_conflicts"],
+            issues=list(conflicts.values())
+            + [s for rows in disputed.values() for s in rows],
+            **({"targets": disputed} if disputed else {}),
+            conflicts=conflicts,
             transitions=checkpoint.get("transitions", {}),
         )
     return dict(stage=job.step, issues=[checkpoint["feedback"]])
@@ -929,6 +935,11 @@ def enqueue(db, owner, task, key, body):
                 "role": "examiner",
                 "text": decision["text"],
                 "acknowledgement": not bool(message),
+                **(
+                    {"question": decision["question"]}
+                    if decision.get("question")
+                    else {}
+                ),
             }
         )
         save_revision(db, draft, data, "approved", "decision", write_key="_" + job_id)
@@ -1412,11 +1423,22 @@ def current(db, draft):
                     document, latest.checkpoint
                 )
             if latest.step == "explanation" and latest.digest == draft.digest:
+                reasons = dict(latest.checkpoint.get("explanation_conflicts", {}))
+                for key, issues in latest.checkpoint.get(
+                    "review_objections", {}
+                ).items():
+                    reasons[key] = "\n".join(
+                        filter(
+                            None,
+                            [
+                                reasons.get(key),
+                                "独立审核提出疑问：" + "；".join(issues),
+                            ],
+                        )
+                    )
                 result["explanation_issues"] = [
                     {"question": int(key[1]), "message": message}
-                    for key, message in sorted(
-                        latest.checkpoint.get("explanation_conflicts", {}).items()
-                    )
+                    for key, message in sorted(reasons.items())
                     if re.fullmatch(r"q[1-5]", key)
                 ]
             issues = validation_issues(db, draft, snapshot)

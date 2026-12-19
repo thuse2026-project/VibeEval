@@ -250,14 +250,21 @@ def batches(grid):
         key=lambda k: len(grid["questions"][k]["required_items"])
         + len(grid["questions"][k]["marks"]),
     )
-    return {
-        ("audit" if i == 1 else f"audit{i}"): {
-            **grid,
-            "questions": group,
-            "probe_required": "controls" not in grid and target in group,
-        }
-        for i, group in enumerate(groups, 1)
-    }
+    batches = {}
+    for i, group in enumerate(groups, 1):
+        packet = dict(
+            grid,
+            questions=group,
+            probe_required="controls" not in grid and target in group,
+        )
+        if "examiner" in grid:
+            packet["examiner"] = [
+                row
+                for row in grid["examiner"]
+                if not row.get("question") or f"q{row['question']}" in group
+            ]
+        batches["audit" if i == 1 else f"audit{i}"] = packet
+    return batches
 
 
 def wants_probe(packet):
@@ -341,6 +348,7 @@ def audit_prompt(packet):
         + """
 先读完 Skill 要求的材料和 source.json。授权文件不超过 5 个且都是小文件时，请一次并行 read 全部文件（含说明、许可），省略 offset 和 limit；其余场景按需要查阅，覆盖全部引用和独立解依据。完成工具调用后直接交付 json，不要把分析写成一条单独消息。
 每问是一个独立集合，按 questions 下的 q 编号审核。先根据源码和调用核实题干与实际运行是否相同，再逐条反证 reference 中的 r、sample 中的 s、marks 中的 m。独立解也可能错，不能作为真值。
+examiner 是按时间排序的考官原话，带 question 的要求只适用于对应问。先核对每问明确的数量、对象、排除项和场景，后续明确变更优先。若题面或实际调用越出范围，即使答案正确也须退回，issues.body 引用原文和实际偏差。不能以无关建议或已被替代的要求退回。
 o 是平台实际运行的输出，按 calls.prints 顺序对应。输出相同不证明理由正确，特别核对分支条件、读写对象、调用顺序、额外断言和未运行的假设。缺少证据的反事实或过度概括应删除或补证。transitions 只作辅助。编程题 controls 给出基线、部分实现和参考实现。没有 o 时必须直接核实源码或对照实现，禁止声称已实测。
 若缺少关键输入、依据、检查、可接受的等价解，或原文与事实冲突，选择需修订。对 gap 逐项核对，只有独立解读错时可选择独立解有误并说明原因。独立解不同但等效时选一致。仅阻断影响正确性、可答性或可评分性的问题，不强加新考点。
 检查同一小问内各评分点能否独立给分。若漏写一个理由即因同一条件在两项扣分，指出具体重叠条件和两个 m 编号并要求修订。引用相同代码或同一句回答不等于重复计分。

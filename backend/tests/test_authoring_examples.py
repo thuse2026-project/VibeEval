@@ -350,6 +350,74 @@ class PreparedTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "评分点"):
             constraints.check_document(self.data, doc)
 
+    def test_directives_limit_distinct_inputs_across_operations_before_execution(self):
+        self.data["conversation"] = [
+            dict(role="examiner", text="每问最多两种输入。"),
+            dict(role="agent", text="每问最多五种输入。"),
+            dict(role="examiner", text="第二问至多 3 种输入。", question=2),
+        ]
+        observations = [
+            {"call": f"items.item('{v}')", "expect": 1} for v in ["sun", "moon", "star"]
+        ]
+        self.assertEqual(
+            prompts.context(self.data)["max_distinct_inputs"],
+            dict(q1=2, q2=3, q3=2, q4=2, q5=2),
+        )
+        with self.assertRaisesRegex(ValueError, "第 1 问.*至多 2"):
+            examples.cases(self.data, self.agent.inputs.files, 1, observations)
+        allowed = examples.cases(self.data, self.agent.inputs.files, 2, observations)
+        # Splitting a design into scenarios cannot evade the cap; a manually
+        # edited draft must also satisfy it before verification and admission.
+        with self.assertRaisesRegex(ValueError, "至多 2"):
+            constraints.check_document(
+                self.data, Mock(questions=[Mock(checks=allowed)])
+            )
+        repeated = [
+            observations[0],
+            observations[1],
+            dict(call="items.item('sun', mode=2)", expect=2),
+        ]
+        examples.cases(self.data, self.agent.inputs.files, 1, repeated)
+        with self.assertRaisesRegex(ValueError, "至多 2"):
+            constraints.check_examples(
+                self.data,
+                1,
+                [
+                    *examples.cases(
+                        self.data, self.agent.inputs.files, 1, observations[:2]
+                    ),
+                    *examples.cases(
+                        self.data, self.agent.inputs.files, 1, observations[2:]
+                    ),
+                ],
+            )
+
+    def test_explicit_caps_ignore_suggestions_and_yield_to_changed_instructions(self):
+        for goal in (
+            "每问最多两个输出",
+            "每问最多三种输入？",
+            "建议每问最多两种写法",
+            "每问最多两种输入，最后一问除外",
+            "每问最多两个输入文件",
+            "第 1 问至少两种写法",
+            "业务共两种输入",
+        ):
+            self.assertEqual(
+                constraints.input_limits(dict(self.data, goal=goal)), {}, goal
+            )
+        self.data["goal"] = "每个小问最多 2 种写法。"
+        self.data["conversation"] = [
+            dict(role="examiner", question=2, text="不限输入数量"),
+            dict(role="examiner", question=5, text="每问最多三种输入"),
+            dict(role="examiner", text="每问最多一种输入", acknowledgement=True),
+        ]
+        self.assertEqual(constraints.input_limits(self.data), {1: 2, 3: 2, 4: 2, 5: 3})
+        self.data["decision"].update(amend=True, question=3, text="取消输入数量限制")
+        self.assertNotIn(3, constraints.input_limits(self.data))
+        self.assertEqual(
+            constraints.input_limits(dict(self.data, kind="code_review")), {}
+        )
+
     def test_ambiguous_numbers_are_left_to_independent_review(self):
         self.assertIsNone(prompts.scoped_adjustment(self.data))
         for text in [

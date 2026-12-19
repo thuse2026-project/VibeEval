@@ -41,6 +41,47 @@ def entry(i):
 
 
 class ResponseTests(unittest.TestCase):
+    def test_bad_escapes_are_literal_only_in_known_review_prose(self):
+        raw = r'{"q1":{"basis":"匹配 \d+","m2":"跳过 \s*","issues":{"m1":"缺少 \w"},"verdict":"需修订"}}'
+        review = prompts.parse(raw, reviewing=True)
+        self.assertEqual(review["q1"]["basis"], r"匹配 \d+")
+        self.assertEqual(review["q1"]["m2"], r"跳过 \s*")
+        self.assertEqual(review["q1"]["verdict"], "需修订")
+        self.assertEqual(prompts.parse(raw[:-1], reviewing=True), review)
+        with self.assertRaises(ValueError):
+            prompts.parse(raw)
+        for bad in [
+            r'{"q1":{"basis":"\d","basis":"另一说法"}}',
+            r'{"q1":{"verdict":"\s"}}',
+            r'{"q1":{"r1":"\s"}}',
+            r'{"q1":{"evidence":{"path":"\p"}}}',
+            r'{"q1":{"outputs":[{"value":{"m1":"\s"}}]}}',
+            r'{"q1":{"quote":"\d"}}',
+            r'{"q1":{"\d":"编号"}}',
+            r'{"q1":{"basis":"\ue000\d"}}',
+            r'{"q1":{"basis":"\d 未闭合}}',
+        ]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                prompts.parse(bad, reviewing=True)
+
+    def test_long_quote_is_checked_before_preview_and_never_extends_a_range(self):
+        text = "\n".join(f"value_{i} = {i}" for i in range(81))
+        files = {"a.py": text}
+        span = "\n".join(text.splitlines()[1:52])
+        for endpoints in ({}, dict(start=2, end=52)):
+            ref = prompts.Quote(path="a.py", quote=span, **endpoints).locate(files)
+            self.assertEqual((ref.start, ref.end), (2, 52))
+            self.assertEqual(ref.verify(files), span)
+            self.assertEqual(ref.quote, span[:300].strip())
+            with self.assertRaises(ValueError):
+                prompts.Quote(path="a.py", quote=span + "zzz", **endpoints).locate(
+                    files
+                )
+        with self.assertRaises(ValueError):
+            prompts.Quote(path="a.py", quote=span, start=2, end=51).locate(files)
+        with self.assertRaises(ValueError):
+            prompts.Quote(path="a.py", quote=text).locate(files)
+
     def test_discussion_explains_failed_recheck_instead_of_the_old_approval(self):
         from unittest.mock import patch
 
@@ -819,6 +860,56 @@ class EvidenceTests(unittest.TestCase):
         patch["examples"][0]["lines"] = ["eval('42') == 42"]
         with self.assertRaises(Parts):
             revisions.apply(self.data, self.files, dict(q3=patch), 3)
+
+    def test_report_all_independent_editorial_errors_in_one_response(self):
+        old = self.data["document"]["questions"][3]
+        marks = deepcopy(old["marks"])
+        marks[0]["points"] = 0
+        packet = dict(
+            sources=dict(
+                rx=dict(path="maths.py", start=1, end=3, quote="not a source line")
+            ),
+            q3=dict(checks=[dict(operations="print(1)")]),
+            q4=dict(marks=marks),
+        )
+        with self.assertRaises(Parts) as raised:
+            revisions.apply(self.data, self.files, packet, None)
+        self.assertEqual(set(raised.exception.paths), {"sources", "q3", "q4"})
+        self.assertIn("正整数", str(raised.exception))
+        self.assertIn("examples", str(raised.exception))
+
+    def test_superseded_inputs_get_only_the_missing_operations_not_new_prose(self):
+        self.data["goal"] = "每问最多一个输入。"
+        old = self.data["document"]["questions"][2]
+        check = old["checks"][0]
+        check["steps"].append(dict(target="maths.inc", args=[5]))
+        check["expected"].append(dict(value=6))
+        feedback = dict(issues=["第 3 问超出输入上限"], conflicts={"q3": "有多余输入"})
+        patch = dict(
+            q3=dict(
+                body="计算 inc(3)",
+                sample="4",
+                reference="加一得到4",
+                marks=old["marks"],
+            )
+        )
+        with self.assertRaises(Parts) as raised:
+            revisions.reviewed_patch(self.data, self.files, patch, 3, feedback)
+        repair = raised.exception
+        self.assertEqual(repair.paths, {"q3": ("q3", "examples")})
+        with self.assertRaises(ValueError):
+            repair.apply(patch, dict(q2=[]))
+        actions = [dict(call="maths.inc(3)", expect=4)]
+        bad = repair.apply(
+            patch, dict(q3=actions + [dict(call="maths.inc(5)", expect=6)])
+        )
+        with self.assertRaises(ValueError):
+            revisions.reviewed_patch(self.data, self.files, bad, 3, feedback)
+        fixed = repair.apply(patch, dict(q3=actions))
+        doc, _, _ = revisions.reviewed_patch(self.data, self.files, fixed, 3, feedback)
+        self.assertEqual(doc["questions"][2]["body"], patch["q3"]["body"])
+        self.assertEqual(doc["questions"][2]["checks"][0]["expected"], [dict(value=4)])
+        self.assertEqual(len(check["steps"]), 2)
 
     def test_repair_keeps_previous_fields_but_revalidates_every_change(self):
         feedback = dict(issues=["第 2 问需改题干和试答"])

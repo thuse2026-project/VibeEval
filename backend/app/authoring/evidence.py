@@ -1,6 +1,6 @@
 """Worker-side proof construction and re-verification before a paid trial."""
 
-from app.authoring import facts, prompts
+from app.authoring import constraints, facts, prompts
 from app.authoring.agent import audit_role, require_tools
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import MODEL, MODELS, RunError
@@ -119,6 +119,57 @@ def presentation(doc, grid, proof):
     )
 
 
+def review_grid(data, doc, behavior, answers):
+    grid = facts.facts(
+        doc, behavior, answers, data["author_receipt"].get("review_responses")
+    )
+    grid["examiner"] = constraints.directions(data)
+    return grid
+
+
+def interrupted_objections(agent, doc, prior):
+    """Salvage complete negative feedback, without issuing a positive receipt.
+
+    An explicit resume is already tied to one unchanged draft by agent.inputs.
+    Only use a full set of review rows from the same reviewer with all required
+    reads. Any uncertainty means the regular independent review runs again.
+    """
+    if not prior or doc.coding:
+        return {}
+    try:
+        group = prior["group"]
+        attempts = prior["attempts"]
+        if not audit_role(group) or not attempts:
+            return {}
+        first = attempts[0]
+        if (
+            not first["session"]
+            or not first["scope"]
+            or any(
+                t["model"] != agent.model_for(group)
+                or t["role"] != group
+                or t["session"] != first["session"]
+                or t["scope"] != first["scope"]
+                for t in attempts
+            )
+        ):
+            return {}
+        grid = review_grid(
+            agent.inputs.data,
+            doc,
+            dict(mode="observations", results=prior["observations"]),
+            prior["solve"],
+        )
+        packet = facts.batches(grid)[group]
+        tools = [tool for turn in attempts for tool in turn["tools"]]
+        require_tools(tools, facts.audit_files(packet))
+        row = prompts.parse(attempts[-1]["result"], reviewing=True)
+        audit = facts.assessments(doc, packet, row)
+        return facts.objections(packet, audit)
+    except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+        return {}
+
+
 def inspect(agent, doc, behavior, packet):
     """A rejected evidence sheet can request changes but never create a pass."""
     data = agent.inputs.data
@@ -129,9 +180,7 @@ def inspect(agent, doc, behavior, packet):
         lambda row: facts.solutions(doc, agent.inputs.files, row),
         facts.solution_files,
     )
-    grid = facts.facts(
-        doc, behavior, solve["result"], data["author_receipt"].get("review_responses")
-    )
+    grid = review_grid(data, doc, behavior, solve["result"])
     proof = dict(solve=solve, grid_hash=digest(grid))
     groups = facts.batches(grid)
     agent.lease.review_groups = {
@@ -201,9 +250,7 @@ def verify(material, doc, evidence):
             lambda row: facts.solutions(doc, material.files, row),
             facts.solution_files,
         )
-        grid = facts.facts(
-            doc, behavior, answers, data["author_receipt"].get("review_responses")
-        )
+        grid = review_grid(data, doc, behavior, answers)
         for key, group in facts.batches(grid).items():
             checked_read(
                 proof[key],

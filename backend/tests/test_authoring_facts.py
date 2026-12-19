@@ -688,6 +688,76 @@ class QuestionEvidenceTest(unittest.TestCase):
                 packets = facts.batches(material(kind)[3])
             self.assertFalse(any(facts.wants_probe(g) for g in packets.values()))
 
+    def test_auditors_see_scoped_examiner_directions_without_priming_the_solver(self):
+        doc, behavior, answers, _, _ = material()
+        data = dict(
+            goal="面向基础读者",
+            author_receipt={},
+            conversation=[
+                dict(role="agent", text="不应当成为限制的建议"),
+                dict(role="examiner", text="每问最多两个输入"),
+                dict(role="examiner", text="采用方案", acknowledgement=True),
+            ],
+        )
+        with patch.object(facts, "GROUP_CHARS", 1):
+            before = facts.batches(evidence.review_grid(data, doc, behavior, answers))
+            data["conversation"].append(
+                dict(role="examiner", text="只考负数", question=2)
+            )
+            after = facts.batches(evidence.review_grid(data, doc, behavior, answers))
+        self.assertEqual(before["audit"], after["audit"])
+        self.assertNotEqual(before["audit2"], after["audit2"])
+        self.assertEqual(
+            [r["text"] for r in after["audit2"]["examiner"]],
+            ["面向基础读者", "每问最多两个输入", "只考负数"],
+        )
+        self.assertNotIn("只考负数", facts.solve_prompt(doc))
+        self.assertIn("只考负数", facts.audit_prompt(after["audit2"]))
+        self.assertNotIn("只考负数", facts.audit_prompt(after["audit"]))
+        self.assertNotIn("不应当成为限制的建议", facts.audit_prompt(after["audit2"]))
+
+    def test_interrupted_review_can_only_return_complete_objections(self):
+        doc, behavior, answers, _, reply = material()
+        reviewer = Mock()
+        reviewer.inputs.data = dict(author_receipt={}, goal="面向基础读者")
+        reviewer.model_for.return_value = MODEL
+        tools = [
+            ("skill", agent.opencode.NAME),
+            ("read", "source.json"),
+            ("read", "repository/maths.py"),
+            *[
+                ("read", ".agents/skills/" + agent.opencode.NAME + "/" + p)
+                for p in agent.KIT_FILES[1:4]
+            ],
+        ]
+        turn = dict(
+            role="audit",
+            session="independent",
+            model=MODEL,
+            scope="source",
+            result=json.dumps(reply),
+            tools=tools,
+        )
+
+        def read(*attempts):
+            prior = dict(
+                group="audit",
+                attempts=attempts,
+                observations=behavior["results"],
+                solve=answers,
+            )
+            return evidence.interrupted_objections(reviewer, doc, prior)
+
+        self.assertEqual(read(turn), {})
+        reply["q3"]["issues"] = {"r1": "此处的解释没有给出加法步骤"}
+        turn["result"] = json.dumps(reply)
+        self.assertEqual(set(read(turn)), {"q3"})
+        self.assertEqual(read({**turn, "tools": tools[:2]}), {})
+        self.assertEqual(read({**turn, "model": "other"}), {})
+        self.assertEqual(read({**turn, "role": "author"}), {})
+        self.assertEqual(read(turn, {**turn, "session": "other"}), {})
+        self.assertEqual(read(turn, {**turn, "result": '{"q3":{}}'}), {})
+
     def test_reuse_only_successful_groups_with_unchanged_inputs(self):
         doc, _, _, grid, reply = material()
         member = Mock(journal={}, source="fixed")

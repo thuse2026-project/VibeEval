@@ -69,6 +69,66 @@ def marks_only(message):
     return bool(re.search(_LIMIT + "(?:" + _QUESTION + r"\s*)?" + _MARKS, message))
 
 
+def directions(data):
+    """The examiner is authoritative. Do not turn model summaries into constraints."""
+    rows = []
+    if data.get("goal"):
+        rows.append({"text": data["goal"]})
+    for entry in data.get("conversation", []):
+        if entry.get("role") != "examiner" or entry.get("acknowledgement"):
+            continue
+        row = {"text": entry["text"]}
+        if entry.get("question"):
+            row["question"] = entry["question"]
+        rows.append(row)
+    decision = data.get("decision") or {}
+    if decision.get("amend") and decision.get("text"):
+        # Older records have no scope on the conversation entry.
+        if not rows or rows[-1]["text"] != decision["text"]:
+            rows.append({"text": decision["text"]})
+        if decision.get("question"):
+            rows[-1]["question"] = decision["question"]
+    return rows
+
+
+_CEILING = re.compile(
+    r"(?:每(?:一|个|道)?小?问|" + _QUESTION + r")\s*(?:都|各)?\s*"
+    r"(?:最多|至多|不超过|不多于)\s*([1-9]|[一二两三四五六七八九十])\s*"
+    r"(?:种|个|条)\s*(?:不同的?)?(?:输入(?:值|字符串)?|写法|字符串)(?=$|[，。；,;！!\n\s])"
+)
+
+
+def input_limits(data):
+    """Caps on distinct literal inputs, not on observations, arguments or list sizes."""
+    if data.get("kind") != "repository_understanding":
+        return {}
+    limits = {}
+    for row in directions(data):
+        scope = [row["question"]] if row.get("question") else range(1, 6)
+        for sentence in re.findall(r"[^。！？!?\n]+[。！？!?]?", row["text"]):
+            if sentence.endswith(("?", "？")) or re.search(
+                r"建议|能否|是否|如果|例如|可选|尽量|假设|以前|原先|之前", sentence
+            ):
+                continue
+            if re.search(
+                r"不限|不再限制|取消.{0,8}限制|放宽|改为|改成|除外|例外", sentence
+            ):
+                # Never enforce a stale count after an ambiguous replacement.
+                if re.search(r"输入|写法|字符串|数量|限制|除外|例外", sentence):
+                    for n in scope:
+                        limits.pop(n, None)
+                if re.search(r"除外|例外", sentence):
+                    continue
+            for match in _CEILING.finditer(sentence):
+                raw = match[1] or match[2]
+                count = match[3].replace("两", "二")
+                maximum = int(count) if count.isdigit() else _DIGITS.index(count)
+                for n in scope:
+                    if not raw or raw in (str(n), _DIGITS[n]):
+                        limits[n] = maximum
+    return limits
+
+
 _COUNT = r"(?<![0-9零一二三四五六七八九十两])([0-9]{1,3}|[零一二三四五六七八九十两])"
 _LENGTHS = [
     re.compile(r"(?:长度为|长度是|长度等于)\s*" + _COUNT + r"\s*的?(?:列表|数组)"),
@@ -173,6 +233,41 @@ def check_examples(data, number, cases):
     rule = for_question(data, number)
     if "input_list_length" in rule:
         require_size(number, rule["input_list_length"], input_sizes(cases), "用例输入")
+    check_input_limit(number, cases, input_limits(data).get(number))
+
+
+def check_input_limit(number, cases, maximum):
+    if maximum is None:
+        return
+    # A single scalar supplied to the same repository function is directly
+    # countable. Derived observations, multiple parameters and compound
+    # operations have no such mapping and remain under semantic review.
+    observed = {}
+    for case in cases:
+        for step in case.steps:
+            if "." not in step.target or step.target.startswith("$"):
+                continue
+            if len(step.args) != 1 or type(step.args[0]) not in (str, int, float, bool):
+                continue
+            value = step.args[0]
+            inputs = observed.setdefault(step.target, set())
+            inputs.add((type(value), value))
+            if len(inputs) > maximum:
+                raise ValueError(
+                    f"第 {number} 问考官限定至多 {maximum} 种输入，"
+                    f"同一接口已有 {len(inputs)} 个不同的输入值。"
+                    "只保留考官指定的情形，去掉额外对照。不要删除相同输入的必要观测。"
+                )
+
+
+def input_conflicts(doc, limits):
+    errors = {}
+    for number, q in enumerate(doc.questions, 1):
+        try:
+            check_input_limit(number, q.checks, limits.get(number))
+        except ValueError as error:
+            errors[f"q{number}"] = str(error)
+    return errors
 
 
 def check_scalar_count(number, topic, cases):
@@ -244,10 +339,12 @@ def check_entry(number, topic, files, cases):
 
 
 def check_document(data, doc):
+    limits = input_limits(data)
     for number, question in enumerate(doc.questions, 1):
         rule = for_question(data, number)
-        if "input_list_length" in rule:
+        if "input_list_length" in rule or number in limits:
             check_examples(data, number, question.checks)
+        if "input_list_length" in rule:
             require_size(
                 number, rule["input_list_length"], code_sizes(question.body), "题面示例"
             )

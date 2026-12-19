@@ -3,7 +3,7 @@
 import re
 from copy import deepcopy
 
-from app.authoring import alignment, examples, prompts, transitions
+from app.authoring import alignment, constraints, examples, prompts, transitions
 from app.authoring.corrections import Parts, RevisionParts
 from app.authoring.draft import Draft, Question
 from app.exam_flow.types import digest
@@ -74,13 +74,23 @@ def displayed_checks(question):
 
 def request(data, feedback, question):
     current = editable_document(data, question)
-    # The existing behavior is expressed as calls so the writer doesn't
-    # mistake a serialized scenario for a request to recreate every step.
+    # Keep the read-only display out of the editable representation. The
+    # initial example designer and the editor share a single call notation.
     draft = Draft.model_validate(current)
-    for q, raw in zip(draft.questions, current["questions"], strict=True):
-        raw["checks"] = displayed_checks(q)
+    calls = {}
+    for i, q in enumerate(draft.questions, 1):
+        current["questions"][i - 1].pop("checks", None)
+        if q.checks:
+            calls[f"q{i}"] = displayed_checks(q)
+    for ref in current["sources"].values():
+        ref.pop("quote", None)
     packet = prompts.context(data)
-    packet.update(previous=current, feedback=feedback, rules=prompts.platform_facts())
+    packet.update(
+        previous=current,
+        readonly_calls=calls,
+        feedback=feedback,
+        rules=prompts.platform_facts(),
+    )
     # Preserve the original rejection and every target. A mechanically
     # contradictory suggestion must not become a replacement answer.
     cautions = [
@@ -101,6 +111,9 @@ def request(data, feedback, question):
     # The prompt's call notation is intentionally not a runnable Scenario.
     packet["required_updates"] = review_targets(data["document"], feedback, question)
     packet["must_change"] = list(required_changes(data["document"], feedback))
+    replace = constraints.input_conflicts(draft, constraints.input_limits(data))
+    if replace:
+        packet["replace_examples"] = replace
     scope = (
         f"本次只修订第 {question} 问，只能交 q{question} 和该问需要新增的 sources。"
         if question
@@ -117,21 +130,22 @@ def request(data, feedback, question):
 如有 review_cautions，它标出第几条反馈里的字面矛盾，可能是审核误判，也可能是对旧稿的引文。核对原句与实测后给出明确结论，不能把疑问、相互矛盾的解释或待核实的修改建议写入材料。
 previous 是现稿。只交必要变更，不要重写整份题，未提交的字段及检查会原样保留。修好后平台将进行全量复验与独立复审。
 平台已按确认的范围维护 C2，U2 和 U3 将随题目同步更新，勿提交这些字段。检查 C5 等评分说明，不能把平台实测写成要求或允许考生自行运行。独立预测或复核的理由不属于题稿，勿模仿或修改，平台会重新核验。
-逐问处理 feedback.issues，required_updates 列出不能遗漏的题号和依据。只有 must_change 中的平台检查冲突必须改正。previous.checks 的 expected 是草稿预期，只有 feedback.measured 中的 actual 才是已核对的实测，不能将其他意见当成实测。先核对每个变量经赋值后的真实输入，再说明调用效果与具体命中分支，不要只改结果数字。平台负责运行，文字题只要求考生阅读源码、推演和作答。
+逐问处理 feedback.issues，required_updates 列出不能遗漏的题号和依据。只有 must_change 中的平台检查冲突必须改正。readonly_calls 仅供核对，其中 expected 是草稿预期，只有 feedback.measured 中的 actual 才是已核对的实测，不能将其他意见当成实测。先核对每个变量经赋值后的真实输入，再说明调用效果与具体命中分支，不要只改结果数字。平台负责运行，文字题只要求考生阅读源码、推演和作答。
 纠正所有受影响的表述，但不要添加未经要求的中间状态、逐字符解读、源码行号或整段正则转录。用简短、准确、足以解释给分依据的事实。区分对当前输入成立与对任意输入成立。引用行号写在 sources，放在 refs 中供核对。
 检查修改后的题面是否仍满足已确认的场景和对象数量。多个操作可属于同一来源。评分点与参考答案对部分分的口径必须一致。除非题目明确要求，动态生成的规则用中文说明实际效果，不默写正则。未改变输出时不能仅凭结果推断匹配与否，不猜测其他字符的性质。核实每条反馈涉及的全部字段，一次提交所有必要修正。
 若整条小问的审核意见均有事实错误，本问完全无需修改，可以交 {"q2":{"keep":{"basis":"保留理由，指出原文、源码或实测中可复核的具体依据","refs":["s1"]}}}。keep 必须单独使用，引用已有证据，交给独立审核再次判断。权限不符必须修正，不接受 keep。
 """
         + scope
+        + prompts.MARK_INDEPENDENCE
         + """
 例如只需补充评分依据时：{"sources":{"r_add":{"path":"file.py","start":20,"end":25}},"q2":{"refs":{"existing_mark_key":["s1","r_add"]}}}
-sources 仅放新证据，编号以 r 开头，不能重复提交或覆盖已有 ID，每段最多80行。每个 refs 列表为对应评分点的完整引用，1 至 4 个编号，能覆盖核心实现即可。
+sources 仅放新证据，编号以 r 开头，不能重复提交或覆盖已有 ID，每段最多80行。每条只写 path、start、end，平台提取原文，不输出 quote。每个 refs 列表为对应评分点的完整引用，1 至 4 个编号，能覆盖核心实现即可。
 qN 可单独交 refs（已有评分键到引用数组的映射），或交完整的 marks 数组（含 key、anchor、points、refs），二者只能选其一。
-必要时在 qN 中替换 body、reference、sample（代码审阅用 findings）。小问标题未变时省略 title，修改标题时写在 qN 内部。不得在顶层写 title。分值仅写在 marks.points。正文和试考作答不要堆砌判分说明。
+必要时在 qN 中替换 body、reference、sample（代码审阅用 findings）。小问标题未变时省略 title，修改标题时写在 qN 内部。不得在顶层写 title。每项 marks.points 必须是正整数，增加评分项须在本问原总分内重新分配分数，禁止零分项。正文和试考作答不要堆砌判分说明。
 多问修订的结构为 {"q2":{"reference":"完整内容","sample":"完整内容"},"q3":{"reference":"完整内容"}}。正则或代码中的反斜杠一律转义为双反斜杠。只写有实际变动的字段。
-已有检查由平台保留。除非输入或行为本身错误、无法体现已确认的考点，严禁额外添加用例或重写检查。
+replace_examples 列出的每一问都必须更换操作，原检查违反考官约束，不能沿用。其他问仅当输入或行为本身有误、不能体现已确认的考点时才更换检查。
 确需替换操作时，必须在该问同时提交完整的 body、reference、marks、sample 或 findings 和 examples 数组。
-examples 每条是 {"name":"检查主题","lines":[["真实仓库调用","字面预期值"]]}，按 previous 中的真实模块名写具体 Python 调用，预期值填 JSON 值，不要返回 checks。
+examples 直接提交操作数组，如 "examples":[{"call":"模块.函数('示例')","expect":1}]。按真实仓库模块写调用，预期值填 JSON 值，异常用 raises 替代 expect，保存中间结果用 let 替代 expect。禁止提交 checks、operations、print 或注释。减少输入数也须提交新 examples。
 输出单个变更 JSON 对象，禁止输出 questions 数组。C1、C2、C4 和仓库理解 U2、U3 由平台维护。
 """
         + prompts.json_text(packet)
@@ -151,7 +165,10 @@ def change_question(data, files, number, old, patch):
         if digest(patch["checks"]) == digest(shown):
             patch.pop("checks")
     if not isinstance(patch, dict) or not patch or "checks" in patch:
-        raise ValueError("只给本问变更字段，沿用 checks 或用 examples 变更操作")
+        raise ValueError(
+            "checks 是只读展示，不能提交。若输入改变请同时提交 body、reference、marks、"
+            'sample 或 findings 及 "examples":[{"call":"模块.函数(1)","expect":2}]。不写 print。'
+        )
     if "refs" in patch:
         refs = patch.pop("refs")
         if (
@@ -175,6 +192,14 @@ def change_question(data, files, number, old, patch):
             c.model_dump(mode="json")
             for c in examples.cases(data, files, number, patch.pop("examples"))
         ]
+    marks = patch.get("marks")
+    if isinstance(marks, list) and all(isinstance(m, dict) for m in marks):
+        total = sum(m["points"] for m in old["marks"])
+        points = [m.get("points") for m in marks]
+        if any(type(p) is not int or p < 1 for p in points) or sum(points) != total:
+            raise ValueError(
+                f"每项 marks.points 必须为正整数，新增评分项须在本问原总分 {total} 内重新分配，不能写零分。"
+            )
     return Question.model_validate({**old, **patch}).model_dump(mode="json")
 
 
@@ -228,6 +253,31 @@ def reviewed_patch(data, files, row, question, feedback):
             errors[key] = public_errors[key] + " 请补交含完整 body 的本问变更。"
     if errors:
         raise Parts(errors, {k: (k,) for k in errors})
+    # A revision sometimes fixes the whole question in prose but leaves the
+    # obsolete actions implicit. Ask only for those arrays. Keep the actual
+    # proposal and pass the merged result through all validators and re-runs.
+    limits = constraints.input_limits(data)
+    if limits:
+        required = constraints.input_conflicts(
+            Draft.model_validate(data["document"]), limits
+        )
+        missing = {}
+        answer = "findings" if data["kind"] == "code_review" else "sample"
+        for key, reason in required.items():
+            edit = changes.get(key)
+            if not isinstance(edit, dict) or "examples" in edit or "checks" in edit:
+                continue
+            if {"body", "reference", "marks", answer} <= edit.keys():
+                missing[key] = reason + " 修改后的题文已暂存，但缺少对应的新操作数组。"
+            else:
+                errors[key] = (
+                    reason
+                    + f" 同时补交完整 body、reference、marks、{answer} 和 examples。"
+                )
+        if errors:
+            raise Parts({**errors, **missing}, {k: (k,) for k in errors | missing})
+        if missing:
+            raise examples.ExampleParts(missing, {k: (k, "examples") for k in missing})
     doc, variants = apply(data, files, changes, question, allow_retained=bool(retained))
     for key in targets.keys() - retained.keys() - {"first"}:
         i = int(key[1:]) - 1
@@ -351,10 +401,15 @@ def apply(data, files, row, question, *, allow_retained=False):
         or any(not k.startswith("r") for k in extra)
     ):
         raise ValueError("仅以新的 r 前缀编号补充证据")
+    errors = {}
     for key, ref in extra.items():
-        doc["sources"][key] = (
-            prompts.Quote.model_validate(ref).locate(files).model_dump()
-        )
+        try:
+            doc["sources"][key] = (
+                prompts.Quote.model_validate(ref).locate(files).model_dump()
+            )
+        except ValueError as exc:
+            errors.setdefault("sources", "补交完整的新引用表，仅写 path、start、end。")
+            errors["sources"] += f" {key} {prompts.contract_error(exc)[:120]}"
     if not question:
         if "first" in changes:
             doc["first"] = changes.pop("first")
@@ -368,7 +423,6 @@ def apply(data, files, row, question, *, allow_retained=False):
         raise ValueError(
             "只提交允许范围内的变更。使用 q 加题号，不提交整题或 questions 数组"
         )
-    errors = {}
     for key, patch in changes.items():
         n = int(key[1:])
         try:

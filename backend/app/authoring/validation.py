@@ -5,6 +5,7 @@ import time
 from app.admin.authoring_package import PackageError, question_version_id, read_package
 from app.authoring import (
     compiler,
+    constraints,
     examples,
     execution,
     images,
@@ -466,6 +467,21 @@ def validate(agent):
     subject = agent.inputs
     data = subject.data
     lease.step("snapshot")
+    # A saved or manually edited document may predate a new check. Give the
+    # editor all affected questions together, before spending calls on it.
+    limits = constraints.input_limits(data)
+    interrupted = subject.checkpoint.get("interrupted_audit")
+    if limits or interrupted:
+        existing = Draft.model_validate(data["document"])
+        conflicts = constraints.input_conflicts(existing, limits)
+        objections = gate.interrupted_objections(agent, existing, interrupted)
+        if conflicts or objections:
+            lease.step("explanation")
+            lease.save(explanation_conflicts=conflicts, review_objections=objections)
+            reasons = list(conflicts.values()) + [
+                s for issues in objections.values() for s in issues
+            ]
+            raise Rejected("MATERIALS", "\n".join(reasons)[:1600])
     doc, files = workspace(subject)
     checkpoint = subject.checkpoint
     prepared = data.get("preparation")

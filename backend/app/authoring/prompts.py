@@ -39,7 +39,10 @@ from app.grading.python_scenarios import NAME, Plan, Scenario, encode
 
 class Quote(Strict):
     path: str = Field(min_length=1, max_length=240)
-    quote: str | None = Field(None, min_length=1, max_length=300)
+    # The 300-character bound belongs to the persisted preview. A model
+    # occasionally echoes the complete excerpt. Validate every character
+    # against the authorized snapshot before projecting the preview.
+    quote: str | None = Field(None, min_length=1)
     start: int | None = Field(None, ge=1)
     end: int | None = Field(None, ge=1)
 
@@ -61,11 +64,16 @@ class Quote(Strict):
                     "end 最大为 start + 79，不要跨越多个远隔的方法。"
                 )
             excerpt = "\n".join(text.splitlines()[self.start - 1 : self.end]).strip()
+            if self.quote and self.quote not in excerpt:
+                raise ValueError(
+                    f"源码引用与快照不符 {self.path} L{self.start}–{self.end}。"
+                    "请核对起止行，只返回 path、start、end，由平台引用原文。"
+                )
             ref = SourceLine(
                 path=self.path,
                 start=self.start,
                 end=self.end,
-                quote=self.quote or excerpt[:300],
+                quote=(self.quote or excerpt)[:300],
             )
             ref.verify(files)
             return ref
@@ -76,7 +84,7 @@ class Quote(Strict):
         start = text[: text.index(self.quote)].count("\n") + 1
         ref = SourceLine(
             path=self.path,
-            quote=self.quote,
+            quote=self.quote[:300],
             start=start,
             end=start + self.quote.count("\n"),
         )
@@ -217,6 +225,65 @@ def _escape_code_span(match):
     return "\x60" + text + "\x60"
 
 
+def _review_literals(raw, decode):
+    """Keep literal backslashes in reviewer prose, never in machine data.
+
+    Let the JSON decoder identify every invalid escape. A temporary sentinel
+    lets us check the parsed field and reject keys, choices, code, outputs,
+    citations, user quotes and other data before converting it back.
+    """
+    sentinel = "\ue000"
+    if sentinel in raw or r"\ue000" in raw.lower():
+        raise ValueError("请使用标准 JSON 转义")
+    for _ in range(33):
+        try:
+            data = decode(raw)
+            break
+        except json.JSONDecodeError as exc:
+            if exc.msg != "Invalid \\escape" or exc.doc != raw or raw[exc.pos] != "\\":
+                raise
+            raw = raw[: exc.pos] + sentinel + raw[exc.pos + 1 :]
+    else:
+        raise ValueError("请将说明中的反斜杠写成两个反斜杠")
+
+    def prose(path):
+        if path in (
+            ("basis",),
+            ("conclusion",),
+            ("contrast", "basis"),
+            ("probe", "basis"),
+        ):
+            return True
+        if len(path) < 2 or not re.fullmatch(r"q[1-5]", path[0]):
+            return False
+        mark = r"m[1-9][0-9]*"
+        if len(path) == 2:
+            return path[1] in ("basis", "resolution") or re.fullmatch(mark, path[1])
+        if len(path) == 3 and path[1] == "issues":
+            return re.fullmatch(r"[msro][1-9][0-9]*|first|title|body|controls", path[2])
+        return (
+            len(path) == 4
+            and path[1] in ("marks", "add")
+            and re.fullmatch(mark, path[2])
+            and path[3] == "basis"
+        )
+
+    def restore(value, path=()):
+        if isinstance(value, dict):
+            if any(sentinel in name for name in value):
+                raise ValueError("记录编号含无效转义")
+            return {k: restore(v, (*path, k)) for k, v in value.items()}
+        if isinstance(value, list):
+            return [restore(v, (*path, "[]")) for v in value]
+        if isinstance(value, str) and sentinel in value:
+            if not prose(path):
+                raise ValueError("只允许在审核依据中保留未转义的反斜杠")
+            return value.replace(sentinel, "\\")
+        return value
+
+    return restore(data)
+
+
 def _numbered_records(text, decoder):
     """Accept one disjoint, explicitly numbered record per line.
 
@@ -307,20 +374,20 @@ def parse(
 
         try:
             data = decode(raw)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as error:
             if not (drafting or reviewing):
                 raise
-            # Preserve literal Markdown code spans with missing JSON escapes.
-            # Never guess arbitrary quotes or escapes outside these two
-            # bounded, unambiguous forms. Valid JSON never takes this branch.
-            escaped = re.sub(
-                r"\x60([^\x60\n\r]{1,240})\x60",
-                _escape_code_span,
-                raw,
-            )
-            if escaped == raw:
-                raise
-            data = decode(escaped)
+            if reviewing and error.msg == "Invalid \\escape":
+                data = _review_literals(raw, decode)
+            else:
+                escaped = re.sub(
+                    r"\x60([^\x60\n\r]{1,240})\x60",
+                    _escape_code_span,
+                    raw,
+                )
+                if escaped == raw:
+                    raise
+                data = decode(escaped)
     pending = data if isinstance(data, TitlePart) else None
     if pending:
         data = pending.proposal
@@ -1078,6 +1145,13 @@ def context(data):
         decision=decision,
         examiner_decisions=requirements(data),
     )
+    limits = constraints.input_limits(data)
+    if limits:
+        result["max_distinct_inputs"] = {f"q{n}": k for n, k in limits.items()}
+        result["count_policy"] = (
+            "逐问按考官指定的不同输入种数上限设计。多次核对同一输入只算一种。"
+            "如提纲举例超出上限，保留明确要求，去掉额外对照。"
+        )
     if (
         (decision or {}).get("require_checks") or data.get("requested_checks")
     ) and data["kind"] == "repository_understanding":
