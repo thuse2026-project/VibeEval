@@ -327,6 +327,38 @@ class ResponseTests(unittest.TestCase):
             required.apply(old, {"q2": [2], "q1": [3]})
         self.assertIsInstance(required, Parts)
 
+    def test_format_and_tool_gaps_are_requested_together_without_an_extra_round(self):
+        def validate(row):
+            if "verdict" not in row:
+                raise ValueError("缺少 verdict")
+            return row
+
+        bad = trace({"issues": {"m1": "需要核实"}}, TOOLS[2:])
+        fixed = {"verdict": "需修订", "issues": {"m1": "需要核实"}}
+        for extra in (TOOLS[:2], TOOLS[:1], TOOLS[1:2], []):
+            self.agent.turn = Mock(side_effect=[bad, trace(fixed, extra)])
+
+            def ask():
+                return self.agent.ask("audit4", "audit4", "review", validate)
+
+            if len(extra) == 2:
+                result, receipt = ask()
+                self.assertEqual(result, fixed)
+                self.assertCountEqual(receipt["tools"], TOOLS)
+            else:
+                with self.assertRaises(Rejected):
+                    ask()
+            self.assertEqual(self.agent.turn.call_count, 2)
+            repair = self.agent.turn.call_args
+            self.assertIn("verdict", repair.args[2])
+            self.assertIn("skill 加载 " + agent.opencode.NAME, repair.args[2])
+            self.assertIn("/job/source.json", repair.args[2])
+            self.assertFalse(repair.kwargs.get("format_only"))
+        with self.assertRaises(ValueError):
+            agent.require_tools(
+                [["skill", agent.opencode.NAME], *TOOLS[1:2], *TOOLS[3:]], iter(())
+            )
+
     def test_read_repair_requires_real_tools_and_cannot_replace_answers(self):
         missing = trace(self.rows, TOOLS[:2])
         result, _ = self.ask(missing, trace({"read_complete": True}, TOOLS[2:]))

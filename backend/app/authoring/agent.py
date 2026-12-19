@@ -433,21 +433,30 @@ def tool_name(action, target, files):
     return None
 
 
-def require_tools(trace, refs=()):
+def missing_tools(trace, refs=()):
+    """Collect concurrent omissions before spending a bounded repair turn."""
     targets = {entry[1] for entry in trace if entry[0] == "read"}
     required = {
         "source.json",
         *(".agents/skills/" + opencode.NAME + "/" + name for name in KIT_FILES[1:4]),
     }
     required.update("repository/" + path for path in refs)
+    needs = []
     if not any(tuple(entry) == ("skill", opencode.NAME) for entry in trace):
-        raise ValueError("缺少 skill 加载记录")
+        needs.append(f"命题规范未加载，请实际调用 skill 加载 {opencode.NAME}")
     if not required <= targets:
-        raise ValueError(
-            "需要实际 read 下列材料 " + ", ".join(sorted(required - targets)[:12])
+        needs.append(
+            "请实际调用 read 读取 "
+            + "、".join("/job/" + path for path in sorted(required - targets)[:12])
         )
-    if not any(name.startswith("repository/") for name in targets):
-        raise ValueError("必须用 read 核对实际仓库源码")
+    if not refs and not any(name.startswith("repository/") for name in targets):
+        needs.append("必须用 read 核对 /job/repository/ 下的实际仓库源码")
+    return "。".join(needs)
+
+
+def require_tools(trace, refs=()):
+    if needs := missing_tools(trace, tuple(refs)):
+        raise ValueError(needs)
 
 
 def repair_note(error):
@@ -860,6 +869,12 @@ class Agent:
                     if parts is not exc:
                         note = note[:280] + "。" + str(parts)
                     note = note[:1800]
+                if not read_only and (needs := missing_tools(tools)):
+                    # A format error can mask an incomplete review. Ask for
+                    # both in one turn, keeping tools available even for JSON
+                    # repairs. Only real, completed tools count below.
+                    delivery = {}
+                    note = needs + "。先补读并重新核对，再处理以下交付问题。" + note
                 if read_only:
                     instruction = (
                         '实际调用缺少的工具，完成后只返回 {"read_complete":true}。'
