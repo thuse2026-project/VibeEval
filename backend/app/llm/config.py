@@ -45,6 +45,7 @@ class LLMSettings:
     timeout_seconds: float = 45
     max_output_tokens: int = 1024
     thinking: bool = False
+    grading_effort: str = "high"
 
 
 def load_settings() -> LLMSettings:
@@ -77,10 +78,14 @@ def load_settings() -> LLMSettings:
             raise ValueError
     except (TypeError, ValueError):
         raise LLMError(503, "模型超时或输出上限配置无效") from None
+    grading_effort = (values.get("VIBEEVAL_GRADING_REASONING_EFFORT") or "high").strip()
+    if grading_effort not in {"none", "high"}:
+        raise LLMError(503, "评分推理强度只支持 none 或 high")
     return LLMSettings(
         base_url=base_url,
         api_key=key,
         model=(values.get("LLM_MODEL") or "").strip(),
         timeout_seconds=timeout,
         max_output_tokens=limit,
+        grading_effort=grading_effort,
     )

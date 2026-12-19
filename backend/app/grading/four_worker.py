@@ -36,6 +36,13 @@ TEXT_SYSTEM = COMMON_SYSTEM + (
 )
 
 
+def reasoning_options(settings):
+    """Use the same grading mode for trial and exam, independent of authoring."""
+    if settings.grading_effort == "none":
+        return {"thinking": {"type": "disabled"}}
+    return {"reasoning_effort": "high", "thinking": {"type": "enabled"}}
+
+
 class TextMark(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     key: str
@@ -240,7 +247,7 @@ def propose(loaded, client=None, *, retry_unavailable_after=None):
             prompt_version=TEXT_PROMPT_VERSION if text_only else PROMPT_VERSION,
             input_hash=digest(context),
             model=settings.model,
-            reasoning_effort="high",
+            reasoning_effort=settings.grading_effort,
             max_output_tokens=8192,
             system_hash=digest(system),
         )
@@ -266,8 +273,7 @@ def propose(loaded, client=None, *, retry_unavailable_after=None):
                     dict(role="user", content=content),
                 ],
                 max_tokens=8192,
-                reasoning_effort="high",
-                thinking={"type": "enabled"},
+                **reasoning_options(settings),
             )
             result = asyncio.run(client.complete(payload))
             usage = result.get("usage") or {}
@@ -391,8 +397,7 @@ def propose_process(loaded, client=None):
                         dict(role="user", content=payload),
                     ],
                     max_tokens=4096,
-                    reasoning_effort="high",
-                    thinking={"type": "enabled"},
+                    **reasoning_options(settings),
                 )
             )
         )
