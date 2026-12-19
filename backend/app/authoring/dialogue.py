@@ -219,6 +219,30 @@ def focus(packet):
     return {**result, "evidence": evidence}
 
 
+def advisor_packet(packet):
+    """Bind each visible question to its number and, if available, the old brief.
+
+    The old brief describes the context of a change, not proof that the
+    examiner asked for every change in the manuscript. Never infer a mapping
+    when the number of topics differs from the number of questions.
+    """
+    packet = focus(packet)
+    doc = packet["document"]
+    topics = packet.get("original_outline")
+    paired = (
+        doc["kind"] == "repository_understanding"
+        and isinstance(topics, list)
+        and len(topics) == len(doc["questions"])
+    )
+    rows = []
+    for n, item in enumerate(doc["questions"], 1):
+        row = dict(number=n)
+        if paired:
+            row["prior_topic"] = topics[n - 1]
+        rows.append({**row, **item})
+    return {**packet, "document": {**doc, "questions": rows}}
+
+
 def discuss(agent):
     data = deepcopy(agent.inputs.data)
     checkpoint = agent.inputs.checkpoint
@@ -252,7 +276,8 @@ def discuss(agent):
             prompts.header("命题顾问，仅讨论当前版本")
             + """
 先回答最新 message。结合具体题干、试考回答、评分细则和所选真实源码，直接给出简明解释和判断。
-提到具体题号时先回答本问本身。与原方案比较时对照 original_outline、考官补充要求和本问题干，直说保留、移除或偏离之处。别的小问覆盖了同一考点也不能说明本问仍在考。询问题面提示时逐问检查标题和解释要求是否先给出了待评分的结论、类型或分支。
+提到具体题号时先按 number 回答该问。与原方案比较时对照 prior_topic（来自 original_outline）、考官原话与当前题干，直说本问保留或偏离了什么。其他小问无法替本问完成考点。考官只补充场景或输入时，不能把作者另行改变考点说成考官要求或技术必然。未经记录的设计动机只能作为推测。
+询问题面提示时把每问标题、设问与计分条件逐项对照。部分泄露也要指出，例如题干给出了某种结果类型，即使仍须推导具体值、对应位置或原因，也要分别说明已给和待推导的部分。
 除非要求详细展开，优先在 300 字以内答清楚，避免大段重复原题。refs 选择真正支撑结论的实现行，不能只列入口或无关函数。
 recent 是尚未采纳的讨论，不能替代已确认需求。evidence 仅含当前已有的核验记录，空时不能声称验证过。
 interruption 是本版最近一次未完成的操作。问到进度时用考官易懂的话说明当前停在哪里、哪些已保留、能否按原要求继续。只解释反馈，不自行执行或声称已修好。
@@ -268,7 +293,7 @@ question_checks 是逐问审核者的判断和评分依据。isolated_trials 仅
 更换命题方向建议先讨论新方案。你无权更改、发布或承诺操作已完成，不替考官确认。
 返回 {"answer":"给考官的自然语言回复","refs":["document.sources 的编号"],"change":null,"question":null}。
 """
-            + prompts.json_text(focus(packet))
+            + prompts.json_text(advisor_packet(packet))
         )
         result, receipt = agent.ask(
             "discuss",

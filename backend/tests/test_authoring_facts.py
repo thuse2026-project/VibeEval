@@ -285,6 +285,35 @@ class QuestionEvidenceTest(unittest.TestCase):
             self.assertIs(dialogue.focus(wide), wide)
         self.assertIsNone(dialogue.focus({**packet, "evidence": None})["evidence"])
 
+    def test_advice_binds_the_original_topic_without_changing_focus_or_edit_rights(
+        self,
+    ):
+        doc, *_ = material()
+        topics = [f"原考点 {n}" for n in range(1, len(doc.questions) + 1)]
+        packet = dict(
+            document=doc.model_dump(mode="json"),
+            original_outline=topics,
+            message="为什么这样设计第 2 问？其他题有没有提示答案？",
+            evidence=None,
+        )
+        before = copy.deepcopy(packet)
+        reply = dialogue.advisor_packet(packet)
+        self.assertEqual(before, packet)
+        self.assertIsNone(dialogue.explicit_target(packet["message"]))
+        for n, row in enumerate(reply["document"]["questions"], 1):
+            self.assertEqual(row["number"], n)
+            self.assertEqual(row["prior_topic"], topics[n - 1])
+            self.assertEqual(
+                row["marks"], packet["document"]["questions"][n - 1]["marks"]
+            )
+        narrow = dialogue.advisor_packet({**packet, "message": "第 2 问怎么给分？"})
+        self.assertNotIn("marks", narrow["document"]["questions"][0])
+        self.assertEqual(narrow["document"]["questions"][1]["prior_topic"], topics[1])
+        for outline in (topics[:-1], None):
+            unmatched = dialogue.advisor_packet({**packet, "original_outline": outline})
+            for row in unmatched["document"]["questions"]:
+                self.assertNotIn("prior_topic", row)
+
     def test_advice_separates_measured_results_from_predictions_and_private_trial_controls(
         self,
     ):
