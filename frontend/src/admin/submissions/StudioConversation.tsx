@@ -8,6 +8,10 @@ import { actionHint, confirmedPlan, errorText, isCode, offerBlob, samples, short
   type Detail, type Progress, type Run, type Save, type Submit } from './studioModel';
 
 function progressLabel(step: string, data?: Run['progress']) {
+  if (data?.review_questions && /^[1-5](、[1-5])*$/.test(data.review_questions)) {
+    const verb = step.startsWith('reuse_') ? '复核原记录' : step.endsWith('_repair') ? '补充核对' : '核对答案与评分';
+    return verb + ' · 第 ' + data.review_questions + ' 问';
+  }
   const question = data?.sample_index?.match(/^q([1-5])_case(\d+)$/);
   return stepLabel(step) + (data?.sample && samples[data.sample] ? ' · ' + samples[data.sample] :
     question ? ' · 第 ' + question[1] + ' 问，用例 ' + question[2] : '');
@@ -27,15 +31,22 @@ function LiveProgress({ job, events, cancel, pending, kind }: { job: Run; events
   const sample = trials.indexOf(unit?.sample ?? '');
   const phase = step.replace(/(_repair)+$/, '');
   const repairing = (job.repair_cycle ?? 0) > 1;
-  const writing = !repairing ? '起草题目与评分细则' : job.question ? '修订第 ' + job.question + ' 问及相关材料' : '按核验反馈修订';
+  const scoped = job.limit_question;
+  const target = job.question ?? scoped;
+  const writing = target ? '修订第 ' + target + ' 问及相关材料' : repairing ? '按核验反馈修订' : '起草题目与评分细则';
   const stages = ['核对方案', writing, '验证源码与答案', '独立解题与逐问审核', '整题复审与打包'];
   const position = job.action === 'draft'
     ? ['draft', 'solutions', 'design_tests', 'examples', 'probe', 'reuse_examples', 'reuse_draft'].includes(phase) ? 1 : 0
     : ['final', 'package'].includes(phase) ? 4 : /^(reuse_)?(solve|audit[2-5]?)$/.test(phase) ? 3 : 2;
   const automatic = !!job.repair_cycle;
+  const checking = job.action === 'validate';
+  const visibleStages = automatic ? stages : checking ? stages.slice(2) : [];
+  const currentStage = position - (stages.length - visibleStages.length);
   const queued = job.status === 'queued' && (!latest || latest.data.step?.startsWith('auto_'));
   const headline = queued ? (job.action === 'validate' ? '排队等待验证' : '任务已排队')
-    : automatic ? repairing ? '正在修订与复验' : '正在自动命题' : progressLabel(step, unit);
+    : scoped ? checking ? '第 ' + scoped + ' 问已修改，正在复验整题' : '正在修改第 ' + scoped + ' 问'
+    : automatic ? repairing ? '正在修订与复验' : '正在自动命题'
+    : checking ? '正在核验当前版本' : progressLabel(step, unit);
   return <section className="studio-live">
     <div className="studio-row"><strong role="status"><i />{headline}</strong>
       <button disabled={pending} className="studio-accent" onClick={cancel}><WorkspaceIcon name="stop" />{job.action === 'release' ? '暂停' : job.action === 'discuss' ? '停止回复' : '暂停并修改要求'}</button></div>
@@ -49,11 +60,11 @@ function LiveProgress({ job, events, cancel, pending, kind }: { job: Run; events
         </li>;
       })}</ol>
     </>}
-    {automatic && <ol className="studio-progress">{stages.map((title, i) =>
-      <li key={title} data-state={i === position ? 'active' : i < position ? 'done' : 'future'} aria-current={i === position ? 'step' : undefined}>
-        <span>{i < position ? <WorkspaceIcon name="check" /> : i + 1}</span>
-        <div>{title}{position === i && <small>{phase === 'draft' && repairing ? '同步检查题面、答案和评分' :
-          progressLabel(step, unit)} · 第 {job.repair_cycle} / {job.repair_limit} 轮</small>}</div>
+    {visibleStages.length > 0 && <ol className="studio-progress">{visibleStages.map((title, i) =>
+      <li key={title} data-state={i === currentStage ? 'active' : i < currentStage ? 'done' : 'future'} aria-current={i === currentStage ? 'step' : undefined}>
+        <span>{i < currentStage ? <WorkspaceIcon name="check" /> : i + 1}</span>
+        <div>{title}{currentStage === i && <small>{phase === 'draft' && (repairing || scoped) ? '同步检查题面、答案和评分' :
+          progressLabel(step, unit)}{automatic && <> · 第 {job.repair_cycle} / {job.repair_limit} 轮</>}</small>}</div>
       </li>)}</ol>}
     <small>{queued ? '轮到本题时会自动继续，无需重新提交。' : job.action === 'discuss' ? '正在查阅本版材料，原稿与验证结果不变。' : '可以离开页面，任务会继续。'}{automatic && '暂停会保留已保存的草稿，已发送的请求可能计费。'}</small>
     {rows.length > 0 && <details><summary>查看最近步骤</summary>

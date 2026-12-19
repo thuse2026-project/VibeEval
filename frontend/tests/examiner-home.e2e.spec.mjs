@@ -582,6 +582,16 @@ test('new studio keeps a certified version during discussion and scopes any acce
     revision: 8, item_key: 'q1', repair_cycle: 2, repair_limit: 3 };
   await page.reload();
   await expect(page.locator('.studio-live').getByRole('status')).toContainText('排队等待验证');
+  active = { ...active, status: 'running', step: 'audit2_repair', limit_question: 2,
+    progress: { review_questions: '3、4' } };
+  await page.reload();
+  await expect(page.locator('.studio-live').getByRole('status')).toContainText('第 2 问已修改，正在复验整题');
+  await expect(page.locator('.studio-live [aria-current="step"]')).toContainText('补充核对 · 第 3、4 问');
+  active = { ...active, repair_cycle: 0, limit_question: undefined };
+  await page.reload();
+  await expect(page.locator('.studio-live').getByRole('status')).toContainText('正在核验当前版本');
+  await expect(page.locator('.studio-live .studio-progress li')).toHaveCount(3);
+  await expect(page.locator('.studio-live [data-state="done"]')).toHaveText(/验证源码与答案/);
   active = { id: 'job-release', status: 'running', action: 'release', step: 'grading', revision: 8,
     item_key: 'q1', progress: { sample: 'partial' } };
   await page.reload();

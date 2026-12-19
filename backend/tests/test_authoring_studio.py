@@ -893,6 +893,15 @@ class StudioTests(unittest.TestCase):
         lease.step("probe", sample_index="q2_case1")
         snapshot = self.client.get(self.q).json()["job"]
         self.assertEqual(snapshot["progress"], {"sample_index": "q2_case1"})
+        lease.review_groups = {"audit": "1、2", "audit2": "3、4", "audit3": "5"}
+        for step, questions in (
+            ("audit", "1、2"),
+            ("audit2_repair", "3、4"),
+            ("reuse_audit3", "5"),
+        ):
+            lease.step(step, model="test")
+            snapshot = self.client.get(self.q).json()["job"]
+            self.assertEqual(snapshot["progress"], {"review_questions": questions})
         lease.step("grading", sample="partial")
         snapshot = self.client.get(self.q).json()["job"]
         self.assertEqual(snapshot["progress"], {"sample": "partial"})

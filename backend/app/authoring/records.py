@@ -1168,6 +1168,7 @@ def job_info(row):
         action=row.action,
         can_resume=resumable(row),
         question=row.checkpoint.get("question"),
+        limit_question=row.checkpoint.get("limit_question"),
         questions=row.checkpoint.get("questions"),
         repair_cycle=row.checkpoint.get("cycle", 0),
         repair_limit=MAX_REPAIRS,
@@ -1176,7 +1177,8 @@ def job_info(row):
         progress={
             k: v
             for k, v in row.checkpoint.get("progress", {}).items()
-            if k in ("sample", "sample_index") and isinstance(v, str)
+            if k in ("sample", "sample_index", "review_questions")
+            and isinstance(v, str)
         },
         error_code=row.error_code,
         usage=usage(row.calls),

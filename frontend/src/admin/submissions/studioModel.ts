@@ -13,8 +13,8 @@ export type Form = { kind: string; goal: string; selection?: Selection; from_ite
 export type Original = { item_key: string; title: string; kind: string; repository: string; source_version: string };
 export type Usage = { requests: number; input: number; output: number; cached: number; uncertain: number };
 export type Run = {
-  can_resume?: boolean; question?: number | null;
-  progress?: { sample?: string; sample_index?: string };
+  can_resume?: boolean; question?: number | null; limit_question?: number | null;
+  progress?: { sample?: string; sample_index?: string; review_questions?: string };
   repair_cycle?: number; repair_limit?: number;
   id: string; item_key: string; revision: number; action: 'draft' | 'plan' | 'validate' | 'release' | 'discuss';
   status: string; step: string; error_code: string | null; usage: Usage; updated_at: number;
@@ -107,7 +107,7 @@ export function confirmedPlan(item: Detail) {
 }
 export type Progress = {
   sequence: number; item_key: string; kind: string; job_id: string | null; created_at: number;
-  data: { step?: string; tool?: string; target?: string; sample?: string; sample_index?: string; code?: string; action?: string };
+  data: { step?: string; tool?: string; target?: string; code?: string; action?: string } & NonNullable<Run['progress']>;
 };
 export type Change = Partial<Form> & { document?: Document; variants?: Variants; transfer?: string; restore?: number };
 export type Action = { resume_id?: string; discussion_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; auto_repair?: boolean; require_checks?: boolean };

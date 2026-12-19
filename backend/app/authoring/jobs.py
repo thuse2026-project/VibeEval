@@ -127,6 +127,7 @@ class Lease:
         self.attempt = job.attempts
         self.revision = job.revision
         self.digest = job.digest
+        self.review_groups: dict[str, str] = {}
         self.lost = Event()
         self.last = 0.0
 
@@ -191,9 +192,16 @@ class Lease:
     def step(self, name, **data):
         with self.transaction() as (db, job, _):
             job.step = name
+            group = name.removeprefix("reuse_").partition("_repair")[0]
+            if group in self.review_groups:
+                data["review_questions"] = self.review_groups[group]
             # Refreshed pages start at the next event cursor. Retain the
             # current unit of work, without any prompt or tool payload.
-            current = {k: data[k] for k in ("sample", "sample_index") if k in data}
+            current = {
+                k: data[k]
+                for k in ("sample", "sample_index", "review_questions")
+                if k in data
+            }
             if current or job.checkpoint.get("progress"):
                 job.checkpoint = {**job.checkpoint, "progress": current}
             self.record(db, job, "progress", dict(step=name, **data))

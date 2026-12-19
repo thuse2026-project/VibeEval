@@ -390,9 +390,14 @@
   .studio[data-workbench=true] .studio-discussion textarea { min-height:calc(4lh + 26px); }
 }
 @media(min-width:861px) and (max-height:810px) {
+  .examiner-list-frame:has(.studio[data-workbench=true]) .candidate-frame-main { padding-block:8px; }
+  .studio[data-workbench=true]:has(.studio-workspace) .studio-heading { margin-bottom:6px; padding-bottom:6px; }
+  .studio[data-workbench=true] .studio-panel > header { min-height:40px; padding-block:4px; }
+  .studio[data-workbench=true] .studio-panel-body { padding-block:8px; }
+  .studio[data-workbench=true] .studio-composer { gap:5px; padding-top:5px; }
   .studio[data-workbench=true] .studio-workspace { min-height:425px; }
   .studio[data-workbench=true] .studio-composer:not(.studio-discussion) textarea:placeholder-shown:not(:focus) { min-height:calc(2lh + 26px); height:calc(2lh + 26px); }
-  .studio[data-workbench=true] .studio-discussion textarea { min-height:calc(3lh + 24px); }
+  .studio[data-workbench=true] .studio-discussion textarea { padding-block:8px; min-height:calc(2lh + 18px); }
   .studio[data-workbench=true] .studio-next { padding-block:5px; }
   .studio[data-workbench=true] .studio-panel-body { min-height:6lh; }
 }

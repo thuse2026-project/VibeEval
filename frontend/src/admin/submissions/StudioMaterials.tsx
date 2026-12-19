@@ -187,7 +187,8 @@ function Evidence({ proof, content, index, select }: { proof: Proof; content: Co
           const correction = behavior.reconciliation?.[c.key];
           const reference = correction ?? proof.citations?.[c.key];
           const trace = behavior.transitions?.[c.key];
-          return <details key={c.key} open={!proof.verification || test?.question === index + 1}><summary>{test && '第 ' + test.question + ' 问 · '}{test?.name ?? c.key}{correction && ' · 有分歧，已复核'}</summary>
+          const prefix = test ? '第 ' + test.question + ' 问 · ' : '';
+          return <details key={c.key} open={!proof.verification || test?.question === index + 1}><summary>{!test?.name?.startsWith(prefix) && prefix}{test?.name ?? c.key}{correction && ' · 有分歧，已复核'}</summary>
             <dl className="studio-results">
               {behavior.initial_expectations?.[c.key] && outputs(behavior.initial_expectations[c.key]) !== outputs(test?.expected) &&
                 <><dt>起草前预判</dt><dd><code>{outputs(behavior.initial_expectations[c.key])}</code></dd></>}

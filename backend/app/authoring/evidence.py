@@ -133,7 +133,12 @@ def inspect(agent, doc, behavior, packet):
         doc, behavior, solve["result"], data["author_receipt"].get("review_responses")
     )
     proof = dict(solve=solve, grid_hash=digest(grid))
-    for key, group in facts.batches(grid).items():
+    groups = facts.batches(grid)
+    agent.lease.review_groups = {
+        key: "、".join(q.removeprefix("q") for q in group["questions"])
+        for key, group in groups.items()
+    }
+    for key, group in groups.items():
         proof[key] = read(
             agent,
             key,
