@@ -35,7 +35,39 @@ def _snapshot(value):
         except (TypeError,ValueError,OverflowError):pass
     return None
 
-def _capture(target,args,kwargs):
+def _containers(args,values,returned,labels,keys):
+    # Keep objects alive only during this call so that an allocator cannot
+    # recycle a label. Traverse exact builtins only, never a custom iterator.
+    found={}
+    def walk(path,x):
+        if type(x) not in (dict,list) or len(found)>=24 or len(labels)>=48:
+            return
+        tag=next((i for i,known in enumerate(labels,1) if known is x),None)
+        if tag is None:
+            labels.append(x)
+            tag=len(labels)
+        found[path]=tag
+        if len(path)>=4:return
+        for key,value in (x.items() if type(x) is dict else enumerate(x)):
+            if type(key) is int or key in keys:
+                walk((*path,key),value)
+    roots=[("#"+str(i),x) for i,x in enumerate(args[:8],1)]
+    roots.append(("@",returned))
+    roots.extend(("$"+k,v) for k,v in values.items())
+    for name,x in roots:
+        if _snapshot(x) is not None:walk((name,),x)
+    return found
+
+def _keys(value):
+    if type(value) is dict:
+        for k,v in value.items():
+            if len(k)<=64:yield k
+            yield from _keys(v)
+    if type(value) is list:
+        for v in value:yield from _keys(v)
+    if type(value) is str and len(value)<=64:yield value
+
+def _capture(target,args,kwargs,values,keys,repository_call):
     seen=set()
     hits=[]
     remaining=1024
@@ -55,6 +87,8 @@ def _capture(target,args,kwargs):
                 seen.add(key)
         return visit
     initial=[_snapshot(x) for x in args[:8]]
+    labels=[]
+    before_refs=_containers(args,values,None,labels,keys) if repository_call else {}
     returned=None
     sys.settrace(visit)
     try:
@@ -68,12 +102,21 @@ def _capture(target,args,kwargs):
             after=_snapshot(obj)
             if after is not None:
                 effects.append([index,before!=after,returned is obj])
-        _history.append([hits,effects])
+        record=[hits,effects]
+        if repository_call and before_refs:
+            after_refs=_containers(args,values,returned,labels,keys)
+            paths=list(dict.fromkeys([*before_refs,*after_refs]))
+            if any(len(p)>1 for p in paths):
+                record.append([[list(p),before_refs.get(p),after_refs.get(p)] for p in paths])
+        _history.append(record)
 """
 
 _OBSERVE = scenarios.OBSERVE.replace(
-    "def observe(steps):", "def _observed(steps):"
-).replace("obj=target(*args,**kwargs)", "obj=_capture(target,args,kwargs)")
+    "def observe(steps):", "def _observed(steps):\n    keys=set(_keys(steps))"
+).replace(
+    "obj=target(*args,**kwargs)",
+    'obj=_capture(target,args,kwargs,values,keys,"." in step["target"])',
+)
 DRIVER = (
     _RECORD
     + _OBSERVE
@@ -84,6 +127,46 @@ def observe(steps):
 """
     + scenarios.DRIVER.removeprefix(scenarios.OBSERVE)
 )
+
+
+def _declared(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if len(key) <= 64:
+                yield key
+            yield from _declared(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _declared(item)
+    elif isinstance(value, str) and len(value) <= 64:
+        yield value
+
+
+def _references(records, step, names, keys):
+    if not 1 <= len(records) <= 48 or "." not in step.target:
+        raise ValueError("无效的引用记录")
+    allowed = {"@", *names, *("#" + str(i + 1) for i in range(min(len(step.args), 8)))}
+    seen = set()
+    for path, before, after in records:
+        if (
+            not isinstance(path, list)
+            or not 1 <= len(path) <= 4
+            or path[0] not in allowed
+            or (path[0] == "@" and before is not None)
+            or before is after is None
+            or any(
+                n is not None and (type(n) is not int or not 1 <= n <= 48)
+                for n in (before, after)
+            )
+            or any(
+                not ((type(k) is int and 0 <= k < 64) or (type(k) is str and k in keys))
+                for k in path[1:]
+            )
+            or tuple(path) in seen
+        ):
+            raise ValueError("未声明的容器路径或引用")
+        seen.add(tuple(path))
+    return records
 
 
 def checked(case, files, report, expected):
@@ -97,10 +180,12 @@ def checked(case, files, report, expected):
     if not isinstance(visits, list) or len(visits) != len(case.steps):
         raise ValueError("调用与执行记录不一致")
     out = []
+    names = set()
+    keys = set(_declared([step.model_dump() for step in case.steps]))
     for idx, (step, pair) in enumerate(zip(case.steps, visits, strict=True), 1):
         if (
             not isinstance(pair, list)
-            or len(pair) != 2
+            or len(pair) not in (2, 3)
             or not all(isinstance(s, list) for s in pair)
             or len(pair[0]) > 64
             or len(pair[1]) > 8
@@ -130,8 +215,16 @@ def checked(case, files, report, expected):
             ):
                 raise ValueError("无效的参数记录")
             args[str(i)] = dict(changed=changed, returned=returned)
-        if paths or args:
-            out.append(dict(step=idx, lines=paths, arguments=args))
+        row = dict(step=idx, lines=paths, arguments=args)
+        if len(pair) == 3:
+            row["references"] = _references(pair[2], step, names, keys)
+        if paths or args or "references" in row:
+            out.append(row)
+        if step.store:
+            names.add("$" + step.store)
+    if len(scenarios.encode(out)) > 6400:
+        for row in out:
+            row.pop("references", None)
     if not sources.safe_material(out) or len(scenarios.encode(out)) > 6400:
         return []
     return out
@@ -165,5 +258,7 @@ GUIDE = (
     "execution 是同输入第二次隔离运行且全部输出与实测相同的辅助证据。"
     "step 从 1 计，包含赋值。lines 只列出该次调用在授权源码内首次到达的行，每文件按首次到达排序；不代表执行次数或所有分支。"
     "arguments 按位置从 1 计，限可追踪的列表、字典；changed 表示调用前后序列化值有变化，returned 表示返回了同一对象。"
+    "references 各条为 [路径,调用前标签,调用后标签]，#1 等为实参，$ 开头为用例变量，@ 为返回值，后续为下标。"
+    "同一步同一标签表示同一容器，不同标签表示不同容器。标签只在本步有效，null 或缺失表示未采集。"
     "最终值未变不能证明没有写入。不可据此推断内部对象的复制深度。缺项须查阅源码，不得据缺项否决。"
 )

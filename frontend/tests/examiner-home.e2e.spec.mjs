@@ -453,7 +453,8 @@ test('new studio keeps a certified version during discussion and scopes any acce
   item.proof.behavior = {
     mode: 'observations', results: { checks: [{ key: 'slug', matches: true, actual: [{ value: 'hello_x' }] }] },
     predictions: { slug: [{ value: 'Hello_X' }] },
-    execution: { slug: [{ step: 1, lines: { 'shop.py': [5, 6, 7] }, arguments: {} }] },
+    execution: { slug: [{ step: 1, lines: { 'shop.py': [5, 6, 7] }, arguments: {},
+      references: [[['#1', 'bins'], 1, 2], [['@', 'bins'], null, 2]] }] },
     transitions: { slug: [{ step: 1, call: 'shop.format', input: 'Hello-X', parameter: 'text',
       after_line: [[6, 'Hello_X']], changed_by: { 6: "word = word.replace('-', '_')" }, return_line: 7, returned: 'hello_x',
       substitutions: [{ line: 5, pattern: '_+', replacement: '_', changed: false }],
@@ -473,6 +474,9 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(trace).toContainText('第 7 行');
   await expect(trace).toContainText('表中第 2 项，共 4 项');
   await page.getByText('查看执行位置与参数变化', { exact: true }).click();
+  await page.getByText('查看容器引用关系', { exact: true }).click();
+  await expect(page.getByRole('rowheader', { name: '参数 1["bins"]' })).toBeVisible();
+  await expect(page.getByText('对象 2（已替换）')).toBeVisible();
   await expect(page.getByText('L5 → L6 → L7')).toBeVisible();
   await expect(page.getByText('已核对 5 / 5 个评分点')).toBeVisible();
   await page.getByRole('group', { name: '选择核对的小问' }).getByRole('button', { name: '第 2 问' }).click();

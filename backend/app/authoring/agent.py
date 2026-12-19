@@ -241,6 +241,28 @@ def inputs(lease):
                     "receipt": previous.checkpoint["blind"],
                     "predictions": previous.checkpoint.get("predictions"),
                 }
+                if (
+                    checkpoint.get("resumed_from") == previous.id
+                    and previous.revision == lease.revision
+                    and previous.digest == lease.digest
+                    and previous.error_code == "PROPOSAL_FORMAT"
+                    and previous.step.startswith("reconcile")
+                    and records.resumable(previous)
+                ):
+                    turns = previous.checkpoint.get("turns", {})
+                    checkpoint["prior_resolution"] = {
+                        "job": previous.id,
+                        "image": previous.checkpoint.get("image"),
+                        "transcripts": [
+                            turns[key]
+                            for key in (
+                                "reconcile",
+                                "reconcile_repair",
+                                "reconcile_repair_repair",
+                            )
+                            if key in turns
+                        ],
+                    }
                 # Only resume a completed resolution interrupted downstream.
                 # No findings from a different revision or a rejected review.
                 if (
@@ -462,7 +484,11 @@ class Agent:
             self.sessions["author"] = material.session
 
     def model_for(self, role):
-        return self.cfg.audit_model if audit_role(role) else opencode.MODEL
+        return (
+            self.cfg.audit_model
+            if audit_role(role) or role == "reconcile"
+            else opencode.MODEL
+        )
 
     def turn(self, step, role, prompt):
         lease = self.lease
@@ -494,7 +520,9 @@ class Agent:
         recover = bool(trace.get("session"))
         lease.step(step, recover=recover, resume=bool(session), model=model)
         key = digest([lease.id, step])
-        frame = result_frame(request) if audit_role(role) else None
+        frame = (
+            result_frame(request) if audit_role(role) or role == "reconcile" else None
+        )
         if frame:
             prompt += (
                 "\n最终交付格式：先单独写一行 "

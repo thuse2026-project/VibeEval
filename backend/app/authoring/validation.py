@@ -115,15 +115,64 @@ def repeat_checks(agent, compiled, files, issues, report):
     return cases, measured, repeat
 
 
-def prior_resolution(cases, files, prompt, prior, blind, image, measured):
+def _reparse_resolution(prior, cases, files, prompt, measured, model):
+    """Only recover complete, unanimous records rejected at the format gate.
+
+    A doubt or disagreement anywhere in the original transcript disqualifies
+    the entire recovery. No selection or blending of model replies.
+    """
+    turns = prior["transcripts"]
+    if not 1 <= len(turns) <= 3:
+        return None
+    first = turns[0]
+    if not first["scope"] or not first["session"] or first["request"] != digest(prompt):
+        return None
+    tools = []
+    for turn in turns:
+        if (
+            turn["model"] != model
+            or turn["role"] != "reconcile"
+            or turn["scope"] != first["scope"]
+            or turn["session"] != first["session"]
+        ):
+            return None
+        row = prompts.parse(turn["result"], reconciliation=True)
+        findings = prompts.reconcile_results(cases, files, row)
+        if any(finding["verdict"] != "已解释" for finding in findings.values()):
+            return None
+        prompts.check_explanation(cases, findings, measured)
+        tools.extend(turn["tools"])
+        require_tools(tools, {v["citation"]["path"] for v in findings.values()})
+    return {
+        "job": prior["job"],
+        "image": prior["image"],
+        "findings": findings,
+        "receipt": dict(
+            model=model,
+            tools=tools,
+            input_hash=first["request"],
+            output_hash=digest(findings),
+            session_hash=digest([first["scope"], first["session"]]),
+            reparsed=digest(turns),
+        ),
+    }
+
+
+def prior_resolution(
+    cases, files, prompt, prior, blind, image, measured, *, model=MODEL
+):
     """Bind a completed second reading to the exact blind read and fresh reruns."""
     if not prior:
         return None
     try:
+        if "transcripts" in prior:
+            prior = _reparse_resolution(prior, cases, files, prompt, measured, model)
+            if not prior:
+                return None
         receipt = prior["receipt"]
         if (
             not prior["job"]
-            or receipt.get("model", MODEL) != MODEL
+            or receipt.get("model", MODEL) != model
             or prior["job"] != blind.get("reused_from")
             or prior["image"] != image
             or not receipt["session_hash"]
@@ -163,7 +212,11 @@ def reconcile(agent, compiled, files, issues, behavior):
         agent, compiled, files, issues, behavior["results"]
     )
     prompt = prompts.reconcile_prompt(
-        cases, behavior["predictions"], measured, traces=behavior.get("transitions")
+        cases,
+        behavior["predictions"],
+        measured,
+        traces=behavior.get("transitions"),
+        witness=behavior.get("execution"),
     )
     prior = None
     if behavior["blind"].get("reused_from"):
@@ -175,6 +228,7 @@ def reconcile(agent, compiled, files, issues, behavior):
             behavior["blind"],
             compiled.spec.image_ref,
             measured,
+            model=agent.model_for("reconcile"),
         )
     if prior:
         lease.step("reuse_reconciliation")

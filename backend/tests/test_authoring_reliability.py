@@ -178,6 +178,28 @@ class ResponseTests(unittest.TestCase):
 
         result, proof = lookup()
         self.assertEqual(result, findings)
+        self.assertIsNone(
+            prior_resolution(
+                cases,
+                FILES,
+                prompt,
+                prior,
+                blind,
+                "image",
+                measured,
+                model="deepseek-v4-pro",
+            )
+        )
+        witness = {"k1": [{"step": 1, "lines": {"code.py": [4]}}]}
+        with_evidence = prompts.reconcile_prompt(
+            cases, {"k1": [dict(value=2)]}, measured, witness=witness
+        )
+        self.assertIn('"execution":' + prompts.json_text(witness["k1"]), with_evidence)
+        self.assertIsNone(
+            prior_resolution(
+                cases, FILES, with_evidence, prior, blind, "image", measured
+            )
+        )
         self.assertEqual(proof["reused_from"], "paused")
         self.assertIsNone(lookup(evidence={"k1": [dict(value=False)]}))
         self.assertIsNone(lookup(reader={"session_hash": "first"}))
@@ -274,6 +296,79 @@ class ResponseTests(unittest.TestCase):
                 trace({"read_complete": True}, []),
                 trace({"read_complete": True}, []),
             )
+
+    def test_only_disjoint_numbered_records_are_accepted_as_lines(self):
+        for kwargs in ({}, {"reconciliation": True}, {"reviewing": True}):
+            self.assertEqual(
+                prompts.parse('{"case2":{"x":false}}\n{"case1":{"x":1}}', **kwargs),
+                {"case1": {"x": 1}, "case2": {"x": False}},
+            )
+            for extra in (
+                '{"case1":{}}',
+                '{"q2":{}}',
+                "{}",
+                '{"case3":{},"case2":{}}',
+                "text",
+                '{"case2":NaN}',
+            ):
+                with self.assertRaises(ValueError):
+                    prompts.parse('{"case1":{}}\n' + extra, **kwargs)
+
+    def test_reparse_never_discards_negative_or_disagreeing_reports(self):
+        from app.authoring.opencode import MODEL
+        from app.authoring.validation import prior_resolution
+
+        cases = self.checks[:2]
+        measured = {"k1": [dict(value=1)], "k2": [dict(value=2)]}
+        row = {
+            **entry(1),
+            "basis": "实际运行的输出与源码调用完全一致",
+            "verdict": "已解释",
+        }
+
+        def lines(change):
+            return (
+                json.dumps({"case1": {**row, **change}})
+                + "\n"
+                + json.dumps({"case2": {**row, "outputs": measured["k2"]}})
+            )
+
+        trace = dict(
+            model=MODEL,
+            role="reconcile",
+            session="s",
+            scope="a",
+            request=digest("prompt"),
+            tools=TOOLS,
+            result=lines({}),
+        )
+
+        def read(change):
+            prior = {
+                "job": "job",
+                "image": "i",
+                "transcripts": [{**trace, **change}, trace],
+            }
+            return prior_resolution(
+                cases,
+                FILES,
+                "prompt",
+                prior,
+                {"session_hash": "blind", "reused_from": "job"},
+                "i",
+                measured,
+            )
+
+        self.assertIn("reparsed", read({})[1])
+        for change in (
+            dict(model="other"),
+            dict(session="other"),
+            dict(request="invalid"),
+            dict(tools=[]),
+            dict(result=lines({"outputs": [dict(value=0)]})),
+            dict(result=lines({"verdict": "存疑", "outputs": []})),
+        ):
+            self.assertIsNone(read(change))
 
     def test_duplicate_nonfinite_invalid_json_and_malformed_exceptions_rejected(self):
         literal = '{"body":"上行\n\t下行"}'

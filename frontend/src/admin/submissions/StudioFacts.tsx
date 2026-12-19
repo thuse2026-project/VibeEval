@@ -16,17 +16,37 @@ function Excerpt({ id, sheet }: { id: string; sheet: QuestionEvidence }) {
   </div>;
 }
 
+function ContainerReferences({ rows }: { rows: NonNullable<CallEvidence['references']> }) {
+  const label = (n: number | null) => n === null ? '—' : '对象 ' + n;
+  return <details>
+    <summary>查看容器引用关系</summary>
+    <p>同一步里编号相同表示指向同一对象。横线表示未记录。不同步骤的编号不能直接比较。</p>
+    <table className="studio-refs">
+      <thead><tr><th scope="col">位置</th><th scope="col">调用前</th><th scope="col">调用后</th></tr></thead>
+      <tbody>{rows.map(([[root, ...path], before, after]) => {
+        const name = root === '@' ? '返回值' : root.startsWith('#') ? '参数 ' + root.slice(1) : root.slice(1);
+        return <tr key={JSON.stringify([root, ...path])}>
+          <th scope="row"><code>{name}{path.map(part => '[' + JSON.stringify(part) + ']').join('')}</code></th>
+          <td>{label(before)}</td><td>{before !== null && after !== null && before !== after ?
+            <strong>{label(after)}（已替换）</strong> : label(after)}</td>
+        </tr>;
+      })}</tbody>
+    </table>
+  </details>;
+}
+
 export function ExecutionTrace({ rows }: { rows?: CallEvidence[] }) {
   if (!rows?.length) return null;
   return <details>
     <summary>查看执行位置与参数变化</summary>
     <p>复跑输出与实测一致。行号按每个文件首次执行到该行的顺序排列，重复执行的行只列一次。</p>
-    {rows.map(({ step, lines, arguments: args }) => <div className="studio-run-path" key={step}>
+    {rows.map(({ step, lines, arguments: args, references }) => <div className="studio-run-path" key={step}>
       <strong>步骤 {step}</strong>
       {Object.entries(lines).map(([path, visits]) => <div key={path}>
         <small>{path}</small><code>{visits.map(n => 'L' + n).join(' → ')}</code>
       </div>)}
       {Object.entries(args).map(([id, arg]) => <p key={id}>第 {id} 个参数{arg.changed ? '的内容发生了变化' : '前后内容相同'}{arg.returned && '，返回的是这个对象本身'}。</p>)}
+      {!!references?.length && <ContainerReferences rows={references} />}
     </div>)}
   </details>;
 }

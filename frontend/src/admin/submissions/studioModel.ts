@@ -64,6 +64,7 @@ export type QuestionEvidence = {
   observations: Record<string, { case: string; position: number; actual: unknown }>;
 };
 export type CallEvidence = { step: number; lines: Record<string, number[]>;
+  references?: [[string, ...(string | number)[]], number | null, number | null][];
   arguments: Record<string, { changed: boolean; returned: boolean }> };
 export type Proof = {
   hash: string; image: string; release_hash: string; review: Review; question_version_id?: string;

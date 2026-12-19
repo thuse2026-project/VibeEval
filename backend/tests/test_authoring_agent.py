@@ -41,6 +41,7 @@ class RelayTests(unittest.TestCase):
             ),
         )
         self.assertEqual(member.model_for("audit"), pro)
+        self.assertEqual(member.model_for("reconcile"), pro)
         self.assertEqual(member.model_for("author"), oc.MODEL)
         member.journal["audit"] = {
             "model": oc.MODEL,
