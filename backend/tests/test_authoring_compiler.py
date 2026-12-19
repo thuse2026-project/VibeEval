@@ -208,6 +208,67 @@ class PublicRunnerTests(unittest.TestCase):
 
 
 class CompilerTests(unittest.TestCase):
+    def test_execution_literals_survive_documents_and_editor_round_trips(self):
+        from app.authoring import prompts, records
+
+        payload = {"x": "  ", " x ": ["  start", "end  ", {"\t": "a\nb\n"}]}
+        step = dict(target="maths.inc", args=["  a  ", payload], kwargs={"name": "\t "})
+        expected = [{"value": payload}]
+        for kind in (
+            "repository_understanding",
+            "code_review",
+            "feature_extension",
+            "bug_fix",
+        ):
+            with self.subTest(kind=kind):
+                raw = example(kind)
+                raw["title"] = "  human title  "
+                if raw["tests"]:
+                    raw["tests"]["criteria"][0].update(steps=[step], expected=expected)
+                else:
+                    raw["questions"][0]["checks"] = [
+                        dict(
+                            key="literal",
+                            name="原始数据",
+                            steps=[step],
+                            expected=expected,
+                        )
+                    ]
+                original = Draft.model_validate(raw)
+                edit = records.Change.model_validate_json(
+                    json.dumps(
+                        {
+                            "revision": 2,
+                            "request_key": "roundtrip_literal_values",
+                            "document": original.model_dump(mode="json"),
+                        }
+                    )
+                )
+                for doc in (original, edit.document):
+                    self.assertEqual(doc.title, "human title")
+                    case = (
+                        doc.tests.criteria[0]
+                        if doc.coding
+                        else doc.questions[0].checks[0]
+                    )
+                    self.assertEqual(case.steps[0].args, step["args"])
+                    self.assertEqual(case.steps[0].kwargs, step["kwargs"])
+                    self.assertEqual(case.expected, expected)
+        prediction = dict(
+            outputs=expected,
+            basis="直接返回对象并保留原值与已有空白。",
+            evidence={"path": "maths.py", "line": 1},
+        )
+        self.assertEqual(
+            prompts.Prediction.model_validate(prediction).outputs, expected
+        )
+        self.assertEqual(
+            prompts.Reconciliation.model_validate(
+                {**prediction, "verdict": "已解释"}
+            ).outputs,
+            expected,
+        )
+
     def test_profiles_matching_and_reproducible(self):
         for kind, first, second, total in [
             ("repository_understanding", "explore", "answer", 2100),

@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from app.admin.authoring_package import TYPE_FIELDS
 from app.exam_flow.types import QuestionKind
@@ -13,6 +13,12 @@ Title = Annotated[str, Field(min_length=1, max_length=120, pattern=r"^[^\r\n\x00
 Detail = Annotated[str, Field(min_length=1, max_length=1600, pattern=r"\S")]
 Body = Annotated[str, Field(min_length=1, max_length=12000, pattern=r"\S")]
 Key = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,47}$")]
+
+# Compile recursive JSON under the execution models' own configuration.
+# The enclosing document trims human prose. Applying that rule to arguments,
+# object keys or expected values can change the program being tested.
+LiteralScenario = Annotated[Scenario, BeforeValidator(Scenario.model_validate)]
+LiteralPlan = Annotated[Plan, BeforeValidator(Plan.model_validate)]
 
 KIND_NAMES = {
     "repository_understanding": "仓库理解",
@@ -91,7 +97,7 @@ class Question(Strict):
         None, min_length=1, max_length=1500, exclude_if=lambda v: v is None
     )
     marks: list[Mark] = Field(min_length=1, max_length=20)
-    checks: list[Scenario] = Field(default_factory=list, max_length=8)
+    checks: list[LiteralScenario] = Field(default_factory=list, max_length=8)
     findings: list[Finding] = Field(
         default_factory=list, max_length=5, exclude_if=lambda v: not v
     )
@@ -108,7 +114,7 @@ class Draft(Strict):
     sources: dict[Key, SourceLine] = Field(min_length=1, max_length=80)
     first: Body
     questions: list[Question] = Field(min_length=1, max_length=5)
-    tests: Plan | None = None
+    tests: LiteralPlan | None = None
 
     @property
     def coding(self):
