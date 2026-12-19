@@ -410,7 +410,7 @@ test('new studio keeps a certified version during discussion and scopes any acce
   const review = { verdict: '通过', fields: ['C1'], refs: ['s1'], issues: [], conclusion: '已对照源码' };
   const point = { key: 'x', points: 20, anchor: '取到 `value`', refs: ['s1'] };
   const questions = Array.from({ length: 5 }, (_, i) => ({
-    id: 'part' + i, title: '题目' + i, body: '考生的问题' + i, reference: '依据 `source`' + i,
+    id: 'part' + i, title: '题目' + i, body: '考生的问题' + i + ' `lookup("  a  ")`', reference: '依据 `source`' + i,
     marks: [point], checks: [],
   }));
   const item = { task_id: id, item_key: 'q1', title: '门店业务', kind: 'repository_understanding',
@@ -553,6 +553,7 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await button('阶段二 · 作答').click();
   await button('第 2 问').click();
   await expect(page.locator('.studio-materials')).toContainText('考生的问题1');
+  expect(await page.locator('.studio-materials article code').first().innerText()).toBe('lookup("  a  ")');
   await page.getByRole('textbox', { name: '给命题 Agent 的消息' }).fill('只修改第二问的评分标准');
   await button('发送').click();
   const apply = button('仅修改第 2 问并复验');

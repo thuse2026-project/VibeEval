@@ -1,6 +1,14 @@
 :root { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; color: #192b35; background: #f4f6f8; font-synthesis: none; }
 * { box-sizing: border-box; }
 body { margin: 0; }
+/* Whitespace in a literal can change both the answer and the awarded score.
+   Preserve it across the approved preview, paper and examiner review. */
+:is(.studio-markdown, .studio-fact, .question-markdown, .bank-prompt,
+    .task-document, .agent-markdown, .reference-markdown, .markdown-reader) code:not(pre > code),
+.review-criterion > span, .rubric-score > span, .review-suggestion > strong {
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+}
 button, input, select { font: inherit; }
 button, a, input { -webkit-tap-highlight-color: transparent; }
 button { cursor: pointer; }

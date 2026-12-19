@@ -406,7 +406,7 @@ test('text grading follows a background retry and keeps the examiner draft until
     if (path.endsWith('/materials')) return route.fulfill({ json: {
       metadata: { title: '阅读', candidate_name: '考生', kind: 'text' },
       revision: complete ? 'second' : 'first', basis: { content_sha256: 'a'.repeat(64) },
-      questions: [{ id: 'q1', title: '行为', body: '解释结果' }], answers: { q1: '先读取' }, files: [],
+      questions: [{ id: 'q1', title: '行为', body: '解释 `lookup("  a  ")` 的结果' }], answers: { q1: '先读取' }, files: [],
       rubric: [{ key: 'q1.m1', group: 'answers', maximum: 10, label: '步骤', answer_id: 'q1' }],
       exam: reviewing,
       components: { answers: complete ? {
@@ -419,6 +419,8 @@ test('text grading follows a background retry and keeps the examiner draft until
   await page.goto('/admin/r2/four/submission_edit');
   const score = page.getByRole('spinbutton');
   const reason = page.getByLabel('评定依据及调整原因');
+  await expect(page.getByRole('heading', { name: '评分依据' })).toBeVisible();
+  expect(await page.locator('.reference-markdown code').first().innerText()).toBe('lookup("  a  ")');
   await score.fill('7');
   await reason.fill('保留我的复核意见');
   await expect(page.getByRole('button', { name: '刷新评分' })).toBeVisible();

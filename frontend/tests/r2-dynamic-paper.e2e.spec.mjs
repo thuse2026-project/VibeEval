@@ -139,12 +139,13 @@ test('reading material prefers actual source and restores navigation only inside
     '/api/v2/phases/independent/file': { content: 'def read(): pass' },
     '/api/v2/phases/independent/notes': { value: '探索时记录', revision: 1 },
     '/api/v2/phases/independent/questions': { items: [
-      { id: 'q1', title: '第一问', body: '参数' }, { id: 'q2', title: '第二问', body: '返回值' },
+      { id: 'q1', title: '第一问', body: '参数 `lookup("  a  ")`' }, { id: 'q2', title: '第二问', body: '返回值' },
     ] },
     '/api/v2/phases/independent/answers': { q2: { value: '已经保存', revision: 3 } },
   })
   await page.reload()
   await expect(page.getByText('探索时记录')).toBeVisible()
+  expect(await page.locator('.answer-paper .task-document code').first().innerText()).toBe('lookup("  a  ")')
   await page.getByRole('button', { name: '下一问' }).click()
   await page.getByRole('button', { name: '只读源码' }).click()
   const picker = page.getByRole('combobox', { name: '文件' })
