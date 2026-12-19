@@ -685,4 +685,18 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(button('保留草稿重新验证')).toHaveCount(0);
   await page.getByText('查看审核意见', { exact: true }).click();
   await expect(page.getByText('核实第二项评分依据', { exact: true })).toBeVisible();
+  Object.assign(item, { pending_review: undefined, review_scope: [1, 3],
+    proof: { hash: 'new-report', behavior: { mode: 'static', note: '静态审核' },
+      review: { ...review, verdict: '需核实', issues: ['引用缺失'] } } });
+  item.content.advice = undefined;
+  item.content.preliminary = review;
+  await page.reload();
+  await expect(button('按原要求修订并复验')).toHaveCount(0);
+  await expect(page.getByText(/超出了上次允许修改的范围/)).toBeVisible();
+  const extend = button('允许修订第 1、3 问并复验');
+  await expect(extend).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await extend.click();
+  await expect.poll(() => posts.at(-1)).toMatchObject({ action: 'draft', review_scope: [1, 3],
+    proof_hash: 'new-report', confirm: true, auto_repair: true });
 });

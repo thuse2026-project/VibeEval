@@ -55,7 +55,8 @@ def review_targets(document, feedback, question=None):
 
 def editable_document(data, question):
     doc = deepcopy(data["document"])
-    summary = prompts.verified_summary(data) if not question else None
+    limited = (data.get("decision") or {}).get("review_scope")
+    summary = prompts.verified_summary(data) if not question and not limited else None
     if summary:
         field = doc["fields"]["C2"]
         prefix = prompts.KIND_NAMES[data["kind"]] + " · "
@@ -120,6 +121,13 @@ def request(data, feedback, question):
     )
     if (data.get("decision") or {}).get("marks_only"):
         scope += "本次仅允许修订该问 marks、refs 及 reference 中的评分说明，不能改变试考作答、题面或用例。"
+    if limited := (data.get("decision") or {}).get("review_scope"):
+        allowed = [question] if question else limited
+        scope = (
+            "仅可提交 sources 新增依据和下列审核涉及的小问："
+            + "、".join(f"q{i}" for i in allowed)
+            + "。其余问题、公共材料、评分总分和未涉及的内容保持原样。不要提交 first 或 fields。"
+        )
     return (
         prompts.header("主命题 Agent，按独立终审修订当前草稿")
         + prompts.read_manifest(data, previous=True)
@@ -426,6 +434,8 @@ def apply(data, files, row, question, *, allow_retained=False):
             raise ValueError("fields 仅可提交 " + "、".join(sorted(writable)))
         doc["fields"].update(fields)
     allowed = [question] if question else range(1, len(doc["questions"]) + 1)
+    if limited := (data.get("decision") or {}).get("review_scope"):
+        allowed = [n for n in allowed if n in limited]
     if set(changes) - {f"q{n}" for n in allowed}:
         raise ValueError(
             "只提交允许范围内的变更。使用 q 加题号，不提交整题或 questions 数组"

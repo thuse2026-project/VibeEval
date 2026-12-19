@@ -342,6 +342,27 @@ class QuestionEvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "q1"):
             facts.solutions(doc, FILES, answers)
 
+    def test_source_ids_cannot_be_confused_with_answer_or_sample_numbers(self):
+        grid = material()[3]
+        sheet = grid["questions"]["q2"]
+        first = dict(path="sample.py", start=11, end=13)
+        second = dict(path="sample.py", start=21, end=29)
+        sheet["sources"].update(r1=first, s1=second)
+        sheet["marks"]["m1"]["refs"] = ["s1", "r1"]
+        sheet["dispute"] = dict(
+            objections=["原始意见"],
+            response=dict(basis="已核对实现", refs=["r1"]),
+        )
+        before = copy.deepcopy(grid)
+        sent = facts.review_question(sheet)
+        self.assertNotIn("sources", sent)
+        self.assertNotIn("refs", sent["marks"]["m1"])
+        self.assertEqual(sent["marks"]["m1"]["source_ranges"], [second, first])
+        self.assertEqual(sent["dispute"]["response"]["source_ranges"], [first])
+        self.assertEqual(sent["reference"]["r1"], sheet["reference"]["r1"])
+        self.assertEqual(sent["sample"]["s1"], sheet["sample"]["s1"])
+        self.assertEqual(grid, before)
+
     def test_source_excerpt_is_never_passed_as_the_full_review_range(self):
         doc, behavior, _, grid, _ = material()
         snapshot = doc.model_dump(mode="json")

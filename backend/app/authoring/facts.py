@@ -243,14 +243,27 @@ def facts(doc, behavior, answers, replies=None):
 
 
 def review_question(sheet):
-    """Keep UI excerpts out of both the review request and its size budget."""
+    """Expand source IDs before review so they cannot alias answer or sample IDs."""
+
+    def resolved(item):
+        return {
+            **{key: value for key, value in item.items() if key != "refs"},
+            "source_ranges": [
+                prompts.source_range(sheet["sources"][ref]) for ref in item["refs"]
+            ],
+        }
+
     independent = sheet["independent"]
-    return dict(
-        prompts.with_source_ranges(sheet),
+    projected = dict(
+        {key: value for key, value in sheet.items() if key != "sources"},
+        marks={key: resolved(mark) for key, mark in sheet["marks"].items()},
         independent=dict(
             independent, evidence=prompts.source_range(independent["evidence"])
         ),
     )
+    if dispute := sheet.get("dispute"):
+        projected["dispute"] = {**dispute, "response": resolved(dispute["response"])}
+    return projected
 
 
 def batches(grid, *, effort="none"):
@@ -410,7 +423,7 @@ conditions 是各评分点首句之后的附加条件，每个 c 要单独核对
         + """
 先读完 Skill 要求的材料和 source.json。授权文件不超过 5 个且都是小文件时，请一次并行 read 全部文件（含说明、许可），省略 offset 和 limit；其余场景按需要查阅，覆盖全部引用和独立解依据。完成工具调用后直接交付 json，不要把分析写成一条单独消息。
 每问是一个独立集合，按 questions 下的 q 编号审核。先根据源码和调用核实题干与实际运行是否相同，再逐条反证 reference 中的 r、sample 中的 s、marks 中的 m。独立解也可能错，不能作为真值。
-每个 m 的 refs 对应本问 sources。read 固定文件，核对这些起止行的并集能否支撑给分所需的核心事实。若缺关键语句，退回时指出 m 编号和应补的实际行号。行号范围包含首尾两行。
+每个 m 的 source_ranges 是该项引用的实际源码位置。read 固定文件，核对这些起止行的并集能否支撑给分所需的核心事实。若缺关键语句，退回时指出 m 编号和应补的实际行号。行号范围包含首尾两行。r 只指参考答案句子，s 只指试答句子，均不是源码位置。
 examiner 是按时间排序的考官原话，带 question 的要求只适用于对应问。先核对每问明确的数量、对象、排除项和场景，后续明确变更优先。若题面或实际调用越出范围，即使答案正确也须退回，issues.body 引用原文和实际偏差。不能以无关建议或已被替代的要求退回。
 o 是平台实际运行的输出，按 calls.prints 顺序对应。输出相同不证明理由正确，特别核对分支条件、读写对象、调用顺序、额外断言和未运行的假设。缺少证据的反事实或过度概括应删除或补证。transitions 只作辅助。编程题 controls 给出基线、部分实现和参考实现。没有 o 时必须直接核实源码或对照实现，禁止声称已实测。
 若缺少关键输入、依据、检查、可接受的等价解，或原文与事实冲突，选择需修订。对 gap 逐项核对，只有独立解读错时可选择独立解有误并说明原因。独立解不同但等效时选一致。仅阻断影响正确性、可答性或可评分性的问题，不强加新考点。

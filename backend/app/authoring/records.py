@@ -121,6 +121,9 @@ class Action(Strict):
     require_checks: bool = False
     resume_id: str | None = Field(None, pattern=r"^job_[0-9a-f]{32}$")
     question: int | None = Field(None, ge=1, le=5)
+    review_scope: list[Annotated[int, Field(ge=1, le=5)]] | None = Field(
+        None, min_length=1, max_length=5
+    )
 
 
 def source_for(db, owner, sid):
@@ -611,6 +614,31 @@ def pending_review(db, draft, data, last):
     return edit_feedback(proof.evidence["public"])
 
 
+def review_scope(data, proof):
+    """Offer a new, limited authorization only for verified, out-of-scope findings."""
+    previous = data.get("decision") or {}
+    allowed = previous.get("review_scope") or [previous.get("question")]
+    if not all(allowed) or data["kind"] not in (
+        "repository_understanding",
+        "code_review",
+    ):
+        return None
+    if not proof or digest(proof.evidence) != proof.evidence_hash:
+        return None
+    review = proof.evidence["public"]["review"]
+    targets = review.get("targets") or {}
+    if (
+        review["verdict"] != "需核实"
+        or not targets
+        or not set(targets)
+        <= {f"q{i}" for i, _ in enumerate(data["document"]["questions"], 1)}
+        or any(not reasons for reasons in targets.values())
+    ):
+        return None
+    requested = sorted(int(k[1:]) for k in targets)
+    return requested if set(requested) - set(allowed) else None
+
+
 def can_repair(db, draft, data, last):
     if not data.get("document") or not last or last.revision != draft.revision:
         return False
@@ -654,7 +682,13 @@ def enqueue(db, owner, task, key, body):
     # Preserve request fingerprints from clients predating explicit repair consent.
     excluded = {
         name
-        for name in ("auto_repair", "resume_id", "require_checks", "discussion_id")
+        for name in (
+            "auto_repair",
+            "resume_id",
+            "require_checks",
+            "discussion_id",
+            "review_scope",
+        )
         if not getattr(body, name)
     }
     fingerprint = digest(body.model_dump(mode="json", exclude=excluded))
@@ -682,6 +716,25 @@ def enqueue(db, owner, task, key, body):
     message = body.message
     replacement = None
     suggestion = None
+    if body.review_scope:
+        check(
+            action == "draft"
+            and body.auto_repair
+            and body.confirm
+            and body.proof_hash
+            and draft.status == "blocked"
+            and not any(
+                (
+                    message,
+                    body.question,
+                    body.require_checks,
+                    body.discussion_id,
+                    body.resume_id,
+                )
+            ),
+            "请单独确认本版审核指出的小问范围",
+            422,
+        )
     if body.discussion_id:
         from app.authoring.dialogue import accepted
 
@@ -800,6 +853,7 @@ def enqueue(db, owner, task, key, body):
             db, draft, owner, action, job_id, body.request_key, fingerprint, checkpoint
         )
     feedback = None
+    validation_record = None
     if action in ("plan", "draft"):
         carried = (
             pending_review(db, draft, data, previous)
@@ -841,6 +895,7 @@ def enqueue(db, owner, task, key, body):
         elif draft.status == "blocked" and (
             proof := proof_for(db, draft, "validation")
         ):
+            validation_record = proof
             feedback = edit_feedback(proof.evidence["public"])
         elif carried:
             feedback = carried
@@ -894,11 +949,23 @@ def enqueue(db, owner, task, key, body):
                     422,
                 )
                 body = body.model_copy(update={"question": target})
+        extension = review_scope(data, validation_record) if validation_record else None
+        if body.review_scope or (
+            extension and body.auto_repair and not message and not replacement
+        ):
+            check(
+                extension
+                and extension == body.review_scope
+                and feedback
+                and body.proof_hash == validation_record.evidence_hash,
+                "审核涉及原范围以外的小问，请核对当前版本和允许修订的题号。",
+            )
         retain_scope = bool(
             body.auto_repair
             and data.get("document")
             and not message
             and not replacement
+            and not body.review_scope
             and not body.require_checks
             and (data.get("decision") or {}).get("question")
         )
@@ -971,6 +1038,22 @@ def enqueue(db, owner, task, key, body):
             decision["discussion_id"] = body.discussion_id
         if body.auto_repair and not message and feedback and data.get("document"):
             decision["review_changes"] = True
+            limited = body.review_scope or (data.get("decision") or {}).get(
+                "review_scope"
+            )
+            if limited and not replacement and not body.require_checks:
+                check(
+                    not body.question or body.question in limited,
+                    "不在已确认的修订范围内",
+                )
+                decision["review_scope"] = limited
+                decision["text"] = (
+                    "按审核意见仅核对并修订第 "
+                    + "、".join(map(str, limited))
+                    + " 问，保留其他小问。"
+                )
+                if body.review_scope:
+                    decision["review_proof"] = body.proof_hash
         if suggestion:
             decision["suggestion"] = suggestion
         if replacement:
@@ -1144,6 +1227,15 @@ def follow_up(db, draft, job, action, *, question=None, questions=None, feedback
     scope = job.checkpoint.get("limit_question")
     if action == "draft" and scope and (question != scope or questions):
         return
+    if action == "draft" and not scope:
+        limited = (get_snapshot(db, draft).get("decision") or {}).get("review_scope")
+        if limited:
+            targets = set((feedback or {}).get("targets") or {})
+            if question:
+                targets.add(f"q{question}")
+            targets.update(f"q{n}" for n in questions or [])
+            if not targets or targets - {f"q{n}" for n in limited}:
+                return
     checkpoint = dict(
         auto_repair=True,
         limit_question=scope,
@@ -1454,6 +1546,8 @@ def current(db, draft):
             db, draft, "publication" if draft.status == "published" else "validation"
         )
         if proof:
+            if draft.status == "blocked" and (limited := review_scope(snapshot, proof)):
+                result["review_scope"] = limited
             result["proof"] = dict(
                 hash=proof.evidence_hash, **proof.evidence.get("public", {})
             )

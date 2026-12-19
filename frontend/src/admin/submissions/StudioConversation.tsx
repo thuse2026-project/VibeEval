@@ -219,6 +219,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
   const targets = [...new Set(checks.filter(check => check.revise).map(check => check.question))];
   const retryBlind = checks.length > 0 && !targets.length;
   const repair = !!item.repair_limit && !retryBlind && !!data.document && !!proposed;
+  const extend = repair && item.proof && item.review_scope?.length ? item.review_scope.join('、') : null;
   const part = partChoice || (resume?.question ? String(resume.question) : repair && targets.length === 1 ? String(targets[0]) : 'all');
   const atLimit = !!item.job?.repair_cycle && item.job.repair_cycle === item.job.repair_limit;
   const interrupted = failed && data.document && data.decision && item.job?.action === 'draft' &&
@@ -340,7 +341,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
       {!current && !resume && notes.length > 0 && <div className="studio-recommend">
         {chat && repair && !needsAnswer ? <>
           <strong>{item.pending_review ? '修订前的核对中断了' : `审核发现 ${notes.length} 处需要核对`}</strong>
-          <p>{item.pending_review
+          <p>{extend ? `第 ${extend} 问有待核实的内容，超出了上次允许修改的范围。确认后只处理这些小问的审核意见，其他小问保持原样。也可以先和 Agent 讨论。` : item.pending_review
             ? `正文没有改动。第 ${item.pending_review.revision} 版的审核意见已保留，继续后会先核对现稿，再修订并复验。`
             : '草稿已保留。可让 Agent 按原要求修订，也可以先交流，再决定怎么改。'}</p>
           <details onToggle={revealDetails}><summary>查看审核意见</summary><ul>{notes.map((s, i) => <li key={i}>{s}</li>)}</ul></details>
@@ -396,6 +397,11 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
           <button className={offerChecks ? 'studio-text' : 'studio-accent'} disabled={busy}
             onClick={() => void run({ action: resume.action, resume_id: resume.id })}>
             {resume.error_code === 'BUDGET' ? '额度调整后继续' : '按原要求继续'}</button></> :
+          extend && proposed && item.proof ? <><small>需要你确认修订范围</small>
+            <button className="studio-accent" disabled={busy} onClick={() => void run({
+              action: 'draft', decision_id: proposed.id, confirm: true, auto_repair: true,
+              review_scope: item.review_scope, proof_hash: item.proof!.hash,
+            })}>允许修订第 {extend} 问并复验</button></> :
           repair ? <><small>{atLimit ? '本轮自动修订已结束' : '已保留上轮核验反馈'}</small>
             <button className="studio-accent" disabled={busy} onClick={() => void compose(true)}>按原要求修订并复验</button></> :
             <><small>第 {item.revision} 版 · 入库前需要你确认</small>

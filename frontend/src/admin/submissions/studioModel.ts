@@ -95,6 +95,7 @@ export type Detail = Item & {
   verified_summary?: string | null;
   discussions?: Discussion[]; requirements?: string[];
   repair_limit?: number;
+  review_scope?: number[];
   pending_review?: { revision: number; issues: string[] };
   content: Content; sequence: number; release_enabled?: boolean; feedback?: string; job: Run | null; proof?: Proof;
   validation_issues?: { question: number; revise: boolean; message: string }[];
@@ -114,7 +115,7 @@ export type Progress = {
   data: { step?: string; tool?: string; target?: string; code?: string; action?: string; count?: number; requests?: number } & NonNullable<Run['progress']>;
 };
 export type Change = Partial<Form> & { document?: Document; variants?: Variants; transfer?: string; restore?: number };
-export type Action = { resume_id?: string; discussion_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; auto_repair?: boolean; require_checks?: boolean };
+export type Action = { resume_id?: string; discussion_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; auto_repair?: boolean; require_checks?: boolean; review_scope?: number[] };
 export type Submit = (body: Action) => Promise<boolean>;
 export type Save = (changes: Change) => Promise<boolean>;
 

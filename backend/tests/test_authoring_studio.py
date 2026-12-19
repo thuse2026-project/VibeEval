@@ -1475,7 +1475,9 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(agent.inputs(check).checkpoint["cycle"], 1)
         return first, check, doc["questions"][1]["checks"][0]
 
-    def complete_check(self, lease, case, verdict, issues, *, conflict=None):
+    def complete_check(
+        self, lease, case, verdict, issues, *, conflict=None, objections=()
+    ):
         image = "sha256:" + "b" * 64
         cfg = Mock(audit_model="deepseek-v4-pro", base="sha256:" + "b" * 64)
         cfg.sandbox.images.get.return_value.id = image
@@ -1559,6 +1561,16 @@ class StudioTests(unittest.TestCase):
                             for m in q["marks"]
                         },
                     )
+                if set(reply).intersection(objections):
+                    for name in set(reply).intersection(objections):
+                        reply[name] = dict(
+                            verdict="需修订",
+                            basis="评分依据遗漏了实际处理过程",
+                            issues={
+                                "m1": "未引用函数中计算新值的关键语句，应核对第二行。"
+                            },
+                        )
+                    return sealed(reply)
                 if not facts.wants_probe(packet):
                     return sealed(reply)
                 reply["probe"] = dict(
@@ -2187,6 +2199,57 @@ class StudioTests(unittest.TestCase):
         _, lease, _ = self.start_repairs()
         lease.fail("MATERIALS", "整题有误", repair=True)
         self.assertIsNone(jobs.claim(self.factory))
+
+    def test_only_explicit_confirmation_can_extend_repair_to_reviewed_questions(self):
+        _, lease, case = self.start_repairs(question=2)
+        self.complete_check(lease, case, "需核实", [], objections=("q1", "q3"))
+        self.assertIsNone(jobs.claim(self.factory))
+        view = self.client.get(self.q).raise_for_status().json()
+        self.assertEqual(view["review_scope"], [1, 3])
+        body = dict(
+            action="draft",
+            confirm=True,
+            auto_repair=True,
+            revision=view["revision"],
+            decision_id=view["content"]["proposal"]["id"],
+            proof_hash=view["proof"]["hash"],
+            request_key=key(),
+            review_scope=[1, 3],
+        )
+        for override in (
+            dict(review_scope=None),
+            dict(review_scope=[1]),
+            dict(review_scope=[1, 2, 3]),
+            dict(proof_hash="0" * 64),
+            dict(question=1),
+            dict(message="顺便改动别的问题"),
+            dict(confirm=False),
+            dict(action="validate"),
+            dict(auto_repair=False),
+        ):
+            with self.subTest(override=override):
+                result = self.client.post(self.q + "/runs", json={**body, **override})
+                self.assertIn(result.status_code, (409, 422))
+        scheduled = (
+            self.client.post(self.q + "/runs", json=body).raise_for_status().json()
+        )
+        self.assertEqual(
+            self.client.post(self.q + "/runs", json=body).json()["id"], scheduled["id"]
+        )
+        member = jobs.claim(self.factory)
+        material = agent.inputs(member)
+        data = material.data
+        self.assertTrue(material.checkpoint["continue_review"])
+        self.assertEqual(data["decision"]["review_scope"], [1, 3])
+        self.assertEqual(data["decision"]["review_proof"], view["proof"]["hash"])
+        self.assertNotIn("question", data["decision"])
+        doc = Draft.model_validate(data["document"])
+        doc.questions[0].sample = "补充第一题的说明"
+        prompts.finish(data, material.files, doc, data["variants"])
+        doc.questions[1].sample = "偷偷改动第二题"
+        with self.assertRaisesRegex(ValueError, "只能修订"):
+            prompts.finish(data, material.files, doc, data["variants"])
+        member.fail("BUDGET")
 
     def test_auto_repair_stops_at_budget(self):
         _, lease, _ = self.start_repairs(question=None)

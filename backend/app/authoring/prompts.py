@@ -864,7 +864,26 @@ def finish(data, files, doc, variants):
         raise ValueError("考生页面必须使用相对路径，移除 /job/")
     doc = align_index(apply_coding_rules(doc))
     compiler.public(doc)
-    return doc.model_dump(mode="json"), variants
+    result = doc.model_dump(mode="json")
+    if limited := decision.get("review_scope"):
+        # A second fence after normalization covers format repairs, automatic
+        # follow-ups and any fallback to whole-document generation.
+        prior = data["document"]
+        expected = deepcopy(prior)
+        for number in limited:
+            expected["questions"][number - 1] = result["questions"][number - 1]
+        for name in ("U2", "U3"):
+            if doc.kind == "repository_understanding" and name in result["fields"]:
+                expected["fields"][name] = result["fields"][name]
+        for number in limited:
+            for mark in result["questions"][number - 1]["marks"]:
+                for ref in mark["refs"]:
+                    expected["sources"].setdefault(ref, result["sources"][ref])
+        if expected != result or variants != data["variants"]:
+            raise ValueError(
+                "只能修订已确认的审核小问，其他问题、公共材料和已有源码引用必须保持不变。"
+            )
+    return result, variants
 
 
 def measured_patches(data, files, targets, row, issues):
