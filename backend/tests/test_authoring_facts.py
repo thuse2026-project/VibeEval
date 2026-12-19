@@ -117,6 +117,75 @@ def material(kind="repository_understanding"):
 
 
 class QuestionEvidenceTest(unittest.TestCase):
+    def test_assignment_review_is_anchored_in_the_current_question(self):
+        doc, behavior, answers, grid, reviews = material()
+        data = dict(author_receipt={})
+        old = evidence.review_grid(data, doc, behavior, answers)
+        self.assertEqual(old["questions"], grid["questions"])
+        data["review_assignment"] = True
+        new = evidence.review_grid(data, doc, behavior, answers)
+        sheet = new["questions"]["q1"]
+        self.assertIn("demand", facts.answer_form(new))
+        self.assertIn("不能预先断言", facts.audit_prompt(new))
+        answer = reviews["q1"]
+        for row in [
+            answer,
+            dict(
+                answer,
+                demand="没有出现在原文里的作答要求",
+                alignment="检查的原始字句必须确实来自本题题干",
+            ),
+        ]:
+            with self.assertRaisesRegex(ValueError, "demand"):
+                facts.check_question(sheet, row, False)
+        review = dict(
+            answer,
+            demand=sheet["body"],
+            alignment="要求解释输入到返回值的关系，题面没有给出该返回值",
+        )
+        self.assertEqual(facts.check_question(sheet, review, False), review)
+        self.assertEqual(
+            facts.check_question(
+                sheet,
+                dict(answer, issues=dict(body="题目直接给出了应由考生推演的返回值")),
+                False,
+            )["verdict"],
+            "需修订",
+        )
+        with self.assertRaisesRegex(ValueError, "模板"):
+            facts.check_question(old["questions"]["q1"], review, False)
+
+    def test_relative_instructions_anchor_only_the_respective_audit_not_the_blind_solve(
+        self,
+    ):
+        doc, behavior, answers, _, _ = material()
+        topics = ["原始边界一", "原始边界二"]
+        data = dict(
+            goal="读懂返回值",
+            author_receipt={},
+            proposal=dict(id="confirmed"),
+            conversation=[
+                dict(
+                    role="examiner",
+                    text="沿用方案，只换例子",
+                    proposal_id="confirmed",
+                    previous_topics=topics,
+                ),
+                dict(role="examiner", text="第二问改成负数", question=2),
+            ],
+        )
+        grid = evidence.review_grid(data, doc, behavior, answers)
+        groups = facts.batches(grid, effort="medium")
+        for i, key in enumerate(["audit", "audit2"]):
+            prompt = facts.audit_prompt(groups[key])
+            self.assertIn(topics[i], prompt)
+            self.assertNotIn(topics[1 - i], prompt)
+            self.assertNotIn(topics[i], facts.solve_prompt(doc))
+            self.assertEqual("第二问改成负数" in prompt, i == 1)
+        data["proposal"]["id"] = "replanned"
+        new = evidence.review_grid(data, doc, behavior, answers)
+        self.assertNotIn("amendment", new["questions"]["q1"])
+
     def test_model_meter_keeps_unknown_and_unreported_calls_out_of_confirmed_usage(
         self,
     ):

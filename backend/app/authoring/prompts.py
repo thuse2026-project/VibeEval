@@ -1331,7 +1331,16 @@ def adjustment_prompt(data):
                 match[3].strip(),
             ):
                 addressed[n] = match[0]
-    if addressed:
+    if data.get("amendment_outline") and constraints.amendment_basis(data):
+        # Do not delete the subject of a relative instruction such as
+        # "for the second question, also include an empty input".
+        packet["outline_before_change"] = data["amendment_outline"]
+        packet["change_policy"] = (
+            "逐问对照 outline_before_change 和本次原话。提到题号并不表示要替换整问。"
+            "考官只补充示例、输入、场景或作答形式时保留原来的操作、数据位置和考点。"
+            "写出补充后的完整考点。明确排除或替换的旧条件不得恢复。"
+        )
+    elif addressed:
         plan["outline"] = [
             addressed.get(i, v) for i, v in enumerate(plan["outline"], 1)
         ]
@@ -1894,6 +1903,8 @@ def draft_prompt(
         )
     if kind == "repository_understanding":
         specific = """探索页给方向不泄露后续题目，五问各 20 分，每问含 2 至 4 个可分开判分的点和可接受等价解释。核对每问初始值、执行次序与异常处理。若异常后仍有操作，题面须明确捕获后继续，或说明异常导致中止。"""
+        if data.get("review_assignment"):
+            specific += """只给已知输入和操作。凡要求考生预测并评分的结果、类型、顺序或分支，不得在标题、题面或解释要求里提前说出。用中性问法要求写出结果并说明处理依据，不要问“为什么会得到某个具体结论”。若明确给定现象只考原因，则不能为复述已知现象给分。"""
         if len(required_checks(data)) == 5 and not prepared:
             specific += (
                 "每问必须有针对该问的非空 checks。各独立分支必须分别从指定初始状态建立对象，不能沿用另一分支的操作结果。"

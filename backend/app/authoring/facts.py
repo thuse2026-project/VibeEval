@@ -39,6 +39,8 @@ class Assessment(Strict):
     marks: dict[str, Link] = Field(default_factory=dict)
     conditions: dict[str, str] | None = None
     issues: dict[str, Detail] = Field(default_factory=dict)
+    demand: str | None = None
+    alignment: str | None = None
     resolution: str | None = Field(None, min_length=12, max_length=600)
     recheck: dict[str, Annotated[str, Field(min_length=12, max_length=600)]] | None = (
         None
@@ -343,6 +345,11 @@ def answer_form(packet):
     form = {}
     for key, question in packet["questions"].items():
         field = {"verdict": "自行判断", "basis": "源码与独立解的具体对照"}
+        if question.get("check_assignment") or question.get("amendment"):
+            field.update(
+                demand="从本问题干 body 逐字摘取一处作答要求",
+                alignment="原考点具体如何落在当前输入和提问上，考生还要独立推导什么",
+            )
         if question.get("dispute"):
             field["resolution"] = "逐项裁决争议"
         if question.get("check_again"):
@@ -417,6 +424,18 @@ def audit_prompt(packet):
         conditions = """
 conditions 是各评分点首句之后的附加条件，每个 c 要单独核对。先检查题面是否要求、考官是否排除、参考是否允许等价作答、完整试答能否满足。源码事实正确不能证明应当给分或扣分。额外前提、扣分条款与这些材料不相容或缺少依据时，必须退回，在 issues 中用 c 编号指出冲突原句。
 通过时每个 c 的值写成一个字符串，先写对应评分点关联的一个 r 编号，空格后用至少 8 个字说明该条具体条件为何合理。反向核对所引 r 的值也包含该 c 对应的 m 编号；若一句支持多个评分点，列全所有相关 m。退回的小问省略 c。
+"""
+    if any(q.get("amendment") for q in questions.values()):
+        conditions += """
+先独立核实考点有没有被偷换，再核对结果。amendment.before 是考官给出 change 时看到的原提纲。列清原来的对象、操作、数据位置、类型及对照关系，并逐一在题面和调用中找对应。只改场景、举例、某个输入值或作答形式时，不能删掉其中任何一项。只满足后来举例但缺原考点时，无论实测是否一致，都用 issues.body 退回并指出差异。明确被后续考官要求替换或排除的条件不用恢复。
+"""
+    if any(q.get("check_assignment") for q in questions.values()):
+        conditions += """
+对 check_assignment，先遮住所有私有材料，把第一阶段、标题和题干当成考生唯一信息。若要求预测结果或某个特征并为此给分，则说明原因的问法也不能预先断言该结果、类型、顺序或分支。逐个对照给分条件。能从题干直接抄出得分结论时用 issues.body 或对应的 title、first 退回，指出给出的答案及对应 m。明确给定现象、只考原因且不给已知现象计分的题不受此限。
+"""
+    if any(q.get("amendment") or q.get("check_assignment") for q in questions.values()):
+        conditions += """
+含 demand 的小问通过时必须先从 body 连续摘录作答要求原文（不加省略号），另在 alignment 中具体对照考点与题面，说明哪些结论留给考生推演。如果有 amendment，逐项写出原操作如何保留或是考官哪条原话明确改掉它。题面未落实要求时退回，退回可省略 demand、alignment。
 """
     if any(q.get("check_again") for q in questions.values()):
         conditions += """
@@ -564,7 +583,20 @@ def check_question(sheet, value, coding):
         assessed.verdict = "需修订"
         assessed.marks = {}
         assessed.conditions = None
+        assessed.demand = assessed.alignment = None
         return assessed.model_dump(exclude_none=True)
+    if sheet.get("amendment") or sheet.get("check_assignment"):
+        quote = (assessed.demand or "").strip()
+        if (
+            len(quote) < min(4, len(sheet["body"]))
+            or quote not in sheet["body"]
+            or len((assessed.alignment or "").strip()) < 12
+        ):
+            raise ValueError(
+                "通过前须在 demand 逐字引用本问 body 的连续原文，在 alignment 写明考点与提问的具体对应，至少 12 字。缺少考点或已给出待推演结论时请退回。"
+            )
+    elif assessed.demand is not None or assessed.alignment is not None:
+        raise ValueError("请按本问的实际模板填写，省略 demand、alignment")
     seen = set()
     required = (
         set(sheet["reference"]) | set(sheet["sample"]) | set(sheet["observations"])

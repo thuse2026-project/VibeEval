@@ -443,6 +443,33 @@ class PreparedTests(unittest.TestCase):
         self.assertIn('"丙"', rendered)
         self.assertEqual(self.data["proposal"]["outline"], list("甲乙丙丁戊"))
 
+    def test_relative_change_keeps_original_operation_until_a_new_plan(self):
+        data = self.data
+        data["proposal"]["id"] = "approved"
+        topics = ["从包裹标签读取重量", "用索引查询寄件人", "丙", "丁", "戊"]
+        data["amendment_outline"] = topics
+        text = "保留这五问。第一问补充零重量的输入。"
+        data["conversation"] = [
+            dict(
+                role="examiner",
+                text=text,
+                proposal_id="approved",
+                previous_topics=topics,
+            )
+        ]
+        self.assertIn(topics[0], prompts.adjustment_prompt(data))
+        data["adjustment"] = dict(outline=list("一二三四五"))
+        first = examples.request(data, [1])
+        self.assertIn(topics[0], first)
+        self.assertNotIn(topics[1], first)
+        self.assertIn(text, first)
+        data.pop("amendment_outline")
+        data["decision"]["question"] = 2
+        self.assertNotIn("outline_before_change", prompts.adjustment_prompt(data))
+        data["proposal"]["id"] = "replanned"
+        self.assertEqual(constraints.amendment_basis(data), {})
+        self.assertNotIn(topics[0], examples.request(data, [1]))
+
     def test_single_entry_can_resolve_an_old_placeholder_without_guessing(self):
         files = {"shop/__init__.py": "def total(x): return x"}
         row = dict(name="订单数量", lines=["module.total(3) == 3"])

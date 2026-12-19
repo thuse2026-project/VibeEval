@@ -147,6 +147,12 @@ def review_grid(data, doc, behavior, answers):
         doc, behavior, answers, data["author_receipt"].get("review_responses")
     )
     grid["examiner"] = constraints.directions(data)
+    if data.get("review_assignment") and doc.kind == "repository_understanding":
+        for sheet in grid["questions"].values():
+            sheet["check_assignment"] = True
+    for name, amendment in constraints.amendment_basis(data).items():
+        if name in grid["questions"]:
+            grid["questions"][name]["amendment"] = amendment
     return grid
 
 

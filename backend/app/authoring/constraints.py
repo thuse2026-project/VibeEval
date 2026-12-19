@@ -98,6 +98,29 @@ def weights_only(message):
     )
 
 
+def amendment_basis(data):
+    """Latest whole-plan edit for this proposal, scoped per original question.
+
+    An old outline resolves references. It cannot override a later instruction.
+    A replacement proposal has a different ID, even in the same conversation.
+    """
+    proposal_id = (data.get("proposal") or {}).get("id")
+    if not proposal_id:
+        return {}
+    for row in reversed(data.get("conversation", [])):
+        if (
+            row.get("role") == "examiner"
+            and not row.get("acknowledgement")
+            and row.get("proposal_id") == proposal_id
+            and row.get("previous_topics")
+        ):
+            return {
+                f"q{n}": dict(before=topic, change=row["text"])
+                for n, topic in enumerate(row["previous_topics"], 1)
+            }
+    return {}
+
+
 def directions(data):
     """The examiner is authoritative. Do not turn model summaries into constraints."""
     rows = []

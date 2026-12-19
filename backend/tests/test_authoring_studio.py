@@ -1561,6 +1561,11 @@ class StudioTests(unittest.TestCase):
                             for m in q["marks"]
                         },
                     )
+                    if "demand" in form[k]:
+                        reply[k].update(
+                            demand=q["body"],
+                            alignment="需从给定输入和源码加一操作推演实际返回值，题面未给出结果",
+                        )
                 if set(reply).intersection(objections):
                     for name in set(reply).intersection(objections):
                         reply[name] = dict(

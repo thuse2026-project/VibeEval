@@ -1071,12 +1071,29 @@ def enqueue(db, owner, task, key, body):
                     (data.get("adjustment") or data["proposal"])["outline"]
                 )
         data["decision"] = decision
+        if data["kind"] == "repository_understanding":
+            # Bind new reader-facing audits to the approved revision. Do not
+            # reinterpret existing receipts when a service is upgraded.
+            data["review_assignment"] = True
         data.pop("preliminary", None)
+        # Resolve references such as "keep the same five topics" against
+        # the proposal the examiner actually saw, before the author rewords it.
+        basis = {}
+        if (
+            decision.get("amend")
+            and not body.question
+            and data.get("amendment_outline")
+        ):
+            basis = dict(
+                proposal_id=decision["id"],
+                previous_topics=data["amendment_outline"],
+            )
         data["conversation"].append(
             {
                 "role": "examiner",
                 "text": decision["text"],
                 "acknowledgement": not bool(message),
+                **basis,
                 **(
                     {"question": decision["question"]}
                     if decision.get("question")

@@ -96,6 +96,14 @@ def request(data, numbers, *, feedback=None, retained=None):
     available = sorted(set(modules(data["scope"]["files"]).values()))
     packet["available_modules"] = available
     packet["topics"] = {f"q{i}": plan["outline"][i - 1] for i in numbers}
+    previous = constraints.amendment_basis(data)
+    if previous:
+        packet["changes"] = {k: previous[k] for k in packet["topics"] if k in previous}
+        packet["change_policy"] = (
+            "changes 只用于还原考官补充要求所指的原操作和边界，之后的明确要求优先。"
+            "若仅补充示例、输入或作答形式，操作数组须同时覆盖原考点和补充内容。"
+            "不得为了便于执行改变数据位置、接口或输入类型。明确被替换的考点不要再测。"
+        )
     if len(numbers) > 1:
         packet["grouping"] = (
             "顶层并列写出 "
