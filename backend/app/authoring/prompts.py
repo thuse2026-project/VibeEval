@@ -1665,7 +1665,12 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
         )
         + (
             "evidence.pair 提供一个评分压力测试。把 sample 中唯一的 before 分别换为 options.pick_1 和 options.pick_2，其他内容保持原样。"
-            "只根据给出的 mark、源码和题面独立识别哪种等义正确且另一种确实应扣分。"
+            + (
+                "对照 full_answers 两份完整作答。若未替换的理由已满足给分点且没有相反断言，两份都应给分，选无法区分。"
+                if (evidence or {}).get("pair", {}).get("full_answers")
+                else ""
+            )
+            + "只根据给出的 mark、源码和题面独立识别哪种等义正确且另一种确实应扣分。"
             '仅本轮通过结论须在顶层额外返回 "contrast":{"equivalent":"pick_1 或 pick_2 或 无法区分","basis":"源码中的判分条件"}。'
             "仅在 equivalent 中选择一次。basis 只写事实和判分依据。conclusion 只总结交付内容。两处都不要写选项编号、次序、内部字段名或再次选择。"
             "该对象是下述五个字段之外的必填项。两种都对、都错或无评分差异时填无法区分。对照文本不是交付答案，不要把故意构造的错误退回作者。"

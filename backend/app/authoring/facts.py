@@ -471,6 +471,12 @@ o 是平台实际运行的输出，按 calls.prints 顺序对应。输出相同�
 """
         + conditions
         + probe
+        + (
+            "必须替换所选 s 的完整句子，保留结果但让 mistake 对核心规则作明确相反的断言。"
+            "只少写细节、换用概括措辞、其余原文仍足够得分的情况不能作为错误对照。"
+            if packet.get("policy") == "material-v1" and wants_probe(packet)
+            else ""
+        )
         + """
 本组仅审核以下编号，保留原编号。只交单一 JSON 对象，不要重复输入材料，禁止解释前缀、思考过程和代码围栏。
 """
@@ -806,6 +812,19 @@ def pair(packet, audit):
             sample=q["sample"][p["sample"]]["text"],
             before=p["before"],
             options=options,
+            **(
+                {
+                    "full_answers": {
+                        name: "。".join(
+                            v["text"].replace(p["before"], replacement)
+                            for v in q["sample"].values()
+                        )
+                        for name, replacement in options.items()
+                    }
+                }
+                if packet.get("policy") == "material-v1"
+                else {}
+            ),
         ),
         correct,
     )

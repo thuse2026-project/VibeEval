@@ -7,13 +7,11 @@ only the exact archived candidate. No fixture adapters or preassigned scores.
 import os
 import secrets
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from examples import r2_marking_worker
-from examples.exam_flow import build_stage_app
-from examples.r2_exam import Questions
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
@@ -37,6 +35,9 @@ from app.grading.four_worker import strings
 from app.grading.python_scenarios import PROFILE, PUBLIC_PATH
 from app.llm.config import load_settings
 from app.submissions.storage import SnapshotStore
+from examples import r2_marking_worker
+from examples.exam_flow import build_stage_app
+from examples.r2_exam import Questions
 
 HEADERS = {"X-VibeEval-Request": "1"}
 API = "/api/v2/"
@@ -631,12 +632,16 @@ def run(lease, compiled, manifest, fingerprint, files, changes, contrast=None):
             )
             ensure(bool(contrast) != compiled.draft.coding, "当前版本的试考清单")
             samples = ["reference"] if compiled.draft.coding else list(TEXT_SAMPLES)
-            for sample in samples:
+
+            def exercise(sample):
+                lease.check()
                 lease.step("trial", sample=sample)
+                examiner = TestClient(app, headers=HEADERS)
+                examiner.cookies.update(admin.cookies)
                 client = TestClient(app, headers=HEADERS)
                 sid = None
                 try:
-                    sid = admit(admin, client, version)
+                    sid = admit(examiner, client, version)
                     exam = CandidatePath(
                         lease, client, compiled, files, changes, sample, contrast
                     )
@@ -645,7 +650,7 @@ def run(lease, compiled, manifest, fingerprint, files, changes, contrast=None):
                     report = grade(
                         lease,
                         app,
-                        admin,
+                        examiner,
                         sid,
                         receipt,
                         version,
@@ -655,12 +660,28 @@ def run(lease, compiled, manifest, fingerprint, files, changes, contrast=None):
                         sample,
                     )
                     report.update(public_tests=exam.probes)
-                    trials.append(report)
-                    lease.save(trials=trials)
+                    return report
                 finally:
+                    examiner.close()
                     client.close()
                     if sid:
                         retire(app.state.stage_resources, sid, version)
+
+            # Keep the manifest order even when disposable candidates finish
+            # out of order. Every submission still takes the full HTTP path.
+            count = os.getenv("VIBEEVAL_AUTHORING_TRIAL_WORKERS", "1")
+            workers = min(
+                len(samples), int(count) if count in {"2", "3", "4", "5"} else 1
+            )
+            if workers == 1:
+                for sample in samples:
+                    trials.append(exercise(sample))
+                    lease.save(trials=trials)
+            else:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    for report in pool.map(exercise, samples):
+                        trials.append(report)
+                        lease.save(trials=trials)
         discrimination = discriminate(lease, trials, contrast) if contrast else None
         return seal, dict(
             protocol=ADMISSION,

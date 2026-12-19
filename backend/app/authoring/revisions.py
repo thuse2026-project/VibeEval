@@ -132,6 +132,7 @@ def request(data, feedback, question):
         packet["grading_note"] = (
             "隔离试考暴露了判分歧义。contrast.probe 中 before 为原文，equivalent 和 mistake 是两种替换，"
             "先独立核对它们是否真的等价或有误。只对所选评分点补足实质判据、可接受的等价说明及部分分边界。"
+            "如果所谓误解仍有正确理由，保留正确评分要求，精简试答为结果一句和独立理由一句，避免对同一条件重复解释。"
             "不要把试考原文或变体当成给分关键词，不可为了试考通过改分值或泄露答案。"
         )
     # The prompt's call notation is intentionally not a runnable Scenario.
