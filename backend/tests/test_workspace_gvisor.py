@@ -26,6 +26,30 @@ from app.workspace.router import router
 from app.workspace.terminal import router as terminal_router
 
 
+def remove_test_container(client, view):
+    """Do not thaw frozen workspaces. Wait for runsc to reap a killed task."""
+    import docker
+
+    try:
+        container = client.containers.get(view.sandbox_resource_key)
+        if container.labels.get("vibeeval.session") != view.session_id:
+            raise ValueError("test workspace owner mismatch")
+        try:
+            container.remove(force=True, v=False)
+        except docker.errors.APIError as exc:
+            # Docker may report the killed PID as a zombie between kill
+            # and reap. Never retry a forced kill or mask other failures.
+            if exc.status_code != 500 or "is zombie" not in str(exc):
+                raise
+            container.wait(timeout=15)
+            container.reload()
+            if container.status != "exited":
+                raise
+            container.remove(v=False)
+    except docker.errors.NotFound:
+        pass
+
+
 @unittest.skipUnless(
     os.environ.get("VIBEEVAL_RUN_WORKSPACE_TESTS") == "1",
     "requires isolated PostgreSQL and real Docker/runsc",
@@ -130,12 +154,7 @@ class WorkspaceRealTests(unittest.TestCase):
             )
         finally:
             remove_writer(client, view)
-            try:
-                client.containers.get(view.sandbox_resource_key).remove(
-                    force=True, v=False
-                )
-            except docker.errors.NotFound:
-                pass
+            remove_test_container(client, view)
             try:
                 client.volumes.get(view.sandbox_resource_key + "-data").remove()
             except docker.errors.NotFound:
@@ -370,12 +389,7 @@ class WorkspaceRealTests(unittest.TestCase):
                     )
         finally:
             if view and view.sandbox_resource_key:
-                try:
-                    docker_client.containers.get(view.sandbox_resource_key).remove(
-                        force=True
-                    )
-                except docker.errors.NotFound:
-                    pass
+                remove_test_container(docker_client, view)
                 try:
                     docker_client.volumes.get(
                         view.sandbox_resource_key + "-data"
