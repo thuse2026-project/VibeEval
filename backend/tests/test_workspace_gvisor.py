@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from workspace_network import live_client
 
-from app.db.lifecycle import SessionLifecycle
+from app.db.lifecycle import SessionBusy, SessionLifecycle
 from app.exams.postgres import PostgresEntryStore
 from app.main import create_app
 from app.sandbox.bound_adapter import BoundSandboxAdapter
@@ -350,7 +350,19 @@ class WorkspaceRealTests(unittest.TestCase):
                         {"type": "input", "data": "printf '\\nBACKGROUND_READY\\n'\r"}
                     )
                     expect("\r\nBACKGROUND_READY\r\n")
-                    lifecycle.begin_submission(sid)
+                    # Terminal output can arrive before the input guard has
+                    # committed. The periodic session monitor uses that same
+                    # NOWAIT lock. Wait only for an explicitly refused lock,
+                    # never replay shell input or an accepted submission.
+                    deadline = time.monotonic() + 2
+                    while True:
+                        try:
+                            lifecycle.begin_submission(sid)
+                            break
+                        except SessionBusy:
+                            if time.monotonic() >= deadline:
+                                raise
+                            time.sleep(0.05)
                     ws.send_json(
                         {
                             "type": "input",
