@@ -273,6 +273,60 @@ def audit_files(packet):
     }
 
 
+def answer_form(packet):
+    """Supply the actual ID set, never a worked example or a default verdict."""
+    form = {}
+    for key, question in packet["questions"].items():
+        field = {"verdict": "自行判断", "basis": "源码与独立解的具体对照"}
+        if question.get("dispute"):
+            field["resolution"] = "逐项裁决争议"
+        for number in question["marks"]:
+            field[number] = "本项源码事实"
+        for number in question["required_items"]:
+            field[number] = "关联的评分点编号"
+        form[key] = field
+    if wants_probe(packet):
+        form["probe"] = {
+            "question": "本组题号",
+            "mark": "评分编号",
+            "sample": "试答编号",
+            "before": "短语原文",
+            "equivalent": "等义改写",
+            "mistake": "关键误解",
+            "basis": "区分条件",
+        }
+    return prompts.json_text(form)
+
+
+def expanded(value):
+    """Expand compact links without assigning a criterion or dropping any keys."""
+    if not isinstance(value, dict):
+        return value
+    marks = [key for key in value if re.fullmatch(r"m[1-9][0-9]*", key)]
+    items = [key for key in value if re.fullmatch(r"[rso][1-9][0-9]*", key)]
+    if not marks and not items:
+        return value
+    if "marks" in value:
+        raise ValueError("同问不能同时提交两套评分关联")
+    row = dict(value)
+    links = {key: {"items": [], "basis": row.pop(key)} for key in marks}
+    for key in items:
+        ids = row.pop(key)
+        if isinstance(ids, str):
+            ids = re.split(r"[\s,，、]+", ids.strip())
+        if (
+            not isinstance(ids, list)
+            or not ids
+            or any(not isinstance(mid, str) or mid not in links for mid in ids)
+            or len(set(ids)) != len(ids)
+        ):
+            raise ValueError(key + " 只能填本问不重复的 m 编号，用空格分隔")
+        for mid in ids:
+            links[mid]["items"].append(key)
+    row["marks"] = links
+    return row
+
+
 def audit_prompt(packet):
     probe = (
         "本组只核对所列小问，不提交 probe。"
@@ -289,7 +343,7 @@ def audit_prompt(packet):
 o 是平台实际运行的输出，按 calls.prints 顺序对应。输出相同不证明理由正确，特别核对分支条件、读写对象、调用顺序、额外断言和未运行的假设。缺少证据的反事实或过度概括应删除或补证。transitions 只作辅助。编程题 controls 给出基线、部分实现和参考实现。没有 o 时必须直接核实源码或对照实现，禁止声称已实测。
 若缺少关键输入、依据、检查、可接受的等价解，或原文与事实冲突，选择需修订。对 gap 逐项核对，只有独立解读错时可选择独立解有误并说明原因。独立解不同但等效时选一致。仅阻断影响正确性、可答性或可评分性的问题，不强加新考点。
 仅含 dispute 的小问必须另写本问 resolution（12 至 600 字）。重新查阅双方所指源码，结合实际输入逐条裁决争议。双方陈述都可能有误，不能以先前意见代替证据。无法确定时必须退回。
-每问返回 {"verdict":"一致","basis":"源码依据并对照独立解","marks":{"m1":{"items":["r1","r2","r3","s1","o1"],"basis":"支持该得分点的具体源码事实"}},"issues":{}}。marks 键必须完整，各项至少关联一个 r 和一个 s，各项 items 合集必须等于本问 required_items，不能漏掉任何一句。等价解释、部分分说明也要核实后关联相应评分点。不必重复粘贴原文。不能引用其他小问。basis 一句简明事实。
+每问的 verdict 只能是 一致、独立解有误、需修订 三者之一。按末尾的本组模板逐格填写，不合并小问。无误时每个 m 填一条支持该评分点的具体源码事实。逐句确认每条 r、s、o 是否正确，填与它相关的 m 编号字符串，如 "m1" 或 "m1 m2"。每个 m 必须至少获得一个 r 和一个 s 的支持。每个 r、s、o 都须填写，包括等价解释和给分边界，一句涉及多个评分点就填多个编号。不能引用其他小问。basis 一句简明事实。
 退回时格式为 {"verdict":"需修订","basis":"与独立解对照的事实","issues":{"r1":"所引源码行、条件或实测为何否定此句及需修改处"}}。issues 键为有问题的 r、s、o、m 编号，或 first、title、body、controls。不能把独立解或旧版本的错误当作本稿错误。退回时可省略 marks。
 """
         + probe
@@ -299,6 +353,8 @@ o 是平台实际运行的输出，按 calls.prints 顺序对应。输出相同�
         + "、".join(packet["questions"])
         + "\n"
         + prompts.json_text(packet)
+        + "\n请直接输出以下唯一 JSON 对象，每格只填字符串，不附前言、推导或代码围栏。通过时保留所有字段。需修订的小问把该问全部 m、r、s、o 换成 issues，整组有退回则省略 probe。不得照抄任何占位内容。\n"
+        + answer_form(packet)
     )
 
 
@@ -366,7 +422,7 @@ class AuditParts(Parts):
                 or not isinstance(value["add"], dict)
             ):
                 raise ValueError("仅提交缺少的关联及依据")
-            result = deepcopy(original[key])
+            result = deepcopy(expanded(original[key]))
             for mid, raw in value["add"].items():
                 link = Link.model_validate(raw)
                 if (
@@ -385,7 +441,7 @@ class AuditParts(Parts):
 
 
 def check_question(sheet, value, coding):
-    assessed = Assessment.model_validate(value)
+    assessed = Assessment.model_validate(expanded(value))
     if bool(assessed.resolution) != bool(sheet.get("dispute")):
         raise ValueError("有争议的本问必须独立裁决并填写 resolution，无争议则省略该项")
     if assessed.verdict == "需修订" or assessed.issues:

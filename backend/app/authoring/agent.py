@@ -450,6 +450,23 @@ def audit_role(role):
     return bool(re.fullmatch(r"audit[2-5]?", role))
 
 
+def all_inputs_read(events, files):
+    if any(len(v) > 16000 or v.count(b"\n") > 900 for v in files.values()):
+        return False
+    try:
+        require_tools(
+            [
+                item
+                for name, target in events
+                if (item := tool_name(name, target, files))
+            ],
+            files,
+        )
+    except ValueError:
+        return False
+    return True
+
+
 def result_frame(request):
     return "VIBEVAL_RESULT_" + request[:16]
 
@@ -520,9 +537,7 @@ class Agent:
         recover = bool(trace.get("session"))
         lease.step(step, recover=recover, resume=bool(session), model=model)
         key = digest([lease.id, step])
-        frame = (
-            result_frame(request) if audit_role(role) or role == "reconcile" else None
-        )
+        frame = result_frame(request) if role == "reconcile" else None
         if frame:
             prompt += (
                 "\n最终交付格式：先单独写一行 "
@@ -545,6 +560,12 @@ class Agent:
                             dict(step=step, tool=info[0], target=info[1]),
                         )
 
+        def completed(events):
+            if not all_inputs_read(events, self.files):
+                return False
+            trace["structured_delivery"] = True
+            return True
+
         if lease.attempt > 1:
             opencode.reap(self.cfg.engine, self.cfg.cli, scope, self.source)
         answer = opencode.run_turn(
@@ -563,6 +584,7 @@ class Agent:
             reserve=lambda size, limit: lease.reserve(size, limit, model=model),
             usage=lease.meter,
             timeout=self.cfg.timeout,
+            complete=completed if audit_role(role) else None,
         )
         if not sources.visible_text(answer.text) or len(answer.text) > 100000:
             raise RunError("UNSAFE_OUTPUT")

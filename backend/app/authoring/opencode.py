@@ -426,6 +426,54 @@ def relay(settings, channel, payload, usage, reserve, *, retry=True):
             return truncated
 
 
+def completed_tools(messages):
+    """Pair calls with tool responses only to decide whether to request JSON.
+
+    This is not a receipt. Evidence still requires the completed read events
+    from the isolated agent including every file cited in its answer.
+    """
+    pending = {}
+    for message in messages:
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                fn = call.get("function") or {}
+                name = fn.get("name")
+                if name not in ("skill", "read") or not isinstance(call.get("id"), str):
+                    continue
+                args = fn.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        continue
+                if not isinstance(args, dict) or "offset" in args or "limit" in args:
+                    continue
+                target = args.get("path" if name == "read" else "id")
+                if isinstance(target, str):
+                    pending[call["id"]] = name, target
+        if message.get("role") == "tool" and isinstance(
+            message.get("tool_call_id"), str
+        ):
+            pair = pending.pop(message.get("tool_call_id"), None)
+            if pair and message.get("content"):
+                yield pair
+
+
+def structured_delivery(payload, complete):
+    if not complete or not complete(completed_tools(payload["messages"])):
+        return payload
+    # End the tool phase after all selected files have been read. Never
+    # substitute this request for the independent read-receipt check.
+    return {
+        **{
+            k: v
+            for k, v in payload.items()
+            if k not in ("tools", "tool_choice", "parallel_tool_calls")
+        },
+        "response_format": {"type": "json_object"},
+    }
+
+
 def run_turn(
     engine,
     image,
@@ -443,6 +491,7 @@ def run_turn(
     reserve,
     usage,
     timeout=600,
+    complete=None,
 ):
     if not re.fullmatch("[A-Za-z0-9_-]{1,128}", key) or (recover and not session):
         raise RunError("TURN_ID")
@@ -486,7 +535,8 @@ def run_turn(
                 if recover:
                     raise RunError("INTERRUPTED")
                 progress.before(event["payload"])
-                truncated = relay(settings, channel, event["payload"], usage, reserve)
+                payload = structured_delivery(event["payload"], complete)
+                truncated = relay(settings, channel, payload, usage, reserve)
                 if truncated:
                     progress.truncated += 1
             elif kind == "tool" and current:

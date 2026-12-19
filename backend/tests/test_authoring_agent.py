@@ -18,6 +18,55 @@ from app.llm.config import LLMSettings
 
 
 class RelayTests(unittest.TestCase):
+    def test_finish_in_json_only_after_the_small_repository_and_skill_reads(self):
+        files = {"stock.py": b"x=0"}
+        messages = []
+        payload = {
+            "messages": messages,
+            "tools": ["read"],
+            "tool_choice": "auto",
+            "parallel_tool_calls": True,
+        }
+        paths = [
+            "source.json",
+            *(".agents/skills/" + oc.NAME + "/" + p for p in KIT_FILES[1:4]),
+            "repository/stock.py",
+        ]
+        plan = [("skill", {"id": oc.NAME})] + [
+            ("read", {"path": "/job/" + p}) for p in paths
+        ]
+        for i, (name, args) in enumerate(plan):
+            fn = {"name": name, "arguments": json.dumps(args)}
+            messages.append(
+                {"role": "assistant", "tool_calls": [{"id": str(i), "function": fn}]}
+            )
+            self.assertIs(
+                oc.structured_delivery(
+                    payload, lambda events: agent.all_inputs_read(events, files)
+                ),
+                payload,
+            )
+            messages.append({"role": "tool", "tool_call_id": str(i), "content": "read"})
+        for other in ({**files, "more.py": b"y=2"}, {"stock.py": b"x" * 16001}):
+            self.assertIs(
+                oc.structured_delivery(
+                    payload, lambda events: agent.all_inputs_read(events, other)
+                ),
+                payload,
+            )
+        result = oc.structured_delivery(
+            payload, lambda events: agent.all_inputs_read(events, files)
+        )
+        self.assertEqual(
+            result, {"messages": messages, "response_format": {"type": "json_object"}}
+        )
+        self.assertIn("tools", payload)
+        messages[-2]["tool_calls"][0]["function"]["arguments"] = json.dumps(
+            {"path": "repository/stock.py", "limit": 1}
+        )
+        self.assertFalse(agent.all_inputs_read(oc.completed_tools(messages), files))
+        self.assertIs(oc.structured_delivery(payload, None), payload)
+
     def test_role_selection_is_worker_owned_and_rejects_stale_or_wrong_models(self):
         pro = "deepseek-v4-pro"
         self.assertEqual(list(oc.policy(pro)["providers"]["deepseek"]["models"]), [pro])

@@ -299,6 +299,47 @@ class QuestionEvidenceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             facts.facts(doc, behavior, answers)
 
+    def test_flat_marks_use_the_exact_template_and_cannot_bypass_link_checks(self):
+        doc, _, _, grid, review = material()
+        form = json.loads(facts.answer_form(grid))
+        self.assertEqual(set(form), set(review))
+        compact = copy.deepcopy(review)
+        for key, q in grid["questions"].items():
+            self.assertTrue(set(q["marks"]).issubset(form[key]))
+            item = compact[key]
+            links = item.pop("marks")
+            for number, link in links.items():
+                item[number] = link["basis"]
+            for ident in q["required_items"]:
+                self.assertIn(ident, form[key])
+                item[ident] = " ".join(
+                    k for k, link in links.items() if ident in link["items"]
+                )
+        self.assertEqual(
+            facts.assessments(doc, grid, compact), facts.assessments(doc, grid, review)
+        )
+        for invalid in (
+            {"marks": {}},
+            {"r1": "m1 m1"},
+            {"s1": "m333"},
+            {"o1": ""},
+        ):
+            with self.assertRaises(ValueError):
+                facts.assessments(
+                    doc, grid, {**compact, "q2": {**compact["q2"], **invalid}}
+                )
+        del compact["q2"]["o1"]
+        with self.assertRaises(facts.AuditParts) as exc:
+            facts.assessments(doc, grid, compact)
+        fixed = exc.exception.apply(
+            compact,
+            {"q2": {"add": {"m1": {"items": ["o1"], "basis": "重新实际核对输出"}}}},
+        )
+        self.assertIn(
+            "o1", facts.assessments(doc, grid, fixed)["q2"]["marks"]["m1"]["items"]
+        )
+        self.assertNotIn("marks", compact["q2"])
+
     def test_rejection_has_precise_targets_and_no_positive_receipt(self):
         doc, _, _, grid, review = material()
         review["q3"]["issues"] = {"r1": "与第 4 问类似，此处的解释缺少加法步骤。"}

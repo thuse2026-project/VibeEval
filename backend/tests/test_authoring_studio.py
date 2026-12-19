@@ -1512,7 +1512,9 @@ class StudioTests(unittest.TestCase):
                     }
                 )
             if agent.audit_role(step):
-                packet = json.loads(prompt.splitlines()[-1])
+                packet = json.loads(prompt.splitlines()[-3])
+                form = json.loads(prompt.splitlines()[-1])
+                self.assertEqual(set(packet["questions"]), set(form) - {"probe"})
                 reply = {}
                 for k, q in packet["questions"].items():
                     items = [*q["reference"], *q["sample"], *q["observations"]]
