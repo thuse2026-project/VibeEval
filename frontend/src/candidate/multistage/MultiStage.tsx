@@ -363,7 +363,7 @@ export default function MultiStage() {
       <h1>{state ? firstStage && state.status === 'admitted' ? '考前准备' : stageTitle(state) : error ? '无法进入工作台' : '正在进入工作台'}</h1>
       {state && firstStage && <section className="exam-notice" aria-label="考试须知">
         <h2>考试须知</h2><p>本场共 {state.stages.length} 题，请按页面顺序完成。最后一题提交后整场考试结束。</p>
-        {kinds.includes('repository_understanding') && <p>仓库理解题先探索源码、记录笔记，再独立答题。进入答题阶段后只能查看笔记，不能再使用 Agent。</p>}
+        {kinds.includes('repository_understanding') && <p>仓库理解题先探索源码、记录笔记，再独立答题。答题时可以查看只读源码和笔记，不能修改笔记或使用 Agent。</p>}
         {kinds.includes('code_review') && <p>代码审阅题先阅读源码，再独立填写审阅报告。</p>}
         {kinds.some(isProgrammingKind) && <p>编程题可能在代码冻结后进入独立问答，请留意各阶段的操作权限。</p>}
       </section>}
