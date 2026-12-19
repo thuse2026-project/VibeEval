@@ -18,7 +18,9 @@ export function Outline({ plan, all }: { plan: Proposal; all?: boolean }) {
   </div>;
 }
 
-function Transcript({ turn, item }: { turn: Discussion; item: Detail }) {
+type Reveal = (event: { currentTarget: HTMLDetailsElement }) => void;
+
+function Transcript({ turn, item, reveal }: { turn: Discussion; item: Detail; reveal: Reveal }) {
   const sources = item.content.document?.sources;
   return <article className="studio-exchange">
     <div className="studio-turn" data-speaker="examiner">
@@ -31,7 +33,7 @@ function Transcript({ turn, item }: { turn: Discussion; item: Detail }) {
         <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(turn.reply.answer, true)} />
         {turn.current && <small>{turn.reply.refs.map(id => sources?.[id] ?
           sources[id].path + ' L' + sources[id].start + '–' + sources[id].end : id).join(' · ')}</small>}
-        {turn.rubric && <details className="studio-rubric">
+        {turn.rubric && <details className="studio-rubric" onToggle={reveal}>
           <summary>核对第 {turn.rubric.question} 问评分原文 · 第 {turn.revision} 版</summary>
           <small>以上解释供讨论，判分以本版评分规则为准。</small>
           <ol>{turn.rubric.marks.map((mark, i) => <li key={i}>
@@ -54,7 +56,7 @@ function Transcript({ turn, item }: { turn: Discussion; item: Detail }) {
   </article>;
 }
 
-export function DiscussionThread({ item, disabled, run }: { item: Detail; disabled: boolean; run: Submit }) {
+export function DiscussionThread({ item, disabled, run, reveal }: { item: Detail; disabled: boolean; run: Submit; reveal: Reveal }) {
   const turns = item.discussions ?? [];
   const current = turns.filter(turn => turn.current);
   const older = turns.filter(turn => !turn.current);
@@ -64,10 +66,10 @@ export function DiscussionThread({ item, disabled, run }: { item: Detail; disabl
   const decision = latest?.proposal ?? item.content.proposal;
   const editable = item.stage !== 'published';
   return <>
-    {older.length > 0 && <details className="studio-past"><summary>早期版本的讨论 · {older.length}</summary>
-      {older.map(turn => <Transcript key={turn.id} turn={turn} item={item} />)}
+    {older.length > 0 && <details className="studio-past" onToggle={reveal}><summary>早期版本的讨论 · {older.length}</summary>
+      {older.map(turn => <Transcript key={turn.id} turn={turn} item={item} reveal={reveal} />)}
     </details>}
-    {current.map(turn => <Transcript key={turn.id} turn={turn} item={item} />)}
+    {current.map(turn => <Transcript key={turn.id} turn={turn} item={item} reveal={reveal} />)}
     {latest && editable && decision && latest.status === 'done' && (latest.proposal || suggestion) &&
       <section className="studio-apply">
         <button className="studio-primary" disabled={disabled} onClick={() => void run({

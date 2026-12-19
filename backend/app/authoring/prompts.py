@@ -668,6 +668,11 @@ def weighted_marks(old, allocation):
 
 
 def material(data, files, reference, question, result, *, controls=None, observed=None):
+    number_marks = (
+        not question
+        and not data.get("document")
+        and data["kind"] in ("repository_understanding", "code_review")
+    )
     if question and "weights" in result:
         decision = data.get("decision") or {}
         if (
@@ -698,6 +703,10 @@ def material(data, files, reference, question, result, *, controls=None, observe
     for i, item in enumerate([result] if question else result["questions"], 1):
         if not isinstance(item, dict):
             raise ValueError(f"第 {question or i} 问需要完整的小问对象")
+        if number_marks and isinstance(item.get("marks"), list):
+            for position, mark in enumerate(item["marks"], 1):
+                if isinstance(mark, dict):
+                    mark.setdefault("key", f"m{position}")
         # Only marks can have this flag. False is the fixed default for
         # every text mark. True, 0, null and all other extras remain errors.
         if (
@@ -787,6 +796,13 @@ def material(data, files, reference, question, result, *, controls=None, observe
                     + err["msg"][:160]
                 )
             raise question_parts(problems) from None
+        if number_marks:
+            # Allocate before signing the first text draft. The rubric, review,
+            # trial and worker then share a single short, question-local ID.
+            # An existing revision (including a legacy one) keeps its keys.
+            for part in doc.questions:
+                for position, mark in enumerate(part.marks, 1):
+                    mark.key = f"m{position}"
         if controls is None:
             variants = {}
         if doc.coding and controls is None:
@@ -1887,11 +1903,20 @@ def draft_prompt(
         specific = """阅读阶段给合同及范围，不泄露缺陷数、触发或根因。第二阶段只有一题，要求结构化报告位置、触发、实际、预期、根因及不确定选项。私有 reference 要把每个发现写全。该小问必须额外提交 findings 数组作为已知问题的满分试考答案，每项形如 {"location":"位置","trigger":"触发条件","actual":"实际","expected":"预期","cause":"根因"}，每项五个字段合计最多 1200 字符。marks 按位置、触发、实际与预期、根因合计 100，重复根因不重复计分，合理新发现允许复核。"""
     else:
         specific = """编程页写明确接口、正常和边界行为、回归要求、允许文件及公开验证方式，不泄露参考实现和私有测试。冻结后两问，每问 10 分，第一问结合自己代码分析依据和取舍，三项用 goal 4、choice 4、check 2。第二问验证局限和后续方案，三项用 coverage 4、risk 3、followup 3。check、coverage 设 evidence_required 为 true，需要本人事件或冻结代码证据。"""
-    query = """小问格式 {"title":"短标题","body":"完整题干","reference":"私有参考结论、原因、等价解释与部分分","sample":"用考生口吻写一份独立、完整的试考回答，不能抄分数、判分提示或参考答案格式，代码审阅改用 findings","marks":[{"key":"英文唯一键","points":正整数,"anchor":"具体得分标准","refs":["s1"]}]}。"""
+    query = """小问格式 {"title":"短标题","body":"完整题干","reference":"私有参考结论、原因、等价解释与部分分","sample":"用考生口吻写一份独立、完整的试考回答，不能抄分数、判分提示或参考答案格式，代码审阅改用 findings","marks":[{%s"points":正整数,"anchor":"具体得分标准","refs":["s1"]}]}。"""
     if kind == "code_review":
         query = """小问只有一个。严格按下列结构返回，findings 必须是 questions[0] 中独立的数组而非字符串，不写 sample。
-{"title":"审阅报告","body":"中性报告要求","reference":"私有参考结论、原因、等价解释与部分分","findings":[{"location":"文件与位置","trigger":"具体可复现输入","actual":"实际结果","expected":"业务期望","cause":"根因及依据"}],"marks":[{"key":"唯一英文标识符","points":正整数,"anchor":"得分标准","refs":["s1"]}]}
+{"title":"审阅报告","body":"中性报告要求","reference":"私有参考结论、原因、等价解释与部分分","findings":[{"location":"文件与位置","trigger":"具体可复现输入","actual":"实际结果","expected":"业务期望","cause":"根因及依据"}],"marks":[{%s"points":正整数,"anchor":"得分标准","refs":["s1"]}]}
 一个根因时，参考位置 20、触发 30、实际与预期 30、根因 20，合计 100。两个根因时可各 50 分。不要直接套用原样题的问题数量。对照检查中 expect 是缺陷版的当前真实行为。"""
+    if not coding and not question and not data.get("document"):
+        query %= ""
+        query += "每个评分点只填 points、anchor、refs。平台按每问的顺序分配评分编号，不在正文中引用内部编号。判分规则须能独立使用。若错误应导致整项零分，或仍可给部分分，请在对应 anchor 明确说明并与 reference 保持一致，不要让同一错误影响无关项。"
+    else:
+        query %= (
+            '"key":"唯一英文标识符",'
+            if kind == "code_review"
+            else '"key":"英文唯一键",'
+        )
     if prepared:
         from app.authoring.examples import packet as examples_packet
 

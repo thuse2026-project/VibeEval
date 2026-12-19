@@ -63,6 +63,32 @@ class DraftFormatTests(unittest.TestCase):
             lambda value: {r["path"] for r in value[0]["sources"].values()},
         )
 
+    def test_new_text_draft_uses_short_local_ids_before_review(self):
+        row = deepcopy(self.row)
+        question = row["questions"][0]
+        first = question["marks"][0]
+        first.update(points=12, key="q1_long_result_key")
+        question["marks"].append(
+            dict(points=8, anchor="说明参数为何先从整数开始", refs=["src"])
+        )
+        fresh, _ = self.material(row)
+        self.assertEqual(
+            [m["key"] for m in fresh["questions"][0]["marks"]], ["m1", "m2"]
+        )
+        self.assertEqual(fresh["questions"][1]["marks"][0]["key"], "m1")
+        self.assertEqual([m["points"] for m in fresh["questions"][0]["marks"]], [12, 8])
+        self.assertNotIn("英文唯一键", prompts.draft_prompt(self.data, None))
+        self.data["document"] = fresh
+        self.data["variants"] = {}
+        old, _ = self.material(self.row)
+        self.assertEqual(old["questions"][0]["marks"][0]["key"], "result")
+        revised, _ = prompts.material(
+            self.data, FILES, {}, 1, {"title": "调整后的小问"}
+        )
+        self.assertEqual(
+            revised["questions"][0]["marks"], fresh["questions"][0]["marks"]
+        )
+
     def test_only_a_closed_first_stage_header_can_be_rejoined(self):
         raw = prompts.json_text(dict(title="甲", first="阶段一"))
         row = raw + ',"fields":{"C3":true},"questions":[]}'

@@ -387,7 +387,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
         </>}
       </section>}
       {chat && !checking && (!current || current.action === 'discuss') &&
-        <DiscussionThread item={item} run={run} disabled={busy || readOnly} />}
+        <DiscussionThread item={item} run={run} disabled={busy || readOnly} reveal={revealDetails} />}
       {current?.action === 'discuss' && <LiveProgress kind={item.kind} job={current} events={events} pending={pending} cancel={() => cancel(current)} />}
     </div>
     {chat && !current && !readOnly && !checking && <>
