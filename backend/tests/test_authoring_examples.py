@@ -547,6 +547,71 @@ class PreparedTests(unittest.TestCase):
 
 
 class CallNotationTests(unittest.TestCase):
+    def test_preserve_nested_references_and_measure_identity_without_object_ids(self):
+        from app.grading import python_scenarios
+
+        # Only audited platform code is executed here. No user source is imported.
+        namespace = {}
+        exec(python_scenarios.OBSERVE, namespace)
+        lines = [
+            "a = {'bins': [[1]]}",
+            "b = {'same': [a['bins'][0]], 'copy': [[1]]}",
+            {"call": "a['bins'][0] is b['same'][0]", "expect": True},
+            {"call": "a['bins'][0] is b['copy'][0]", "expect": False},
+            {"call": "a['bins'][0] is not b['copy'][0]", "expect": True},
+        ]
+        from app.authoring import call_notation
+
+        steps = call_notation.lower(lines)
+        expected = [s.pop("expect") for s in steps if "expect" in s]
+        case = python_scenarios.Scenario(
+            key="inventory", name="货架", steps=steps, expected=expected
+        )
+        case.check_modules({})
+        result = namespace["observe"](steps)
+        self.assertEqual(
+            result,
+            {"observations": [{"value": True}, {"value": False}, {"value": True}]},
+        )
+        self.assertEqual(result["observations"], case.expected)
+        self.assertIn(" is not ", prompts.operations(case))
+        self.assertNotIn("same_object(", prompts.operations(case))
+
+    def test_identity_is_not_an_equality_or_an_arbitrary_expression(self):
+        from app.authoring import call_notation
+
+        for expr in (
+            "x is y == True",
+            "x is y is x",
+            "x == y",
+            "x is z",
+            "x is thing()",
+            "x is []",
+            "x is y.secret",
+            "x is y[fn()]",
+            "{'a': [fn()]}",
+            "{'a': [z[0]]}",
+        ):
+            with self.subTest(expr=expr), self.assertRaises(ValueError):
+                call_notation.lower(
+                    ["x = []", "y = []", {"call": expr, "expect": True}]
+                )
+        for expr, prediction in (("x is y", 1), ("same_object(x, [])", True)):
+            with self.assertRaises(ValueError):
+                examples.cases(
+                    {"document": None},
+                    {"shop.py": "# test"},
+                    1,
+                    dict(
+                        name="无效",
+                        lines=[
+                            "x = shop.stock()",
+                            "y = []",
+                            {"call": expr, "expect": prediction},
+                        ],
+                    ),
+                )
+
     def test_nested_transforms_are_explicit_bounded_and_observe_the_saved_value(self):
         def check(lines):
             return examples.cases(

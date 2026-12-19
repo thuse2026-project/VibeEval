@@ -176,6 +176,7 @@ class PublicRunnerTests(unittest.TestCase):
     def test_frozen_driver_versions_dispatch_only_from_trusted_registry(self):
         plan = Draft.model_validate(example("feature_extension")).tests
         digests = [
+            "2d300887e6dac1c422411008be5c3989145e0b54b1d773edd872c98c9e799eae",
             "6194d53c8b026605b0fbc23c5d70e3345a881b42d59394042500f86cb39f8e45",
             "242acd0fc97e8d302e896f809985d20cdb67ce497d81d9ddfd839682323f9de0",
             "1778c256c007a7b19e2322b40c438bdfd50ee9b10ac71683eaefd72a3bdf59a0",

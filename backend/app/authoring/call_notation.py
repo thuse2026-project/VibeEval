@@ -14,7 +14,7 @@ from app.authoring import sources
 from app.grading.python_scenarios import NAME, encode
 
 
-def value(node, *, references=True):
+def value(node, *, references=True, read=None):
     if isinstance(node, ast.Constant):
         item = node.value
         if (
@@ -34,15 +34,17 @@ def value(node, *, references=True):
         if type(number) in (int, float):
             return -number
     if isinstance(node, ast.List):
-        return [value(v, references=references) for v in node.elts]
+        return [value(v, references=references, read=read) for v in node.elts]
     if isinstance(node, ast.Dict):
         out = {}
         for k, v in zip(node.keys, node.values, strict=True):
             key = value(k, references=False)
             if not isinstance(key, str) or key in out or key in ("$ref", "$symbol"):
                 raise ValueError("字典键应为不重复的普通字符串")
-            out[key] = value(v, references=references)
+            out[key] = value(v, references=references, read=read)
         return out
+    if references and read is not None and isinstance(node, ast.Subscript):
+        return read(node)
     if references and isinstance(node, ast.Name) and re.fullmatch(NAME, node.id):
         return {"$ref": node.id}
     if references and isinstance(node, ast.Attribute):
@@ -77,7 +79,8 @@ def call(node, names, argument=value):
         return dict(target="getitem", args=[value(node.value), value(node.slice)])
     if isinstance(node, (ast.Dict, ast.List)):
         return dict(
-            target="dict" if isinstance(node, ast.Dict) else "list", args=[value(node)]
+            target="dict" if isinstance(node, ast.Dict) else "list",
+            args=[argument(node)],
         )
     if not isinstance(node, ast.Call):
         raise ValueError(
@@ -102,7 +105,7 @@ def lower_lookup(node, names, prefix, reserved):
 
     def argument(arg):
         if not isinstance(arg, (ast.Call, ast.Subscript)):
-            return value(arg)
+            return value(arg, read=argument)
         # Only inline simple, single-input transformations. Keep setup,
         # multi-argument calls and side effects as explicit statements.
         if isinstance(arg, ast.Call) and (len(arg.args) != 1 or arg.keywords):
@@ -112,6 +115,28 @@ def lower_lookup(node, names, prefix, reserved):
         prefix.append(dict(**inner, store=name))
         return {"$ref": name}
 
+    if isinstance(node, ast.Compare):
+        # Identity is a boolean observation in the guest. The two operands
+        # must be saved references, never author-supplied code or addresses.
+        if len(node.ops) != 1 or not isinstance(node.ops[0], (ast.Is, ast.IsNot)):
+            raise ValueError(
+                "对象身份请用单个 a is b 或 a is not b，布尔预期只填在 expect 中，不能连写比较"
+            )
+        pair = [node.left, node.comparators[0]]
+        if any(
+            not (isinstance(item, ast.Name) and item.id in names)
+            and not isinstance(item, ast.Subscript)
+            for item in pair
+        ):
+            raise ValueError(
+                "身份比较两边只能是已保存的变量或其下标，请先单独保存调用结果"
+            )
+        return dict(
+            target=(
+                "same_object" if isinstance(node.ops[0], ast.Is) else "different_object"
+            ),
+            args=[argument(item) for item in pair],
+        )
     if not isinstance(node, ast.Subscript):
         return call(node, names, argument)
     indexes = []
@@ -150,7 +175,9 @@ def statement(line, names, prefix, reserved, literals, last):
             ast.parse(expression.strip(), mode="eval")
         except (SyntaxError, RecursionError, OverflowError):
             raise ValueError("只写调用或已定义的变量。不要在数组中赋值") from None
-        line = expression.strip() + " == " + repr(expected)
+        # Keep the observation separate from its prediction, including
+        # comparisons. 'a is b == True' is a chained comparison in Python.
+        line = "(" + expression.strip() + ") == " + repr(expected)
     if (
         not isinstance(line, str)
         or not 1 <= len(line) <= 1600

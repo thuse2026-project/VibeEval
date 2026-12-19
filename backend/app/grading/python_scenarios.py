@@ -17,7 +17,7 @@ from app.stage_resources.types import safe_path
 PROFILE = "python_calls_v1"
 PUBLIC_PATH = "tests/test_public.py"
 NAME = r"[A-Za-z][A-Za-z0-9_]{0,63}"
-TARGET = rf"^(?:{NAME}(?:\.{NAME})+|\${NAME}\.{NAME}|len|list|tuple|dict|getitem|setitem|delitem|type_name|hashable)$"
+TARGET = rf"^(?:{NAME}(?:\.{NAME})+|\${NAME}\.{NAME}|len|list|tuple|dict|getitem|setitem|delitem|type_name|hashable|same_object|different_object)$"
 
 _PRELUDE = r"""
 import importlib
@@ -111,8 +111,13 @@ _LOOP = r"""    for step in steps:
             return {"setup_error":"UnserializableValue"}
     return {"observations":result}
 """
-OBSERVE = _PRELUDE + _ITEMS + _MAPPING + _EXTENDED + _BODY + _LOOP
-_PREVIOUS = tuple(
+_IDENTITY = r"""        if name=="same_object":
+            return lambda left,right:left is right
+        if name=="different_object":
+            return lambda left,right:left is not right
+"""
+OBSERVE = _PRELUDE + _IDENTITY + _ITEMS + _MAPPING + _EXTENDED + _BODY + _LOOP
+_PREVIOUS = (_PRELUDE + _ITEMS + _MAPPING + _EXTENDED + _BODY + _LOOP,) + tuple(
     _PRELUDE + lookup + _BODY + _LEGACY_LOOP
     for lookup in (_MAPPING + _EXTENDED, _EXTENDED, _BASIC)
 )
@@ -186,6 +191,8 @@ def check_target(target, names, modules):
         "delitem",
         "type_name",
         "hashable",
+        "same_object",
+        "different_object",
     ):
         return
     module = target.rsplit(".", 1)[0]
@@ -212,6 +219,22 @@ class Scenario(Strict):
     def contract(self):
         if len([s for s in self.steps if not s.store]) != len(self.expected):
             raise ValueError("one expected result per observation")
+        outputs = iter(self.expected)
+        for step in self.steps:
+            expected = None if step.store else next(outputs)
+            if step.target not in ("same_object", "different_object"):
+                continue
+            if (
+                step.kwargs
+                or len(step.args) != 2
+                or any(
+                    not isinstance(arg, dict) or set(arg) != {"$ref"}
+                    for arg in step.args
+                )
+            ):
+                raise ValueError("对象身份只能比较两个已保存的引用")
+            if expected is not None and type(expected.get("value")) is not bool:
+                raise ValueError("对象身份的预期必须为布尔值")
         for value in self.expected:
             if set(value) == {"value"}:
                 continue
@@ -318,7 +341,11 @@ def public_script(plan, observer=OBSERVE):
 def driver_for(plan, script, archived):
     if script == public_script(plan):
         return DRIVER
-    if archived:
+    if archived and not any(
+        step.target in ("same_object", "different_object")
+        for case in plan.criteria
+        for step in case.steps
+    ):
         for observer in _PREVIOUS:
             if script in (
                 public_script(plan, observer),

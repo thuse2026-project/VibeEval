@@ -1405,7 +1405,7 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
     )
 
 
-SCENARIO = """每条检查写成 {"key":"小写英文或下划线","name":"简洁名称","steps":[{"target":"模块名.构造器","args":[],"store":"x"},{"target":"$x.方法名","args":[1],"expect":{"value":2}}]}。每一步二选一：store 为唯一的英文变量名（中间对象，不检查），或 expect 为 {"value":实际返回的JSON值} 或 {"raised":"异常类名"}（观测结果，不赋值）。每个用例至少一步带 expect，最后一步应有 expect。不得另写 expected 数组。可以有 args 数组与 kwargs 对象，用 {"$ref":"x"} 引用已保存对象，{"$symbol":"模块.类名"} 传入类。只能调仓库内 Python 模块的函数或构造器、已存实例的公开方法（$实例.方法，恰好一个点，不允许多级属性、下划线开头、链式表达式或访问类属性）、len、list、tuple、dict、getitem(值,下标)、setitem(对象,下标,值)、delitem(对象,下标)、type_name(值) 返回 Python 类型短名、hashable(值) 返回布尔。无其他操作。"""
+SCENARIO = """每条检查写成 {"key":"小写英文或下划线","name":"简洁名称","steps":[{"target":"模块名.构造器","args":[],"store":"x"},{"target":"$x.方法名","args":[1],"expect":{"value":2}}]}。每一步二选一：store 为唯一的英文变量名（中间对象，不检查），或 expect 为 {"value":实际返回的JSON值} 或 {"raised":"异常类名"}（观测结果，不赋值）。每个用例至少一步带 expect，最后一步应有 expect。不得另写 expected 数组。可以有 args 数组与 kwargs 对象，用 {"$ref":"x"} 引用已保存对象，{"$symbol":"模块.类名"} 传入类。只能调仓库内 Python 模块的函数或构造器、已存实例的公开方法（$实例.方法，恰好一个点，不允许多级属性、下划线开头、链式表达式或访问类属性）、len、list、tuple、dict、getitem(值,下标)、setitem(对象,下标,值)、delitem(对象,下标)、type_name(值) 返回 Python 类型短名、hashable(值) 返回布尔、same_object 和 different_object 各接收两个已存引用，返回两者是否为同一对象或不同对象的布尔值。无其他操作。"""
 
 
 MAPPING_CALLS = (
@@ -1428,6 +1428,8 @@ def check_calls(case, files):
         "delitem": 2,
         "type_name": 1,
         "hashable": 1,
+        "same_object": 2,
+        "different_object": 2,
     }
     constructors = {"dict", "list", "tuple"}
     for s in case.steps:
@@ -1758,6 +1760,9 @@ def operations(case, label=None, *, observed=None):
             expr = f"type({args[0]}).__name__"
         elif call == "hashable" and len(args) == 1:
             expr = f"can_hash_without_TypeError({args[0]})"
+        elif call in ("same_object", "different_object") and len(args) == 2:
+            op = "is" if call == "same_object" else "is not"
+            expr = f"{args[0]} {op} {args[1]}"
         if step.store:
             annotation = (
                 f"  # 该变量的观测值 {known[step.store]!r}"
