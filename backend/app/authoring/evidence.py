@@ -64,7 +64,7 @@ def reads(proof):
     return ["solve", *sorted(k for k in proof if audit_role(k))]
 
 
-def separate(data, behavior, proof, final):
+def separate(data, behavior, proof, final, *, interrupted=None):
     sessions = [
         data["author_receipt"]["session_hash"],
         data["preliminary"]["receipt"]["session_hash"],
@@ -80,6 +80,11 @@ def separate(data, behavior, proof, final):
         ),
         *(proof[k]["receipt"]["session_hash"] for k in reads(proof)),
         *([final["session_hash"]] if final else []),
+        *(
+            [digest([interrupted["scope"], interrupted["session"]])]
+            if interrupted
+            else []
+        ),
     ]
     if (
         not all(sessions)
@@ -237,7 +242,10 @@ def partial_objections(agent, doc, key, packet):
                     dict(packet, questions={name: sheet}), {name: checked}
                 )
                 if sources.safe_material(objections):
-                    blocked.update(objections)
+                    for label, reasons in objections.items():
+                        blocked[label] = list(
+                            dict.fromkeys(blocked.get(label, []) + reasons)
+                        )
             except (KeyError, IndexError, ValueError, AttributeError, TypeError):
                 continue
     return blocked
@@ -343,6 +351,13 @@ def inspect(agent, doc, behavior, packet):
             ):
                 raise
             blocked = partial_objections(agent, doc, key, group)
+            separate(
+                data,
+                behavior,
+                proof,
+                None,
+                interrupted=agent.journal[key] if blocked else None,
+            )
             for name, earlier in groups.items():
                 if name in proof:
                     blocked.update(facts.objections(earlier, proof[name]["result"]))

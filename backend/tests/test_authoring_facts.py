@@ -1112,6 +1112,24 @@ class QuestionEvidenceTest(unittest.TestCase):
             return evidence.partial_objections(reviewer, doc, key, packet)
 
         self.assertEqual(set(recover()), {"q2"})
+        row["q2"]["issues"] = {"m1": "另有判分事实与题目要求不符"}
+        reviewer.journal[key + "_repair"] = {**turn, "result": json.dumps(row)}
+        self.assertEqual(
+            len(evidence.partial_objections(reviewer, doc, key, packet)["q2"]), 2
+        )
+        reviewer.journal[key + "_repair"]["session"] = "another"
+        self.assertEqual(evidence.partial_objections(reviewer, doc, key, packet), {})
+        author = dict(
+            author_receipt={"session_hash": digest([turn["scope"], turn["session"]])},
+            preliminary={"receipt": {"session_hash": "first"}},
+            plan_receipt={"session_hash": "planner"},
+        )
+        proof = {"solve": {"receipt": {"session_hash": "solver"}}}
+        with self.assertRaises(RunError):
+            evidence.separate(author, behavior, proof, None, interrupted=turn)
+        evidence.separate(
+            author, behavior, proof, None, interrupted={**turn, "session": "other"}
+        )
         self.assertEqual(recover(tools=tools[:2]), {})
         self.assertEqual(recover(request="stale"), {})
         self.assertEqual(recover(role="author"), {})
