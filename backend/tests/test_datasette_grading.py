@@ -1,13 +1,15 @@
 import hashlib
+import importlib.util
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from fastapi import HTTPException
 
 from app.admin.stage_evaluation import atomic_record, records, total_score
-from app.grading.datasette import load_rule, trusted_tests
+from app.grading.datasette import _start_worker, load_rule, trusted_tests
 
 SOURCE = """
 import tempfile,unittest
@@ -36,6 +38,51 @@ class FakeChannel:
 
 
 class GradingTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("requests"), "Docker HTTP client")
+    def test_lost_start_ack_only_recovers_the_same_running_container(self):
+        from requests.exceptions import ReadTimeout
+
+        for failure in [
+            None,
+            "Paused",
+            "Restarting",
+            "Dead",
+            "Error",
+            "changed",
+            "created",
+        ]:
+            with self.subTest(failure=failure):
+                container = Mock(id="original")
+                container.start.side_effect = ReadTimeout("unknown start outcome")
+                state = dict(Status="running", Running=True)
+                if failure == "created":
+                    state.update(Status="created", Running=False)
+                elif failure:
+                    state[failure] = True
+
+                def reload():
+                    if failure == "changed":
+                        container.id = "other"
+                    container.attrs = {"State": state}
+
+                container.reload.side_effect = reload
+                if failure:
+                    with self.assertRaises(ReadTimeout):
+                        _start_worker(container)
+                else:
+                    _start_worker(container)
+                container.start.assert_called_once_with()
+                container.reload.assert_called_once_with()
+
+        container = Mock(id="already-running")
+        _start_worker(container)
+        container.start.assert_called_once_with()
+        container.reload.assert_not_called()
+        container.start.side_effect = RuntimeError("startup failed")
+        with self.assertRaises(RuntimeError):
+            _start_worker(container)
+        container.reload.assert_not_called()
+
     def rule(self):
         return {
             "criteria": [
