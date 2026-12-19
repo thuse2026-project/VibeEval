@@ -153,6 +153,15 @@ examples 直接提交操作数组，如 "examples":[{"call":"模块.函数('示�
 
 
 def change_question(data, files, number, old, patch):
+    if isinstance(patch, dict) and "weights" in patch:
+        decision = data.get("decision") or {}
+        if (
+            set(patch) != {"weights"}
+            or not decision.get("marks_only")
+            or decision.get("question") != number
+        ):
+            raise ValueError("仅在单问调分时单独提交 weights。")
+        patch = {"marks": prompts.weighted_marks(old["marks"], patch["weights"])}
     if (
         isinstance(patch, dict)
         and "checks" in patch

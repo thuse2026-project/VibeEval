@@ -95,6 +95,11 @@ export function FactReview({ proof, content, index, select }: {
         return <details key={m.key} className="studio-fact">
           <summary>{m.points} 分 · {m.anchor.split('\x60').map((s, i) => i % 2 ? <code key={i}>{s}</code> : s)}</summary>
           <Text value={related.basis} />
+          {related.conditions?.map((clause, i) => <div key={i} className="studio-excerpt">
+            <small>附加判分条件</small><Text value={clause.text} />
+            <small>审核依据</small><Text value={clause.basis} />
+            <small>对应的参考答案</small><Text value={clause.reference} />
+          </div>)}
           <small>{related.refs.map(ref => doc.sources[ref].path + ' L' + doc.sources[ref].start + '–' + doc.sources[ref].end).join(' · ')}</small>
           <dl>{related.items.map(id => <Excerpt key={id} id={id} sheet={sheet} />)}</dl>
         </details>;

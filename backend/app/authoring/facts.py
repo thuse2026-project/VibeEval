@@ -37,6 +37,7 @@ class Assessment(Strict):
     verdict: Literal["一致", "独立解有误", "需修订"]
     basis: str = Field(min_length=8, max_length=900)
     marks: dict[str, Link] = Field(default_factory=dict)
+    conditions: dict[str, str] | None = None
     issues: dict[str, Detail] = Field(default_factory=dict)
     resolution: str | None = Field(None, min_length=12, max_length=600)
 
@@ -114,6 +115,31 @@ def fragments(text, prefix):
     # rule names or language syntax. Quoted spans still refer to the full draft.
     parts = [v.strip() for v in re.split(r"(?<=。)|\n+", text) if v.strip()]
     return {f"{prefix}{i}": s for i, s in enumerate(parts, 1)}
+
+
+def extra_conditions(q):
+    """Make each additional grading clause independently reviewable.
+
+    Do not split decimal points or inline code. The original mark, including
+    punctuation, is always available alongside these excerpts.
+    """
+    result = {}
+    for i, mark in enumerate(q.marks, 1):
+        start = 0
+        parts = []
+        for match in re.finditer(
+            r"\x60[^\x60\n]*\x60|[。；;\n]+|\.(?=\s)", mark.anchor
+        ):
+            if match[0].startswith("\x60"):
+                continue
+            if part := mark.anchor[start : match.start()].strip():
+                parts.append(part)
+            start = match.end()
+        if tail := mark.anchor[start:].strip():
+            parts.append(tail)
+        for part in parts[1:]:
+            result[f"c{len(result)+1}"] = dict(mark=f"m{i}", text=part)
+    return result
 
 
 def sample_parts(q):
@@ -202,6 +228,8 @@ def facts(doc, behavior, answers, replies=None):
             },
             sources={s: doc.sources[s].model_dump() for m in q.marks for s in m.refs},
         )
+        if conditions := extra_conditions(q):
+            packet["questions"][key]["conditions"] = conditions
         if replies and key in replies.get("retained", {}):
             reply = replies["retained"][key]
             sheet = packet["questions"][key]
@@ -289,6 +317,10 @@ def answer_form(packet):
             field["resolution"] = "逐项裁决争议"
         for number in question["marks"]:
             field[number] = "本项源码事实"
+        for number, clause in question.get("conditions", {}).items():
+            field[number] = (
+                f"r编号（该 r 的值必须含 {clause['mark']}） 空格 该附加条件与题面和参考答案相容的依据"
+            )
         for number in question["required_items"]:
             field[number] = "关联的评分点编号"
         form[key] = field
@@ -309,6 +341,12 @@ def expanded(value):
     """Expand compact links without assigning a criterion or dropping any keys."""
     if not isinstance(value, dict):
         return value
+    clauses = [key for key in value if re.fullmatch(r"c[1-9][0-9]*", key)]
+    if clauses:
+        if "conditions" in value:
+            raise ValueError("同问不能同时提交两套附加条件核对")
+        value = dict(value)
+        value["conditions"] = {key: value.pop(key) for key in clauses}
     marks = [key for key in value if re.fullmatch(r"m[1-9][0-9]*", key)]
     items = [key for key in value if re.fullmatch(r"[rso][1-9][0-9]*", key)]
     if not marks and not items:
@@ -335,6 +373,12 @@ def expanded(value):
 
 
 def audit_prompt(packet):
+    conditions = ""
+    if any(q.get("conditions") for q in packet["questions"].values()):
+        conditions = """
+conditions 是各评分点首句之后的附加条件，每个 c 要单独核对。先检查题面是否要求、考官是否排除、参考是否允许等价作答、完整试答能否满足。源码事实正确不能证明应当给分或扣分。额外前提、扣分条款与这些材料不相容或缺少依据时，必须退回，在 issues 中用 c 编号指出冲突原句。
+通过时每个 c 的值写成一个字符串，先写对应评分点关联的一个 r 编号，空格后用至少 8 个字说明该条具体条件为何合理。反向核对所引 r 的值也包含该 c 对应的 m 编号；若一句支持多个评分点，列全所有相关 m。退回的小问省略 c。
+"""
     probe = (
         "本组只核对所列小问，不提交 probe。"
         if not wants_probe(packet)
@@ -356,6 +400,7 @@ o 是平台实际运行的输出，按 calls.prints 顺序对应。输出相同�
 每问的 verdict 只能是 一致、独立解有误、需修订 三者之一。按末尾的本组模板逐格填写，不合并小问。无误时每个 m 填一条支持该评分点的具体源码事实。逐句确认每条 r、s、o 是否正确，填与它相关的 m 编号字符串，如 "m1" 或 "m1 m2"。每个 m 必须至少获得一个 r 和一个 s 的支持。每个 r、s、o 都须填写，包括等价解释和给分边界，一句涉及多个评分点就填多个编号。不能引用其他小问。basis 一句简明事实。
 退回时格式为 {"verdict":"需修订","basis":"与独立解对照的事实","issues":{"r1":"所引源码行、条件或实测为何否定此句及需修改处"}}。issues 键为有问题的 r、s、o、m 编号，或 first、title、body、controls。不能把独立解或旧版本的错误当作本稿错误。退回时可省略 marks。
 """
+        + conditions
         + probe
         + """
 本组仅审核以下编号，保留原编号。只交单一 JSON 对象，不要重复输入材料，禁止解释前缀、思考过程和代码围栏。
@@ -375,6 +420,7 @@ def review_targets(q):
         **q["reference"],
         **{k: v["text"] for k, v in q["sample"].items()},
         **{k: v["anchor"] for k, v in q["marks"].items()},
+        **{k: v["text"] for k, v in q.get("conditions", {}).items()},
         **{k: prompts.json_text(v) for k, v in q["observations"].items()},
     }
 
@@ -463,6 +509,7 @@ def check_question(sheet, value, coding):
         # A negative finding is never silently lost to a contradictory label.
         assessed.verdict = "需修订"
         assessed.marks = {}
+        assessed.conditions = None
         return assessed.model_dump(exclude_none=True)
     seen = set()
     required = (
@@ -481,6 +528,20 @@ def check_question(sheet, value, coding):
         seen.update(items)
     if seen != required:
         raise Unlinked(required - seen)
+    conditions = sheet.get("conditions", {})
+    if set(assessed.conditions or {}) != set(conditions):
+        raise ValueError(
+            "逐项检查附加判分条件，须与本问 c 编号完全一致：" + "、".join(conditions)
+        )
+    for key, claim in conditions.items():
+        mark = claim["mark"]
+        link = re.fullmatch(
+            r"(r[1-9][0-9]*)\s+(\S.{7,599})", assessed.conditions[key].strip(), re.S
+        )
+        if not link or link[1] not in assessed.marks[mark].items:
+            raise ValueError(
+                f"{key} 应写 {mark} 已关联的一个 r 编号和至少 8 字的具体说明，条件没有依据时应退回。"
+            )
     return assessed.model_dump(exclude_none=True)
 
 
@@ -657,6 +718,16 @@ def summarize(doc, packet, answers, audit):
                 marks[mark.key] = dict(
                     **assessment["marks"][mid], refs=mark.refs, points=mark.points
                 )
+                for cid, claim in sheet.get("conditions", {}).items():
+                    if claim["mark"] == mid:
+                        rid, basis = assessment["conditions"][cid].split(None, 1)
+                        marks[mark.key].setdefault("conditions", []).append(
+                            dict(
+                                text=claim["text"],
+                                basis=basis,
+                                reference=sheet["reference"][rid],
+                            )
+                        )
         summary[key] = dict(
             independent=answers[key],
             verdict=assessment["verdict"],

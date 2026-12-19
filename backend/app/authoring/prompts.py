@@ -258,9 +258,13 @@ def _review_literals(raw, decode):
             return False
         mark = r"m[1-9][0-9]*"
         if len(path) == 2:
-            return path[1] in ("basis", "resolution") or re.fullmatch(mark, path[1])
+            return path[1] in ("basis", "resolution") or re.fullmatch(
+                r"[mc][1-9][0-9]*", path[1]
+            )
         if len(path) == 3 and path[1] == "issues":
-            return re.fullmatch(r"[msro][1-9][0-9]*|first|title|body|controls", path[2])
+            return re.fullmatch(
+                r"[cmsro][1-9][0-9]*|first|title|body|controls", path[2]
+            )
         return (
             len(path) == 4
             and path[1] in ("marks", "add")
@@ -648,7 +652,32 @@ def draft_sources(data, files, row):
     return found
 
 
+def weighted_marks(old, allocation):
+    """Resolve explicit allocations by ID, never infer meaning from array order."""
+    if not isinstance(allocation, dict) or set(allocation) != {m["key"] for m in old}:
+        raise ValueError(
+            "weights 只接受本问所有原评分键及对应整数分值，不能更名或省略。"
+        )
+    total = sum(m["points"] for m in old)
+    if (
+        any(type(n) is not int or n < 1 for n in allocation.values())
+        or sum(allocation.values()) != total
+    ):
+        raise ValueError(f"各项分值须为正整数，合计 {total} 分。")
+    return [{**m, "points": allocation[m["key"]]} for m in old]
+
+
 def material(data, files, reference, question, result, *, controls=None, observed=None):
+    if question and "weights" in result:
+        decision = data.get("decision") or {}
+        if (
+            set(result) != {"weights"}
+            or not decision.get("marks_only")
+            or decision.get("question") != question
+        ):
+            raise ValueError("仅在单问调分时单独提交 weights，不要混入其他变更。")
+        previous = data["document"]["questions"][question - 1]
+        result = {"marks": weighted_marks(previous["marks"], result["weights"])}
     if question and "use_observed" in result:
         if result.pop("use_observed") is not True or not observed or "checks" in result:
             raise ValueError(
@@ -795,6 +824,16 @@ def finish(data, files, doc, variants):
         n = decision["question"] - 1
         original = data["document"]["questions"][n]
         current = doc.questions[n].model_dump(mode="json")
+        if constraints.weights_only(decision.get("text", "")):
+            # Compare the merged result too, including subsequent auto-repairs
+            # and legacy full-table proposals. A rewrite cannot escape scope.
+            expected = weighted_marks(
+                original["marks"], {m["key"]: m["points"] for m in current["marks"]}
+            )
+            if current != {**original, "marks": expected}:
+                raise ValueError(
+                    "考官只要求调整分值。请单独提交 weights，不能改动原评分条件、顺序、引用或答案。"
+                )
         if any(
             current.get(k) != original.get(k)
             for k in current.keys() - {"marks", "reference"}
@@ -1733,12 +1772,27 @@ def draft_prompt(
         packet["previous"] = dict(
             sources=previous["sources"], question=previous["questions"][question - 1]
         )
+        allocation = (
+            '若只需重分配分数，请直接返回 {"weights":{"原评分键":整数分值}}。'
+            "每个原评分键恰好出现一次，按条件对应，不写其他字段。原评分条件、证据、答案及次序会原样保留。"
+        )
+        if constraints.weights_only(data["decision"].get("text", "")):
+            return (
+                header("主命题 Agent，按考官要求仅调整分值")
+                + read_manifest(data, previous=True)
+                + f"仅调整第 {question} 问的分值，总分不变。不允许改动任何判分条件。"
+                + allocation
+                + "\n"
+                + json_text(packet)
+            )
         return (
             header("主命题 Agent，修订已授权的评分点")
             + read_manifest(data, previous=True)
             + f"仅修订第 {question} 问的评分。保留原考点、其他评分点的含义及本问总分。"
-            + '返回 {"marks":[{"key":"原评分键","points":正整数,"anchor":"具体可独立给分的标准","refs":["原依据编号"]}]}。'
+            + allocation
+            + '确需改判分条件时才改用 {"marks":[{"key":"原评分键","points":正整数,"anchor":"具体可独立给分的标准","refs":["原依据编号"]}]}。'
             + "marks 为本问完整评分表。确需同步时才返回 reference 完整原参考答案与修订的评分说明。"
+            + "不要把各项分数重复写进判分文字。保留允许的等价表述，不可自行加入额外前提、强制术语或一票否决条件。"
             + MARK_INDEPENDENCE
             + "不要修改题面、试考作答或检查。需要补充源码依据时另加 sources，限本问引用的 r 前缀新编号。"
             + NEW_CITATION

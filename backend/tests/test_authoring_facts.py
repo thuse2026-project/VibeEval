@@ -384,6 +384,47 @@ class QuestionEvidenceTest(unittest.TestCase):
         )
         self.assertNotIn("marks", compact["q2"])
 
+    def test_secondary_grading_conditions_need_their_own_support(self):
+        doc, behavior, answers, _, reply = material()
+        doc.questions[1].marks[
+            0
+        ].anchor = "算出 3.5 或说明 `x; y`。可用等价说明；必须使用原术语。"
+        grid = facts.facts(doc, behavior, answers)
+        sheet = grid["questions"]["q2"]
+        self.assertEqual(
+            sheet["conditions"],
+            {
+                "c1": dict(mark="m1", text="可用等价说明"),
+                "c2": dict(mark="m1", text="必须使用原术语"),
+            },
+        )
+        self.assertIn("c2", json.loads(facts.answer_form(grid))["q2"])
+        with self.assertRaisesRegex(ValueError, "附加判分条件"):
+            facts.assessments(doc, grid, reply)
+        reply["q2"].update(
+            c1="r1 源码与题面都只要求说明计算依据", c2="r99 没有这段原文不能冒充依据"
+        )
+        with self.assertRaisesRegex(ValueError, "c2"):
+            facts.assessments(doc, grid, reply)
+        rejected = copy.deepcopy(reply)
+        rejected["q2"] = dict(
+            verdict="需修订",
+            basis="附加条件与题面允许等价表达矛盾",
+            issues={"c2": "考官没有要求使用特定术语"},
+        )
+        blocked = facts.assessments(doc, grid, rejected)
+        self.assertIn("必须使用原术语", facts.objections(grid, blocked)["q2"][0])
+        doc.questions[1].marks[0].anchor = "说明偏移量。可用等价说明。"
+        grid = facts.facts(doc, behavior, answers)
+        del reply["q2"]["c2"]
+        result = facts.assessments(doc, grid, reply)
+        self.assertEqual(facts.assessments(doc, grid, result), result)
+        detail = facts.summarize(doc, grid, answers, result)["q2"]["marks"]["result"][
+            "conditions"
+        ][0]
+        self.assertEqual(detail["reference"], doc.questions[1].reference)
+        self.assertEqual(detail["text"], "可用等价说明")
+
     def test_rejection_has_precise_targets_and_no_positive_receipt(self):
         doc, _, _, grid, review = material()
         review["q3"]["issues"] = {"r1": "与第 4 问类似，此处的解释缺少加法步骤。"}

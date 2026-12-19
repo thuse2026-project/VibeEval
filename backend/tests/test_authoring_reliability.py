@@ -689,6 +689,93 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "本次只改评分点"):
             revisions.apply(self.data, self.files, {"q2": {"body": "新题面"}}, 2)
 
+    def test_prediction_reuse_requires_the_exact_approved_grading_parent(self):
+        prior = dict(self.data, skill="kit", scope={"files": ["maths.py"]})
+        approved = deepcopy(prior)
+        approved["decision"].update(marks_only=True, question=2)
+        changed = deepcopy(approved)
+        changed["document"]["questions"][1]["marks"][0]["anchor"] = "给出更新后的结论"
+        self.assertTrue(agent.same_grading_inputs(prior, approved, changed))
+        for mutation in (
+            "body",
+            "expected",
+            "question",
+            "source",
+            "sibling",
+            "permission",
+            "skill",
+        ):
+            value = deepcopy(changed)
+            questions = value["document"]["questions"]
+            if mutation == "body":
+                questions[1]["body"] = "另一情形"
+            elif mutation == "expected":
+                questions[1]["checks"][0]["expected"] = [dict(value=7)]
+            elif mutation == "question":
+                value["decision"]["question"] = 3
+            elif mutation == "source":
+                value["scope"]["files"].append("secret.py")
+            elif mutation == "sibling":
+                questions[0]["reference"] = "偷换解释"
+            elif mutation == "permission":
+                value["decision"]["marks_only"] = False
+            else:
+                value["skill"] = "other"
+            with self.subTest(mutation=mutation):
+                self.assertFalse(agent.same_grading_inputs(prior, approved, value))
+        approved["document"]["title"] = "另一个版本"
+        self.assertFalse(agent.same_grading_inputs(prior, approved, changed))
+
+    def test_weight_allocation_keeps_the_existing_grading_contract(self):
+        from app.authoring import constraints
+
+        decision = self.data["decision"]
+        decision.update(
+            marks_only=True,
+            question=2,
+            amend=True,
+            text="仅调整第 2 问的分值。理由 12 分，结果 8 分。",
+        )
+        self.assertTrue(constraints.weights_only(decision["text"]))
+        self.assertTrue(constraints.weights_only("第二问只调权重"))
+        self.assertFalse(constraints.weights_only("只修改第 2 问的评分标准"))
+        self.assertFalse(constraints.weights_only("不只调整分值，还要改题面"))
+        self.assertFalse(constraints.weights_only("只调第 3 问的分值和判分方式"))
+        old = self.data["document"]["questions"][1]
+        old["marks"][0].update(points=10, anchor="能写出计算结果")
+        old["marks"].append(
+            {**old["marks"][0], "key": "why", "anchor": "说明为什么递增"}
+        )
+        change = dict(weights=dict(why=12, result=8))
+        doc, _ = prompts.material(self.data, self.files, {}, 2, change)
+        expected = {
+            **old,
+            "marks": [
+                {**old["marks"][0], "points": 8},
+                {**old["marks"][1], "points": 12},
+            ],
+        }
+        self.assertEqual(doc["questions"][1], expected)
+        automatic, _ = revisions.apply(self.data, self.files, {"q2": change}, 2)
+        self.assertEqual(automatic, doc)
+        rewritten = deepcopy(expected["marks"])
+        rewritten[1]["anchor"] = "另加一个额外要求"
+        for proposal in [
+            dict(weights=dict(why=12)),
+            dict(weights=dict(why=12, other=8)),
+            dict(weights=dict(why=19, result=True)),
+            dict(weights=dict(why=12, result=9)),
+            dict(weights=dict(why=8, result=12), reference="静默改答案"),
+            dict(marks=rewritten),
+            dict(marks=list(reversed(expected["marks"]))),
+        ]:
+            with self.subTest(proposal=proposal), self.assertRaises(ValueError):
+                prompts.material(self.data, self.files, {}, 2, proposal)
+        with self.assertRaises(ValueError):
+            revisions.apply(self.data, self.files, {"q2": dict(marks=rewritten)}, 2)
+        with self.assertRaises(ValueError):
+            prompts.material(self.data, self.files, {}, 3, change)
+
     def test_editorial_patches_preserve_checked_examples_and_unchanged_siblings(self):
         data = self.data
         data.update(scope={"revision": 1}, skill="kit")

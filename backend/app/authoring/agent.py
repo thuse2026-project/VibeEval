@@ -173,6 +173,7 @@ def inputs(lease):
                 parent = prior.checkpoint.get("resumed_from")
                 if not parent:
                     break
+        grading_parent = None
         if lease.action == "validate":
             previous = db.scalar(
                 records.recent_runs(lease.task)
@@ -189,6 +190,23 @@ def inputs(lease):
                 # Validation reconstructs and compares the exact prompts, model,
                 # source, skill, read receipts and typed outputs before reuse.
                 cached = previous.checkpoint
+                decision = data.get("decision") or {}
+                if (
+                    previous.status == "done"
+                    and previous.revision == lease.revision - 2
+                    and decision.get("marks_only")
+                    and decision.get("approved_revision") == lease.revision - 1
+                    and checkpoint.get("cycle") == 1
+                    and cached.get("blind")
+                ):
+                    # An examiner edit creates two revisions. The intermediate
+                    # approval must still hold the exact previously read draft.
+                    prior = records.get_snapshot(db, draft, previous.revision)
+                    approved = records.get_snapshot(db, draft, lease.revision - 1)
+                    if digest(prior) == previous.digest and same_grading_inputs(
+                        prior, approved, data
+                    ):
+                        grading_parent = previous
                 group = previous.step.partition("_repair")[0]
                 if (
                     checkpoint.get("resumed_from") == previous.id
@@ -230,6 +248,8 @@ def inputs(lease):
                 )
                 .limit(1)
             )
+            if not previous and grading_parent:
+                previous = grading_parent
             if (
                 not previous
                 and (checkpoint.get("cycle") or 0) > 1
@@ -286,10 +306,12 @@ def inputs(lease):
                 # An automatic editorial child has already passed the exact
                 # check/decision/source comparison above. Replay still needs
                 # the same prompt, image and model and two new measurements.
-                editorial = (
-                    previous.status == "done"
-                    and previous.revision == lease.revision - 1
-                    and (checkpoint.get("cycle") or 0) > 1
+                editorial = previous.status == "done" and (
+                    previous is grading_parent
+                    or (
+                        previous.revision == lease.revision - 1
+                        and (checkpoint.get("cycle") or 0) > 1
+                    )
                 )
                 if (
                     editorial
@@ -360,6 +382,41 @@ def same_prediction_inputs(prior, data):
         and any(checks(data))
         and digest(checks(prior)) == digest(checks(data))
     )
+
+
+def same_grading_inputs(prior, approved, current):
+    """Limit cross-decision prediction reuse to one private grading edit."""
+    decision = current.get("decision") or {}
+    index = decision.get("question")
+    if (
+        not decision.get("marks_only")
+        or type(index) is not int
+        or not same_prediction_inputs(approved, current)
+    ):
+        return False
+    keys = (
+        "document",
+        "kind",
+        "skill",
+        "scope",
+        "proposal",
+        "goal",
+        "original",
+        "variants",
+        "author_receipt",
+    )
+    if any(digest(prior.get(k)) != digest(approved.get(k)) for k in keys):
+        return False
+    doc = deepcopy(prior["document"])
+    edited = current["document"]
+    if not 1 <= index <= len(doc["questions"]):
+        return False
+    # No other text or metadata can change except the derived rubric index.
+    for field in ("marks", "reference"):
+        doc["questions"][index - 1][field] = edited["questions"][index - 1][field]
+    if doc.get("kind") == "repository_understanding" and "U3" in doc["fields"]:
+        doc["fields"]["U3"] = edited["fields"]["U3"]
+    return digest(doc) == digest(edited)
 
 
 def tool_name(action, target, files):

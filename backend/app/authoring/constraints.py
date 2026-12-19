@@ -66,7 +66,18 @@ def discussion_target(message):
 
 def marks_only(message):
     """A grading-only request must not cause an example redesign."""
-    return bool(re.search(_LIMIT + "(?:" + _QUESTION + r"\s*)?" + _MARKS, message))
+    return weights_only(message) or bool(
+        re.search(_LIMIT + "(?:" + _QUESTION + r"\s*)?" + _MARKS, message)
+    )
+
+
+def weights_only(message):
+    """An explicit allocation-only edit freezes all grading conditions."""
+    weight = r"(?:的)?(?:评分点的?)?(?:分值|分数分配|分配比例|权重)(?!与|和|及|、)"
+    return bool(
+        re.search(_LIMIT + "(?:" + _QUESTION + r"\s*)?" + weight, message)
+        or re.search(_QUESTION + r"\s*" + _LIMIT + weight, message)
+    )
 
 
 def directions(data):

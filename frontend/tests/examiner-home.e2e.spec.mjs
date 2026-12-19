@@ -463,7 +463,8 @@ test('new studio keeps a certified version during discussion and scopes any acce
       ...(i === 1 && { dispute: { objections: ['怀疑选取了末项'], response: { basis: '索引为零', refs: ['s1'] } },
         resolution: '再次查阅实现，实际选中首项。' }),
       verdict: '一致', basis: '逐项结论' + i, reference: { r1: q.reference }, sample: { s1: '样例回答' + i },
-      observations: {}, marks: { x: { points: 20, items: ['r1', 's1'], basis: '可核对的返回值', refs: ['s1'] } },
+      observations: {}, marks: { x: { points: 20, items: ['r1', 's1'], basis: '可核对的返回值', refs: ['s1'],
+        conditions: [{ text: '可用等价说明', basis: '回答允许直接写下标', reference: '按位置给出说明' }] } },
     }])),
     contrast: { question: 'q2', anchor: '说明返回值如何得到', before: '取首项', equivalent: '取第一项', mistake: '取最后一项', basis: '检查顺序' },
   };
@@ -510,6 +511,7 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await page.locator('.studio-fact > summary').click();
   await expect(page.locator('.studio-fact > summary code')).toHaveText('value');
   await expect(page.getByText('样例回答1', { exact: true })).toBeVisible();
+  await expect(page.getByText('回答允许直接写下标', { exact: true })).toBeVisible();
   await page.getByText('对照三种表述', { exact: true }).click();
   await expect(page.getByText('下标零取首项')).toBeVisible();
   await page.getByText('其他评分点也发生变化 · 1 处').click();
@@ -517,6 +519,7 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(page.getByText('取最后一项', { exact: true })).toBeVisible();
   await button('考生预览').click();
   await expect(trace).toHaveCount(0);
+  await expect(page.getByText('回答允许直接写下标', { exact: true })).toHaveCount(0);
   await expect(page.getByText('取最后一项', { exact: true })).toHaveCount(0);
   await expect(page.getByText('下标零取首项')).toHaveCount(0);
   await expect(page.getByText(/其他评分点也发生变化/)).toHaveCount(0);

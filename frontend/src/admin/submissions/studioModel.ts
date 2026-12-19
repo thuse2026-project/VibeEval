@@ -60,7 +60,8 @@ export type QuestionEvidence = {
   independent: { answer: string; gap: string; evidence: Line };
   verdict: '一致' | '独立解有误' | '需修订'; basis: string;
   dispute?: { objections: string[]; response: { basis: string; refs: string[] } }; resolution?: string;
-  marks: Record<string, { basis: string; items: string[]; refs: string[]; points: number }>;
+  marks: Record<string, { basis: string; items: string[]; refs: string[]; points: number;
+    conditions?: { text: string; basis: string; reference: string }[] }>;
   reference: Record<string, string>; sample: Record<string, string>;
   observations: Record<string, { case: string; position: number; actual: unknown }>;
 };
