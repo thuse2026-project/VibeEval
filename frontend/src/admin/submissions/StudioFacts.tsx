@@ -59,6 +59,7 @@ export function FactReview({ proof, content, index, select }: {
   if (!verified || !doc) return null;
   const key = 'q' + (index + 1);
   const sheet = verified.questions[key];
+  const assignment = proof.assignments?.[key];
   const part = doc.questions[index];
   if (!sheet || !part) return null;
   const { independent, marks, verdict } = sheet;
@@ -76,6 +77,11 @@ export function FactReview({ proof, content, index, select }: {
       <h4>{part.title}</h4>
       <strong>{verdict === '一致' ? '独立解与题稿相符' : verdict === '需修订' ? '审核发现需要修订的内容' : '独立解有误，已核对源码'}</strong>
       <Text value={sheet.basis} />
+      {assignment && <details>
+        <summary>题面如何落实考点</summary>
+        <small>作答要求原文</small><Text value={assignment.demand} />
+        <small>审核者对照考点和题面的说明</small><Text value={assignment.alignment} />
+      </details>}
       {!!sheet.rechecks?.length && <details>
         <summary>查看中断后重新核对的疑点 · {sheet.rechecks.length}</summary>
         {sheet.rechecks.map(({ question, answer }, i) => <div key={i}>

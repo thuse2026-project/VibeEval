@@ -77,6 +77,7 @@ export type Proof = {
     contrast?: { question: string; anchor: string; before: string; equivalent: string; mistake: string; basis: string } | null };
   trial_contrast?: { criterion: string; maximum: number } | null;
   citations?: Record<string, { citation: Line; basis: string }>;
+  assignments?: Record<string, { demand: string; alignment: string }>;
   published_at?: number; trials?: { sample: string; answers: number; total: number; objective: number | null;
     process: number | null; receipt: string; locked: boolean; rule: string; public_tests: number[]; scores?: Record<string, number> }[];
   behavior: { mode: 'static'; note: string } |

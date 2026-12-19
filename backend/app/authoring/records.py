@@ -1489,6 +1489,22 @@ def validation_issues(db, draft, snapshot):
         return []
 
 
+def assignment_evidence(evidence):
+    """Expose only the signed comparison of the task and its actual wording."""
+    result = {}
+    sheets = (evidence["public"].get("verification") or {}).get("questions", {})
+    for role, group in (evidence.get("checks") or {}).items():
+        if not re.fullmatch(r"audit[2-5]?", role):
+            continue
+        for key, assessment in group["result"].items():
+            if key not in sheets or not assessment.get("alignment"):
+                continue
+            item = dict(demand=assessment["demand"], alignment=assessment["alignment"])
+            if sources.safe_material(item):
+                result[key] = item
+    return result
+
+
 def current(db, draft):
     from app.authoring.dialogue import history
     from app.authoring.prompts import (
@@ -1570,7 +1586,8 @@ def current(db, draft):
             )
             # Preserve the original seal. Only expose the independent source
             # evidence, never relay/session metadata or a model transcript.
-            if result["proof"].get("behavior", {}).get("mode") == "observations":
+            observed = result["proof"].get("behavior", {}).get("mode") == "observations"
+            if observed or snapshot.get("review_assignment"):
                 inspected = (
                     proof
                     if proof.role == "validation"
@@ -1582,11 +1599,16 @@ def current(db, draft):
                     == proof.evidence.get("validation_hash", proof.evidence_hash)
                     and digest(inspected.evidence) == inspected.evidence_hash
                 ):
-                    result["proof"]["citations"] = (
-                        inspected.evidence.get("behavior", {})
-                        .get("blind", {})
-                        .get("citations", {})
-                    )
+                    if observed:
+                        result["proof"]["citations"] = (
+                            inspected.evidence.get("behavior", {})
+                            .get("blind", {})
+                            .get("citations", {})
+                        )
+                    if snapshot.get("review_assignment"):
+                        result["proof"]["assignments"] = assignment_evidence(
+                            inspected.evidence
+                        )
     if snapshot["document"]:
         from app.authoring.compiler import public
 

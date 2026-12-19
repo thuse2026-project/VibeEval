@@ -492,6 +492,7 @@ test('new studio keeps a certified version during discussion and scopes any acce
     }])),
     contrast: { question: 'q2', anchor: '说明返回值如何得到', before: '取首项', equivalent: '取第一项', mistake: '取最后一项', basis: '检查顺序' },
   };
+  item.proof.assignments = { q2: { demand: '写出第二次查询的结果', alignment: '输入顺序保持不变，需要考生独立推导选中了哪一项。' } };
   item.proof.review = { ...review, contrast: { basis: '下标零取首项' } };
   item.proof.trial_contrast = { criterion: 'q2.x', maximum: 20 };
   item.proof.trials = ['reference', 'equivalent', 'mistake'].map((sample, i) => ({
@@ -527,7 +528,11 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(page.getByText('对象 2（已替换）')).toBeVisible();
   await expect(page.getByText('L5 → L6 → L7')).toBeVisible();
   await expect(page.getByText('已核对 5 / 5 个评分点')).toBeVisible();
+  await expect(page.getByText('题面如何落实考点')).toHaveCount(0);
   await page.getByRole('group', { name: '选择核对的小问' }).getByRole('button', { name: '第 2 问' }).click();
+  await page.getByText('题面如何落实考点', { exact: true }).click();
+  await expect(page.getByText('写出第二次查询的结果', { exact: true })).toBeVisible();
+  await expect(page.getByText(item.proof.assignments.q2.alignment, { exact: true })).toBeVisible();
   await page.getByText('查看争议与独立复核依据', { exact: true }).click();
   for (const s of ['怀疑选取了末项', '索引为零', '再次查阅实现，实际选中首项。']) await expect(page.getByText(s, { exact: true })).toBeVisible();
   await page.getByText('只看考生材料的独立作答', { exact: true }).click();

@@ -1669,6 +1669,15 @@ class StudioTests(unittest.TestCase):
         row = self.client.get(self.q).raise_for_status().json()
         self.assertEqual(row["stage"], "review")
         self.assertTrue(row["proof"]["question_version_id"])
+        self.assertEqual(
+            set(row["proof"]["assignments"]), {f"q{i}" for i in range(1, 6)}
+        )
+        item = row["proof"]["assignments"]["q1"]
+        self.assertEqual(set(item), {"demand", "alignment"})
+        self.assertIn(
+            item["demand"], row["content"]["document"]["questions"][0]["body"]
+        )
+        self.assertNotIn("assignments", row["preview"])
         self.assertEqual(row["revision"], 4)
         self.assertIsNone(jobs.claim(self.factory))
 
