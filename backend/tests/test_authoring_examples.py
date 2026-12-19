@@ -446,6 +446,32 @@ class PreparedTests(unittest.TestCase):
         self.assertIn(original, prompts.review_prompt(data, "preliminary"))
         examples.cases(data, files, 2, dict(name="查询", lines=["shop.lookup(3) == 3"]))
 
+    def test_scoped_plan_review_distinguishes_old_material_from_the_delivery(self):
+        data = self.data
+        self.assertIn("第一阶段可以创建、编辑笔记", prompts.draft_prompt(data, None))
+        data["document"] = dict(
+            title="订单",
+            questions=[dict(title=t, body="旧稿原始内容") for t in "甲乙丙丁戊"],
+        )
+        data["decision"].update(
+            amend=True, question=2, text="只改第 2 问，改为采购场景"
+        )
+        raw = prompts.review_prompt(data, "preliminary", question=2)
+        self.assertIn("previous_question_for_reference_only", raw)
+        self.assertIn("旧稿原始内容", raw)
+        data["decision"]["suggestion"] = "用两次采购替换原订单"
+        saved = deepcopy(data)
+        raw = prompts.review_prompt(data, "preliminary", question=2)
+        for phrase in (
+            "当前尚未改稿",
+            "previous_outline",
+            "用两次采购替换原订单",
+            "只改第 2 问，改为采购场景",
+        ):
+            self.assertIn(phrase, raw)
+        self.assertNotIn("旧稿原始内容", raw)
+        self.assertEqual(data, saved)
+
     def test_scalar_inputs_must_each_be_exercised_even_for_equal_outputs(self):
         data = self.data
         files = {"text.py": "def normalize(x): return x.lower()"}

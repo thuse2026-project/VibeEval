@@ -1287,12 +1287,20 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
                 "不要再次询问是否补用例或要求现在提供实测结果。只有确需改变考官目标时才请求决定。"
             )
         elif question is not None:
-            packet["existing_draft"] = dict(
+            packet["previous_outline"] = dict(
                 title=data["document"]["title"],
                 topics=[q["title"] for q in data["document"]["questions"]],
-                question=data["document"]["questions"][question - 1]["body"],
             )
-            packet["scope_of_change"] = f"只修订第 {question} 问，保留其余问题和评分。"
+            if not decision.get("suggestion"):
+                packet["previous_question_for_reference_only"] = data["document"][
+                    "questions"
+                ][question - 1]["body"]
+            packet["scope_of_change"] = (
+                f"只修订第 {question} 问，保留其余问题和评分。当前尚未改稿。"
+                "previous_ 开头的内容仅用于定位旧稿。先核对考官原话和已确认建议，"
+                "判断能否在指定范围内依据源码完成本次修改。旧稿与新要求的差异是待完成的工作，"
+                "不能作为新稿未落实的证据。新题面、答案、评分和实测由成稿审核逐项核对。"
+            )
         else:
             packet["scope_of_change"] = (
                 "整题重写。旧测试、对照实现和旧题面均不复用。请判断修订目标和依据是否清晰、可行。"
@@ -1714,6 +1722,8 @@ measured 是固定源码真实运行的逐步观测，数组第 n 项对应输�
             + NEW_CITATION
             + """不新增证据时 sources 用 {}，所有 refs 只能用已有编号。提交前逐一检查 fields 和 marks 中引用的编号都已定义。"""
         )
+        if kind == "repository_understanding":
+            schema += "first 介绍探索任务和阅读范围。第一阶段可以创建、编辑笔记，进入独立作答后笔记才变为只读。平台已展示各阶段时长和权限，无需另写。"
         if coding:
             schema += """客观测试与对照实现已单独提交，本轮只起草题目，禁止输出 tests、edits 或 checks。镜像提供 python 而不保证有 python3 命令。公开材料写明可使用平台的“运行并记录测试”核对公开用例，禁止泄露私有用例及分值。所有公开检查也计入 70 分。C5 的分值由平台根据已验证的测试表汇总。试考流程仅运行公开测试，基线失败后写入参考实现再跑公开测试。两份试考作答必须与此证据及参考实现一致，不能声称运行过其他测试、终端命令或私有用例。"""
     return (
