@@ -942,6 +942,88 @@ class QuestionEvidenceTest(unittest.TestCase):
         self.assertEqual(read(turn, {**turn, "session": "other"}), {})
         self.assertEqual(read(turn, {**turn, "result": '{"q3":{}}'}), {})
 
+    def test_missing_reads_can_only_raise_bound_questions_for_a_fresh_auditor(self):
+        doc, behavior, answers, grid, reply = material()
+        reviewer = Mock()
+        reviewer.effort = "medium"
+        reviewer.model_for.return_value = MODEL
+        groups = facts.batches(grid, effort="medium")
+        item = groups["audit3"]
+        issue = {"r1": "加法步骤是否与题目所给输入一致？"}
+        row = {"q3": {**reply["q3"], "issues": issue}}
+        turn = dict(
+            role="audit3",
+            session="reader",
+            scope="files",
+            tools=[],
+            model=MODEL,
+            effort="medium",
+            request=digest(facts.audit_prompt(item)),
+            result=json.dumps(row),
+        )
+
+        def recover(*attempts):
+            return evidence.pending_questions(
+                reviewer,
+                doc,
+                grid,
+                dict(
+                    group="audit3",
+                    attempts=attempts,
+                    observations=behavior["results"],
+                    solve=answers,
+                ),
+            )
+
+        pending = recover(turn)
+        self.assertEqual(pending, {"q3": issue})
+        self.assertEqual(
+            recover({**turn, "result": json.dumps({"q3": reply["q3"]})}), {}
+        )
+        for change in (
+            dict(role="author"),
+            dict(model="other"),
+            dict(request="wrong"),
+            dict(effort="none"),
+            dict(result="{}"),
+        ):
+            self.assertEqual(recover({**turn, **change}), {})
+        self.assertEqual(recover(turn, {**turn, "scope": "different"}), {})
+        for invalid in (
+            {"q3": {}},
+            {"q3": {"missing": "不属于原题"}},
+            {"q3": {"r1": ""}},
+        ):
+            with self.assertRaises(ValueError):
+                evidence.with_pending(grid, invalid)
+        fresh = evidence.with_pending(grid, pending)
+        changed = facts.batches(fresh, effort="medium")
+        self.assertEqual(
+            [
+                k
+                for k in groups
+                if facts.audit_prompt(groups[k]) != facts.audit_prompt(changed[k])
+            ],
+            ["audit3"],
+        )
+        self.assertIn("check_again", facts.audit_prompt(changed["audit3"]))
+        with self.assertRaisesRegex(ValueError, "recheck"):
+            facts.assessments(doc, fresh, reply)
+        reply["q3"]["recheck"] = {"r2": "重新核对本题输入和原函数得到了相同的结果。"}
+        with self.assertRaisesRegex(ValueError, "recheck"):
+            facts.assessments(doc, fresh, reply)
+        reply["q3"]["recheck"] = {"r1": "重新核对本题输入和原函数得到了相同的结果。"}
+        with self.assertRaisesRegex(ValueError, "recheck"):
+            facts.assessments(doc, grid, reply)
+        result = facts.assessments(doc, fresh, reply)
+        summary = facts.summarize(doc, fresh, answers, result)
+        self.assertEqual(
+            summary["q3"]["rechecks"],
+            [{"question": issue["r1"], "answer": reply["q3"]["recheck"]["r1"]}],
+        )
+        rejected = facts.assessments(doc, changed["audit3"], row)
+        self.assertEqual(rejected["q3"]["verdict"], "需修订")
+
     def test_reuse_only_successful_groups_with_unchanged_inputs(self):
         doc, _, _, grid, reply = material()
         member = Mock(journal={}, source="fixed")

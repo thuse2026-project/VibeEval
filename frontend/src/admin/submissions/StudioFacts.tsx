@@ -76,6 +76,13 @@ export function FactReview({ proof, content, index, select }: {
       <h4>{part.title}</h4>
       <strong>{verdict === '一致' ? '独立解与题稿相符' : verdict === '需修订' ? '审核发现需要修订的内容' : '独立解有误，已核对源码'}</strong>
       <Text value={sheet.basis} />
+      {!!sheet.rechecks?.length && <details>
+        <summary>查看中断后重新核对的疑点 · {sheet.rechecks.length}</summary>
+        {sheet.rechecks.map(({ question, answer }, i) => <div key={i}>
+          <small>上次审核中断时尚未证实的疑点</small><Text value={question} />
+          <small>本次独立复核的依据</small><Text value={answer} />
+        </div>)}
+      </details>}
       {sheet.dispute && sheet.resolution && <details>
         <summary>查看争议与独立复核依据</summary>
         <small>先前的审核意见</small>

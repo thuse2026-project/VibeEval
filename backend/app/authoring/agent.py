@@ -208,13 +208,18 @@ def inputs(lease):
                     ):
                         grading_parent = previous
                 group = previous.step.partition("_repair")[0]
-                if (
+                resuming = (
                     checkpoint.get("resumed_from") == previous.id
                     and previous.revision == lease.revision
                     and previous.digest == lease.digest
+                    and records.resumable(previous)
+                )
+                if resuming and cached.get("pending_audit"):
+                    checkpoint.setdefault("pending_audit", cached["pending_audit"])
+                if (
+                    resuming
                     and previous.error_code == "PROPOSAL_FORMAT"
                     and audit_role(group)
-                    and records.resumable(previous)
                 ):
                     # Unsealed text can supply objections, never an approval.
                     checkpoint["interrupted_audit"] = dict(

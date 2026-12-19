@@ -1,6 +1,6 @@
 """Worker-side proof construction and re-verification before a paid trial."""
 
-from app.authoring import constraints, facts, prompts
+from app.authoring import constraints, facts, prompts, sources
 from app.authoring.agent import audit_role, effort_of, require_tools
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import EFFORTS, MODEL, MODELS, RunError, effort_suffix
@@ -95,7 +95,10 @@ def review_groups(grid, proof):
     if effort not in EFFORTS:
         raise ValueError("审核思考设置无效")
     groups = facts.batches(grid, effort=effort)
-    if set(proof) != {"solve", "grid_hash", *groups}:
+    expected = {"solve", "grid_hash", *groups}
+    if proof.get("pending_audit"):
+        expected.add("pending_audit")
+    if set(proof) != expected:
         raise ValueError("逐问审核记录不完整")
     receipts = (proof[key]["receipt"] for key in groups)
     profiles = {(r["model"], r.get("effort", "none")) for r in receipts}
@@ -147,6 +150,27 @@ def review_grid(data, doc, behavior, answers):
     return grid
 
 
+def _interrupted_session(agent, prior):
+    group = prior["group"]
+    attempts = prior["attempts"]
+    first = attempts[0]
+    if (
+        not audit_role(group)
+        or not first["session"]
+        or not first["scope"]
+        or any(
+            t["model"] != agent.model_for(group)
+            or t.get("effort", "none") != effort_of(agent)
+            or t["role"] != group
+            or t["session"] != first["session"]
+            or t["scope"] != first["scope"]
+            for t in attempts
+        )
+    ):
+        raise ValueError("中断记录不属于同一审核会话")
+    return group, attempts
+
+
 def interrupted_objections(agent, doc, prior):
     """Salvage complete negative feedback, without issuing a positive receipt.
 
@@ -157,24 +181,7 @@ def interrupted_objections(agent, doc, prior):
     if not prior or doc.coding:
         return {}
     try:
-        group = prior["group"]
-        attempts = prior["attempts"]
-        if not audit_role(group) or not attempts:
-            return {}
-        first = attempts[0]
-        if (
-            not first["session"]
-            or not first["scope"]
-            or any(
-                t["model"] != agent.model_for(group)
-                or t.get("effort", "none") != effort_of(agent)
-                or t["role"] != group
-                or t["session"] != first["session"]
-                or t["scope"] != first["scope"]
-                for t in attempts
-            )
-        ):
-            return {}
+        group, attempts = _interrupted_session(agent, prior)
         grid = review_grid(
             agent.inputs.data,
             doc,
@@ -189,6 +196,56 @@ def interrupted_objections(agent, doc, prior):
         return facts.objections(packet, audit)
     except (KeyError, IndexError, ValueError, AttributeError, TypeError):
         return {}
+
+
+def pending_questions(agent, doc, grid, prior):
+    """Carry only questions, never an evaluation, from an unsealed reply.
+
+    A new run has already obtained independent answers and execution evidence.
+    Require the identical reviewer input, including those observations and the
+    full authorized context, before showing any prior doubts to a fresh reader.
+    """
+    if not prior or doc.coding:
+        return {}
+    try:
+        group, attempts = _interrupted_session(agent, prior)
+        packet = facts.batches(grid, effort=effort_of(agent))[group]
+        if attempts[0]["request"] != digest(facts.audit_prompt(packet)):
+            return {}
+        row = prompts.parse(attempts[-1]["result"], reviewing=True)
+        audit = facts.assessments(doc, packet, row)
+        doubts = {
+            k: audit[k]["issues"] for k in packet["questions"] if audit[k]["issues"]
+        }
+        return doubts if sources.safe_material(doubts) else {}
+    except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def with_pending(grid, pending):
+    if not pending:
+        return grid
+    questions = dict(grid["questions"])
+    if (
+        "controls" in grid
+        or not isinstance(pending, dict)
+        or not sources.safe_material(pending)
+    ):
+        raise ValueError("无效的待复核记录")
+    for key, issues in pending.items():
+        sheet = questions[key]
+        if (
+            not isinstance(issues, dict)
+            or not issues
+            or set(issues) - (set(facts.review_targets(sheet)) | {"first"})
+            or any(
+                not isinstance(v, str) or not v.strip() or len(v) > 1600
+                for v in issues.values()
+            )
+        ):
+            raise ValueError("疑点与待核对的小问或材料不符")
+        questions[key] = dict(sheet, check_again=issues)
+    return dict(grid, questions=questions)
 
 
 def final_files(doc, review):
@@ -206,8 +263,19 @@ def inspect(agent, doc, behavior, packet):
         lambda row: facts.solutions(doc, agent.inputs.files, row),
         facts.solution_files,
     )
-    grid = review_grid(data, doc, behavior, solve["result"])
+    base = review_grid(data, doc, behavior, solve["result"])
+    checkpoint = agent.inputs.checkpoint
+    pending = dict(checkpoint.get("pending_audit") or {})
+    extra = pending_questions(
+        agent, doc, with_pending(base, pending), checkpoint.get("interrupted_audit")
+    )
+    for name, issues in extra.items():
+        pending[name] = {**issues, **pending.get(name, {})}
+    grid = with_pending(base, pending)
     proof = dict(solve=solve, grid_hash=digest(grid))
+    if pending:
+        agent.lease.save(pending_audit=pending)
+        proof["pending_audit"] = pending
     groups = facts.batches(grid, effort=effort_of(agent))
     agent.lease.review_groups = {
         key: "、".join(q.removeprefix("q") for q in group["questions"])
@@ -276,7 +344,9 @@ def verify(material, doc, evidence):
             lambda row: facts.solutions(doc, material.files, row),
             facts.solution_files,
         )
-        grid = review_grid(data, doc, behavior, answers)
+        grid = with_pending(
+            review_grid(data, doc, behavior, answers), proof.get("pending_audit")
+        )
         for key, group in review_groups(grid, proof).items():
             checked_read(
                 proof[key],
