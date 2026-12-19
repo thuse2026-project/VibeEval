@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ApiError } from '../../shared/api';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { questionKinds } from './questionLabels';
@@ -196,6 +196,7 @@ export default function AuthoringStudio({ account, taskId, search, onNavigate, o
   const setup = sourcing || !!from || requested === 'new' || (!task?.items.length && !requested);
   const disabled = task?.read_only || pending || !!active || !item || ['published', 'local'].includes(item.stage);
   const usage = task?.usage;
+  const usageId = useId();
   const showList = !!task?.items.length || !!usage?.requests;
   const modern = !setup && item?.discussions !== undefined;
   const currentView = [taskId, item?.item_key, item?.revision, item?.digest].join('/');
@@ -233,18 +234,25 @@ export default function AuthoringStudio({ account, taskId, search, onNavigate, o
           </button>)}
           {setup && <div className="studio-add-placeholder"><WorkspaceIcon name="edit" />{sourcing ? '重新确认范围' : original ? '补齐题目' : '待添加题目'}</div>}
         </div>}
-        {usage && <details className="studio-meter">
-          <summary>任务用量 · {usage.requests} 次</summary>
-          {task?.model_usage?.map(row => <div className="studio-model-usage" key={row.name}>
-            <strong>{row.name} · {row.requests} 次</strong>
-            <span>输入 {row.input.toLocaleString()} · 输出 {row.output.toLocaleString()}</span>
-            {!!row.uncertain && <span>{row.uncertain} 次用量待核对</span>}
-          </div>)}
-          <p>共输入 {usage.input.toLocaleString()} · 输出 {usage.output.toLocaleString()} tokens</p>
-          <p>其中缓存命中 {usage.cached.toLocaleString()}</p>
-          {!task?.model_usage?.length && !!usage.uncertain && <p>{usage.uncertain} 次用量待核对</p>}
-          <small>仅统计在线命题的模型请求。试考和考试评分另计。</small>
-        </details>}
+        {usage && <div className="studio-meter">
+          <button type="button" className="studio-text" popoverTarget={usageId}>任务用量 · {usage.requests} 次</button>
+          <div className="studio-usage-detail" popover="auto" id={usageId} role="region" aria-label="命题用量明细">
+            <div className="studio-row">
+              <strong>命题用量 · {usage.requests} 次请求</strong>
+              <button type="button" className="studio-text" popoverTarget={usageId} popoverTargetAction="hide"
+                aria-label="关闭用量明细"><WorkspaceIcon name="close" /></button>
+            </div>
+            <p>共输入 {usage.input.toLocaleString()} · 输出 {usage.output.toLocaleString()} Token</p>
+            <small>其中缓存命中 {usage.cached.toLocaleString()}</small>
+            {task.model_usage?.map(row => <div className="studio-model-usage" key={row.name}>
+              <strong>{row.name} · {row.requests} 次</strong>
+              <span>输入 {row.input.toLocaleString()} · 输出 {row.output.toLocaleString()}</span>
+              {!!row.uncertain && <span>{row.uncertain} 次用量待核对</span>}
+            </div>)}
+            {!task.model_usage?.length && !!usage.uncertain && <p>{usage.uncertain} 次用量待核对</p>}
+            <small>仅统计在线命题的模型请求。试考和考试评分另计。</small>
+          </div>
+        </div>}
       </aside>}
       <div className="studio-main">
         {task.read_only && <div className="studio-note">在线命题已暂停。你可以查看或导出已保存的材料，也可以转到本地继续命题。</div>}

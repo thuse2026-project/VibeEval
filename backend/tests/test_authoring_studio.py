@@ -1994,6 +1994,75 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(checkpoint["question"], 2)
         self.assertEqual(checkpoint["feedback_for_revision"]["issues"], [note])
 
+    def test_review_only_interruption_preserves_rejected_parent_but_no_approval(self):
+        _, lease, case = self.start_repairs()
+        note = "第 2 问评分点应补充等价解释。"
+        self.complete_check(lease, case, "需核实", [note])
+        child = jobs.claim(self.factory)
+        member = agent.Agent(child, None, agent.inputs(child))
+        review = dict(
+            verdict="需核实",
+            conclusion="原方案中有额外示例",
+            issues=["核对当前输入数量"],
+            refs=["src"],
+            fields=["C1", "C2", "C4"],
+        )
+        with patch.object(
+            member,
+            "ask",
+            side_effect=[
+                (review, {"session_hash": "pre2"}),
+                (review, {"session_hash": "second2"}),
+            ],
+        ):
+            worker.compose(member)
+        detail = self.client.get(self.q).raise_for_status().json()
+        self.assertEqual(
+            (detail["stage"], detail["revision"], detail["repair_limit"]),
+            ("blocked", 5, 3),
+        )
+        self.assertNotIn("proof", detail)
+        self.assertEqual(detail["pending_review"], dict(revision=4, issues=[note]))
+        self.assertEqual(
+            self.client.post(
+                self.q + "/runs",
+                json=dict(request_key=key(), revision=5, action="validate"),
+            ).status_code,
+            409,
+        )
+        with self.factory.begin() as db:
+            draft = records.get_draft(db, self.task, "q1")
+            last = db.scalar(records.recent_work(self.task, "q1").limit(1))
+            before = records.get_snapshot(db, draft)
+            self.assertEqual(
+                records.pending_review(db, draft, before, last)["issues"], [note]
+            )
+            before["document"]["questions"][1]["body"] += "修改正文"
+            self.assertIsNone(records.pending_review(db, draft, before, last))
+            before = records.get_snapshot(db, draft)
+            before["advice"]["verdict"] = "需考官决定"
+            self.assertIsNone(records.pending_review(db, draft, before, last))
+        decision = detail["content"]["proposal"]["id"]
+        path = self.q + "/decisions/" + decision + "/answer"
+        self.client.post(
+            path,
+            json=dict(
+                request_key=key(),
+                revision=5,
+                action="draft",
+                decision_id=decision,
+                confirm=True,
+                auto_repair=True,
+            ),
+        ).raise_for_status()
+        resumed = jobs.claim(self.factory)
+        material = agent.inputs(resumed)
+        self.assertTrue(material.data["decision"]["review_changes"])
+        self.assertEqual(material.checkpoint["question"], 2)
+        self.assertEqual(material.checkpoint["feedback_for_revision"]["issues"], [note])
+        self.assertTrue(material.checkpoint["continue_review"])
+        resumed.fail("RUNTIME")
+
     def test_reconciliation_preserves_prediction_and_still_requires_final_review(self):
         _, lease, case = self.start_repairs()
         self.complete_check(lease, case, "通过", [], conflict={"verdict": "已解释"})

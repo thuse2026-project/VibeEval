@@ -562,6 +562,55 @@ def technical_feedback(job):
     return dict(stage=job.step, issues=[checkpoint["feedback"]])
 
 
+def pending_review(db, draft, data, last):
+    """A blocked feasibility check can append a review-only revision.
+
+    Recover the author's outstanding negative feedback, never a pass or a
+    trial permission. Only the direct child of the exact rejected document
+    may carry that work across this single review-only revision.
+    """
+    if not (
+        last
+        and draft.status == "blocked"
+        and last.action == "draft"
+        and last.status == "done"
+        and last.revision + 1 == draft.revision
+        and last.checkpoint.get("auto_repair")
+        and last.checkpoint.get("parent")
+        and data.get("document")
+        and (data.get("advice") or {}).get("verdict") == "需核实"
+        and (data.get("preliminary") or {}).get("verdict") == "需核实"
+    ):
+        return None
+    current = db.get(AuthoringRevision, (draft.task_id, draft.item_key, draft.revision))
+    if current.reason != "auto" or current.request_key != "result_" + last.id:
+        return None
+    proof = db.get(AuthoringProof, last.checkpoint["parent"])
+    if not (
+        proof
+        and proof.role == "validation"
+        and (proof.task_id, proof.item_key) == (draft.task_id, draft.item_key)
+        and proof.revision == last.revision
+        and proof.digest == last.digest
+        and digest(proof.evidence) == proof.evidence_hash
+        and proof.evidence["public"]["review"]["verdict"] == "需核实"
+    ):
+        return None
+    previous = get_snapshot(db, draft, last.revision)
+    expected = deepcopy(previous)
+    expected.update(advice=data["advice"], preliminary=data["preliminary"])
+    if (
+        digest(previous) != last.digest
+        or not data["conversation"]
+        or data["conversation"][-1].get("role") != "reviewer"
+    ):
+        return None
+    expected["conversation"].append(data["conversation"][-1])
+    if digest(expected) != draft.digest or digest(data) != draft.digest:
+        return None
+    return edit_feedback(proof.evidence["public"])
+
+
 def can_repair(db, draft, data, last):
     if not data.get("document") or not last or last.revision != draft.revision:
         return False
@@ -752,6 +801,11 @@ def enqueue(db, owner, task, key, body):
         )
     feedback = None
     if action in ("plan", "draft"):
+        carried = (
+            pending_review(db, draft, data, previous)
+            if action == "draft" and body.auto_repair and not message
+            else None
+        )
         if previous and (
             previous.revision != draft.revision or previous.digest != draft.digest
         ):
@@ -760,6 +814,7 @@ def enqueue(db, owner, task, key, body):
             check(
                 not data.get("document")
                 or message
+                or carried
                 or can_repair(db, draft, data, previous),
                 "请补充本次修订要求",
             )
@@ -787,6 +842,8 @@ def enqueue(db, owner, task, key, body):
             proof := proof_for(db, draft, "validation")
         ):
             feedback = edit_feedback(proof.evidence["public"])
+        elif carried:
+            feedback = carried
         if feedback and not sources.safe_material(feedback):
             feedback = None
     check(
@@ -912,6 +969,8 @@ def enqueue(db, owner, task, key, body):
                 decision["marks_only"] = True
         if body.discussion_id:
             decision["discussion_id"] = body.discussion_id
+        if body.auto_repair and not message and feedback and data.get("document"):
+            decision["review_changes"] = True
         if suggestion:
             decision["suggestion"] = suggestion
         if replacement:
@@ -945,6 +1004,11 @@ def enqueue(db, owner, task, key, body):
         save_revision(db, draft, data, "approved", "decision", write_key="_" + job_id)
     elif action == "validate":
         check(data["document"] and data["decision"], "请先完成并确认草稿")
+        check(
+            (data.get("preliminary") or {}).get("verdict")
+            not in ("需核实", "需考官决定"),
+            "修订范围尚未核实，请先完成修订再验证",
+        )
         draft.status = "draft"
     elif action == "release":
         proof = proof_for(db, draft, "validation")
@@ -1345,6 +1409,7 @@ def current(db, draft):
         )
         .order_by(AuthoringRevision.revision.desc())
     ).all()
+    carried = pending_review(db, draft, snapshot, latest)
     result = {
         **list_item(draft, latest),
         "automatic": True,
@@ -1361,7 +1426,9 @@ def current(db, draft):
         "content": snapshot,
         "sequence": last_event(db, draft.task_id),
         "release_enabled": releases_enabled(draft.kind),
-        "repair_limit": MAX_REPAIRS if can_repair(db, draft, snapshot, latest) else 0,
+        "repair_limit": (
+            MAX_REPAIRS if carried or can_repair(db, draft, snapshot, latest) else 0
+        ),
         "job": job_info(latest) if latest else None,
         "feedback": (
             latest.checkpoint.get("feedback")
@@ -1378,6 +1445,10 @@ def current(db, draft):
             for v in versions
         ],
     }
+    if carried:
+        result["pending_review"] = dict(
+            revision=latest.revision, issues=carried["issues"]
+        )
     if draft.status in ("published", "review", "blocked"):
         proof = proof_for(
             db, draft, "publication" if draft.status == "published" else "validation"

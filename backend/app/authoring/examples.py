@@ -91,7 +91,8 @@ def operations(value):
 
 def request(data, numbers, *, feedback=None, retained=None):
     plan = prompts.active_plan(data)
-    packet = prompts.context(data)
+    focused = data.get("document") and (data.get("decision") or {}).get("question")
+    packet = prompts.manuscript_context(data) if focused else prompts.context(data)
     available = sorted(set(modules(data["scope"]["files"]).values()))
     packet["available_modules"] = available
     packet["topics"] = {f"q{i}": plan["outline"][i - 1] for i in numbers}

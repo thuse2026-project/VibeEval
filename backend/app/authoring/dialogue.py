@@ -243,7 +243,7 @@ def discuss(agent):
         turn["proposal"] = result
     else:
         packet = dict(
-            **prompts.context(data),
+            **prompts.manuscript_context(data),
             document=doc,
             **conversation,
             message=turn["message"],

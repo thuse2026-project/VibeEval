@@ -94,6 +94,7 @@ export type Detail = Item & {
   verified_summary?: string | null;
   discussions?: Discussion[]; requirements?: string[];
   repair_limit?: number;
+  pending_review?: { revision: number; issues: string[] };
   content: Content; sequence: number; release_enabled?: boolean; feedback?: string; job: Run | null; proof?: Proof;
   validation_issues?: { question: number; revise: boolean; message: string }[];
   disputed_checks?: { key: string; predicted: unknown[]; actual: unknown[]; repeated: unknown[] }[];

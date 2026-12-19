@@ -1364,14 +1364,44 @@ def platform_facts():
     }
 
 
+def manuscript_context(data):
+    """Separate the examiner's brief from a generated paraphrase after drafting."""
+    packet = context(data)
+    if data.get("adjustment") and not legacy_check_request(data):
+        # A generated outline can still contain discarded examples. Keep the
+        # examiner's original frame and all subsequent decisions instead.
+        original = data["proposal"]
+        packet["proposal"] = {
+            k: v
+            for k, v in packet["proposal"].items()
+            if k not in ("summary", "outline", "suggestion", "question")
+        }
+        packet["original_outline"] = data.get("amendment_outline") or original.get(
+            "outline", []
+        )
+        packet["change_review"] = (
+            "original_outline 是修改前的提纲，仅用于理解考官指代。按时间顺序合并 examiner_decisions，"
+            "后续明确修改优先，保留没有变更的考点。当前题面和操作决定实际考查内容与输入数量。"
+            "对照原话逐项核查，不能要求恢复已删除的举例，也不能以题面取代考官要求。"
+        )
+    return packet
+
+
 def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
     delivery = phase == "final"
     kind = data["kind"]
     keys = required(kind)
-    packet = context(data)
     decision = data.get("decision") or {}
+    correcting = bool(data.get("document") and decision.get("review_changes"))
+    focused = bool(
+        data.get("document") and question is not None and decision.get("question")
+    )
+    packet = (
+        manuscript_context(data) if delivery or correcting or focused else context(data)
+    )
     if (
-        not decision.get("question")
+        not (delivery or correcting)
+        and not decision.get("question")
         and data.get("adjustment")
         and not legacy_check_request(data)
     ):
@@ -1383,11 +1413,7 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
             "先逐问还原 decision.text 明确保留和排除的操作，再核对实现入口、输入类型与实际效果。"
             "若考官从多个操作中指定保留一项，不能替换成另一项。禁止要求恢复已删除的内容。"
             "仅作者转述偏差时按考官原意在结论中明确纠正，不要向考官反问。"
-            + (
-                "若成稿、检查或评分与考官要求不符，必须指出具体题号、原话和实际偏差并退回核实。"
-                if delivery
-                else "若已有明确要求且按原意可起草，说明应执行的操作，交给用例设计环节落实。"
-            )
+            "若已有明确要求且按原意可起草，说明应执行的操作，交给用例设计环节落实。"
         )
     if "verification_scope" in packet:
         packet["topic_review"] = (
@@ -1418,6 +1444,17 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
             packet["scope_of_change"] = (
                 "考官已明确确认新方案，按新方案从头起草。不沿用旧稿中的题面、作答或测试。"
             )
+        elif correcting:
+            packet["current_questions"] = {
+                f"q{i}": dict(title=q["title"], body=q["body"])
+                for i, q in enumerate(data["document"]["questions"], 1)
+            }
+            packet["scope_of_change"] = (
+                "沿用已确认的要求修订现稿。current_questions 是修订前的实际题面。"
+                "只判断能否在既定范围和权限内完成修订。现稿的答案、用例、评分、输入数量或描述偏差交由作者纠正，"
+                "再由平台运行并独立核验。只有确需改变考官意图时才请求考官取舍。"
+                + (f"只允许修改第 {question} 问。" if question else "")
+            )
         elif question is None and (data.get("decision") or {}).get("require_checks"):
             # The writer gets the unabridged old draft. At this stage the
             # reviewer needs the intended topics, not obsolete answer keys.
@@ -1447,7 +1484,7 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
             packet["scope_of_change"] = (
                 "整题重写。旧测试、对照实现和旧题面均不复用。请判断修订目标和依据是否清晰、可行。"
             )
-        if "topics" not in packet:
+        if "topics" not in packet and not correcting:
             packet["prior_issues_to_fix"] = (data.get("advice") or {}).get("issues", [])
     if delivery:
         packet["platform_rules"].update(platform_facts())
@@ -1757,7 +1794,9 @@ def draft_prompt(
 ):
     kind = data["kind"]
     coding = kind in ("bug_fix", "feature_extension")
-    packet = context(data)
+    packet = (
+        manuscript_context(data) if question and data.get("document") else context(data)
+    )
     packet.update(previous=data.get("document"), feedback=notes)
     if (data.get("decision") or {}).get("replanned") and not (
         question or targets or notes

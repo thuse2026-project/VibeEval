@@ -451,11 +451,34 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await page.goto('/admin/r2/authoring/' + id + '/studio?item=q1');
   await expect(button('交流')).toHaveAttribute('aria-pressed', 'true');
   const meter = page.locator('.studio-meter');
-  await meter.locator('summary').click();
+  const surface = page.locator('.studio-workspace');
+  const originalY = (await surface.boundingBox()).y;
+  const usage = meter.getByRole('region', { name: '命题用量明细' });
+  await button('任务用量 · 5 次').click();
+  await expect(usage).toBeVisible();
+  expect((await surface.boundingBox()).y).toBe(originalY);
+  const rect = await usage.boundingBox();
+  const trigger = await button('任务用量 · 5 次').boundingBox();
+  expect(rect.y).toBeGreaterThanOrEqual(trigger.y + trigger.height);
+  expect(Math.abs(rect.x + rect.width - trigger.x - trigger.width)).toBeLessThan(2);
+  const desktop = page.viewportSize();
+  for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+    await page.setViewportSize(viewport);
+    const popover = await usage.boundingBox();
+    expect(popover.x).toBeGreaterThanOrEqual(0);
+    expect(popover.y).toBeGreaterThanOrEqual(0);
+    expect(popover.x + popover.width).toBeLessThanOrEqual(viewport.width);
+    expect(popover.y + popover.height).toBeLessThanOrEqual(viewport.height);
+  }
+  await page.setViewportSize(desktop);
   await expect(meter).toContainText('DeepSeek Pro · 2 次');
   await expect(meter).toContainText('1 次用量待核对');
   await expect(meter).toContainText('共输入 400 · 输出 250');
-  await meter.locator('summary').click();
+  await page.keyboard.press('Escape');
+  await expect(usage).toBeHidden();
+  await button('任务用量 · 5 次').click();
+  await button('关闭用量明细').click();
+  await expect(usage).toBeHidden();
   item.proof.verification = {
     models: { solve: 'reader', audit: 'auditor' }, reused: ['solve'],
     questions: Object.fromEntries(questions.map((q, i) => ['q' + (i + 1), {
@@ -645,4 +668,14 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(live.locator('[data-state="done"]')).toContainText('参考答案试考');
   await expect(live.getByRole('button', { name: '暂停' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  active = null;
+  Object.assign(item, { job: null, proof: undefined, status: 'blocked', stage: 'blocked',
+    repair_limit: 3, pending_review: { revision: 7, issues: ['核实第二项评分依据'] } });
+  item.content.preliminary = item.content.advice = { verdict: '需核实', issues: ['早先的提纲存在不同示例'] };
+  await page.reload();
+  await expect(page.getByText(/第 7 版的审核意见已保留/)).toBeVisible();
+  await expect(button('按原要求修订并复验')).toBeVisible();
+  await expect(button('保留草稿重新验证')).toHaveCount(0);
+  await page.getByText('查看审核意见', { exact: true }).click();
+  await expect(page.getByText('核实第二项评分依据', { exact: true })).toBeVisible();
 });

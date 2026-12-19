@@ -224,7 +224,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
   const interrupted = failed && data.document && data.decision && item.job?.action === 'draft' &&
     ['MODEL_UNAVAILABLE', 'TIMEOUT', 'INTERRUPTED'].includes(item.job.error_code ?? '');
   const resumePart = !repair && interrupted && part !== 'all' && !message.trim() && !checks.length;
-  const notes = item.proof?.review.issues ?? data.advice?.issues ?? [];
+  const notes = item.proof?.review.issues ?? item.pending_review?.issues ?? data.advice?.issues ?? [];
   const history = data.conversation.slice();
   if (item.stage === 'waiting' && history.at(-1)?.role === 'agent') history.pop();
 
@@ -339,11 +339,13 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
       </div>}
       {!current && !resume && notes.length > 0 && <div className="studio-recommend">
         {chat && repair && !needsAnswer ? <>
-          <strong>审核发现 {notes.length} 处需要核对</strong>
-          <p>草稿已保留。可让 Agent 按原要求修订，也可以先交流，再决定怎么改。</p>
+          <strong>{item.pending_review ? '修订前的核对中断了' : `审核发现 ${notes.length} 处需要核对`}</strong>
+          <p>{item.pending_review
+            ? `正文没有改动。第 ${item.pending_review.revision} 版的审核意见已保留，继续后会先核对现稿，再修订并复验。`
+            : '草稿已保留。可让 Agent 按原要求修订，也可以先交流，再决定怎么改。'}</p>
           <details onToggle={revealDetails}><summary>查看审核意见</summary><ul>{notes.map((s, i) => <li key={i}>{s}</li>)}</ul></details>
         </> : <><strong>{needsAnswer ? '请确认以下问题' : '需要核对的内容'}</strong><ul>{notes.map((s, i) => <li key={i}>{s}</li>)}</ul></>}
-        {canCompose && repair && item.stage === 'blocked' &&
+        {canCompose && repair && item.stage === 'blocked' && data.preliminary?.verdict === '通过' &&
           <button className="studio-text" disabled={busy || !!message.trim()}
             onClick={() => void run({ action: 'validate' })}>保留草稿重新验证</button>}
       </div>}

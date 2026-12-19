@@ -84,7 +84,7 @@ def request(data, feedback, question):
             calls[f"q{i}"] = displayed_checks(q)
     for ref in current["sources"].values():
         ref.pop("quote", None)
-    packet = prompts.context(data)
+    packet = prompts.manuscript_context(data)
     packet.update(
         previous=current,
         readonly_calls=calls,

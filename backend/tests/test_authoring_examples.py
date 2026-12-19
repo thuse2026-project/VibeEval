@@ -580,6 +580,32 @@ class PreparedTests(unittest.TestCase):
             1, "查看 read_cart 结果", {**files, "other.py": files["shop.py"]}, []
         )
 
+    def test_post_draft_corrections_use_live_body_instead_of_discarded_examples(self):
+        data = self.data
+        data["decision"].update(id="approved", review_changes=True)
+        data["conversation"].append(dict(role="examiner", text="仅保留两次查库"))
+        data["amendment_outline"] = ["按门店查库", *list("乙丙丁戊")]
+        data["adjustment"] = dict(
+            outline=["陈旧的第三次查库", *list("乙丙丁戊")], summary="陈旧的第三次查库"
+        )
+        data["document"] = dict(
+            title="库存",
+            questions=[dict(title=k, body="按门店查询两次") for k in "甲乙丙丁戊"],
+        )
+        before = deepcopy(data)
+        for doubts in (None, ["核对操作次数"]):
+            request = prompts.review_prompt(data, "preliminary", doubts=doubts)
+            for expected in (
+                "current_questions",
+                "按门店查询两次",
+                "仅保留两次查库",
+                "按门店查库",
+            ):
+                self.assertIn(expected, request)
+            self.assertNotIn("陈旧的第三次查库", request)
+            self.assertNotIn("整题重写", request)
+        self.assertEqual(data, before)
+
     def test_review_sees_what_changed_and_clarifies_the_examples(self):
         data = self.data
         data["decision"].update(id="approved", amend=True, text="只保留后一项")

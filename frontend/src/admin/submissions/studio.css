@@ -73,10 +73,26 @@
 .studio-list button[aria-current],.studio-add-placeholder { color:var(--accent); background:var(--wash); box-shadow:inset 3px 0 var(--accent); }
 .studio-add-placeholder { display:flex; align-items:center; gap:8px; min-height:46px; }
 .studio-meter { padding:14px 0; border-top:1px solid var(--hairline); font-size:var(--text-13); }
-.studio-meter summary { color:var(--muted); font-weight:400; }
-.studio-meter small { display:block; margin-top:8px; }
-.studio-meter[open] { max-width:100%; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
-.studio-model-usage { display:grid; gap:2px; margin:10px 0; }
+.studio-meter > button::after { content:''; border:4px solid transparent; border-top-color:currentColor; margin-top:5px; }
+.studio-meter:has(:popover-open) > button::after { transform:rotate(180deg); margin-top:-3px; }
+.studio-usage-detail {
+  width:min(380px,calc(100vw - 32px)); max-height:min(70dvh,520px); box-sizing:border-box; overflow:auto;
+  padding:12px 18px 16px; border:1px solid var(--hairline); border-radius:10px; color:var(--ink);
+  background:var(--surface); box-shadow:0 10px 32px #17283e23; font:inherit; font-variant-numeric:tabular-nums;
+}
+.studio-usage-detail > .studio-row { justify-content:space-between; font-size:var(--text-15); margin-bottom:5px; }
+.studio-usage-detail .studio-text { width:30px; }
+.studio-model-usage { display:grid; gap:2px; margin:10px 0; padding-top:9px; border-top:1px solid var(--hairline); }
+@supports (top:anchor(bottom)) {
+  @media (min-width:780px) and (min-height:650px) {
+    .studio[data-workbench=true] .studio-meter > button { anchor-name:--studio-usage; }
+    .studio[data-workbench=true] .studio-usage-detail {
+      position-anchor:--studio-usage;
+      inset:auto; top:calc(anchor(bottom, 148px) + 6px); right:anchor(right, 4vw);
+      margin:0; position-try-fallbacks:flip-block;
+    }
+  }
+}
 .examiner-frame .studio-setup > .studio-row:first-child h2 { font-size:calc(20px + var(--font-adjust)); margin-bottom:4px; }
 .studio-setup p,.studio-setup > footer > span { color:var(--muted); }
 .studio label.studio-brief { margin-top:20px; gap:10px; font-size:var(--text-16); font-weight:650; }
