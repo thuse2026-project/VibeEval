@@ -33,9 +33,7 @@ def recover(request: Request) -> dict | None:
     browser = browser_key(request)
     try:
         record = request.app.state.entry.current(browser) if browser else None
-        if record:
-            attach_managed_room(request, record)
-        return record
+        return attach_managed_room(request, record) if record else None
     except EntryError as error:
         raise HTTPException(error.status, error.message) from error
 
@@ -43,7 +41,12 @@ def recover(request: Request) -> dict | None:
 def attach_managed_room(request, record):
     from app.admin.rooms import attach_room
 
-    attach_room(request.app.state.entry, request.app.state.exam_flow, record)
+    flow = request.app.state.exam_flow
+    attached = attach_room(request.app.state.entry, flow, record)
+    # The same invitation may arrive via the home page, an old bookmark or
+    # the examiner's link. Only a server-owned attempt determines the mode.
+    managed = attached or (flow is not None and flow.manages(record["session_id"]))
+    return {**record, "workspace_mode": "r2" if managed else "legacy"}
 
 
 @router.get("/current")
@@ -93,8 +96,7 @@ def verify(body: VerifyInput, request: Request):
         )
     try:
         record = request.app.state.entry.admit(body.token.strip(), browser)
-        attach_managed_room(request, record)
-        return record
+        return attach_managed_room(request, record)
     except EntryError as error:
         if error.status == 401:
             failures[address].append(now)
@@ -113,8 +115,7 @@ def require_candidate_session(session_id: str, request: Request) -> dict:
     session = recover(request)
     if session is None or session["session_id"] != session_id:
         raise HTTPException(404, "会话不存在或无权访问，请使用原浏览器恢复")
-    flow = getattr(request.app.state, "exam_flow", None)
-    if flow is not None and flow.manages(session_id):
+    if session["workspace_mode"] == "r2":
         raise HTTPException(
             409, {"code": "EXAM_MODE_MISMATCH", "message": "请使用多阶段考试接口"}
         )

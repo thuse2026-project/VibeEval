@@ -413,7 +413,7 @@ test('an imported version is located without changing the draft or losing the pr
   await expect(order.nth(1)).toContainText('new-v2');
 });
 
-test('an exact ready import can start a new paper only from a permitted focused bank view', async ({ page }) => {
+test('a permitted examiner can start a paper with the exact ready version from either personal bank view', async ({ page }) => {
   const item = { question_id: 'new', question_version_id: 'authq_selected', repository_id: 'r',
     import_status: 'ready', title: '刚入库的题', source_commit: 'e'.repeat(40), kind: 'repository_understanding' };
   let allowed = false;
@@ -432,10 +432,15 @@ test('an exact ready import can start a new paper only from a permitted focused 
   await page.goto(focused);
   await expect(page.getByText('本版题面')).toBeVisible();
   await expect(start).toHaveCount(0);
-  allowed = true;
   await page.goto(bank);
   await expect(page.getByText('其他版本')).toBeVisible();
   await expect(start).toHaveCount(0);
+  allowed = true;
+  await page.reload();
+  await expect(start).toHaveCount(2);
+  await page.getByRole('button', { name: /用这道题组卷 其他版本/ }).click();
+  await expect(page.getByLabel('本场题序').getByRole('listitem')).toHaveCount(1);
+  await expect(page.getByLabel('本场题序')).toContainText('其他版本');
   await page.goto(focused);
   await expect(start).toHaveCount(1);
   await start.click();

@@ -57,6 +57,10 @@ export default function CandidateWorkspace() {
     void workspaceRequest<CandidateSession>('current')
       .then(current => {
         if (!alive) return;
+        if (current.workspace_mode === 'r2') {
+          window.location.replace('/r2-workspace');
+          return;
+        }
         sidRef.current = current.session_id;
         setSession(current);
       }).catch(failure => { if (alive) setError((failure as Error).message); });

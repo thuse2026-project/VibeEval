@@ -2,8 +2,10 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { CandidateFrame } from '../../shared/components/CandidateFrame';
 import { api, ApiError } from '../../shared/api';
 import { statusLabels, formatTime } from '../../admin/submissions/types';
+import type { CandidateSession } from '../workspace/api';
 
 type EntrySession = {
+  workspace_mode?: CandidateSession['workspace_mode'];
   session_id: string;
   status: keyof typeof statusLabels;
   candidate: { id: string; name: string };
@@ -20,8 +22,9 @@ function entryRequest(path: string, body?: unknown) {
 }
 
 export default function Entry() {
-  const workspace = new URLSearchParams(window.location.search).get('mode') === 'r2' ? '/r2-workspace' : '/workspace';
   const [session, setSession] = useState<EntrySession | null>(null);
+  const mode = session?.workspace_mode ?? new URLSearchParams(window.location.search).get('mode');
+  const workspace = mode === 'r2' ? '/r2-workspace' : '/workspace';
   const [token, setToken] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);

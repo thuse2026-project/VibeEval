@@ -2,6 +2,7 @@ import type { FileContentResponse, FileEntry, SaveFileResponse, SubmitResponse }
 import {observeServerTime} from '../../shared/clock';
 
 export type CandidateSession = {
+  workspace_mode?: 'r2' | 'legacy';
   session_id: string;
   status: string;
   candidate: { id: string; name: string };

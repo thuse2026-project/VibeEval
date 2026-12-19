@@ -16,10 +16,11 @@ export default function QuestionBank({ account, search, onNavigate, onExpired }:
   const authoring = authoringUrl(bankUrl('mine', draft ? draftId : null));
   const [notice, setNotice] = useState('');
   const editable = draft && !draft.fixed && !draft.pendingCreation;
-  const focused = !draftId && scope === 'mine' ? params.get('locate') : null;
+  const canStart = !params.has('draft') && scope === 'mine';
+  const focused = canStart ? params.get('locate') : null;
   const [meta, setMeta] = useState<RoomMeta | null>(null);
   useEffect(() => {
-    if (!focused) return;
+    if (!canStart) return;
     let active = true;
     void request<Listing>('rooms?limit=1').then(result => {
       if (active) setMeta(result.meta);
@@ -27,9 +28,10 @@ export default function QuestionBank({ account, search, onNavigate, onExpired }:
       if (active && e instanceof ApiError && e.status === 401) onExpired();
     });
     return () => { active = false; };
-  }, [focused, onExpired]);
+  }, [canStart, onExpired]);
   function compose(question: Question) {
-    if (!meta?.can_create_paper || !focused || focused !== question.question_version_id) return;
+    if (!canStart || !meta?.can_create_paper || question.import_status !== 'ready'
+      || (focused && focused !== question.question_version_id)) return;
     try { onNavigate(startDraft(account, true, meta.current_template?.version, { question, scope })); }
     catch (e) { setError((e as Error).message); }
   }
@@ -55,8 +57,8 @@ export default function QuestionBank({ account, search, onNavigate, onExpired }:
     {draftId && !draft && <p role="status">当前标签页没有这份组卷草稿，请返回考试房间重新组卷。</p>}
     <section className="examiner-card">
       <QuestionList key={scope} scope={scope} account={account} draftId={draft ? draftId : null} onScope={s => onNavigate(bankUrl(s, draft ? draftId : null))}
-        action={focused ? '用这道题组卷' : '加入当前试卷'} selected={draft?.selection.items}
-        onSelect={editable ? select : focused && meta?.can_create_paper ? compose : undefined} onExpired={onExpired} />
+        action={canStart ? '用这道题组卷' : '加入当前试卷'} selected={draft?.selection.items}
+        onSelect={editable ? select : canStart && meta?.can_create_paper ? compose : undefined} onExpired={onExpired} />
     </section>
   </section>;
 }

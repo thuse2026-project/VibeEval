@@ -26,6 +26,25 @@ function attempt(stage, stages, phase, capabilities = []) {
   }
 }
 
+test('the recovered session routes an admitted candidate even from the plain entry page or a stale bookmark', async ({ page }) => {
+  const session = {
+    session_id: 'pinned', status: 'admitted', workspace_mode: 'r2', candidate: { id: 'id', name: '考生' },
+    exam_info: { id: 'exam', title: '自选试卷', duration_minutes: 35 }, started_at: null, deadline_at: null,
+  }
+  await page.route('**/api/v1/sessions/current', route => route.fulfill({ json: session }))
+  await page.route('**/api/v1/sessions/pinned/exam-access', route => route.fulfill({ status: 503, json: { detail: '模拟考试' } }))
+  await page.goto('/entry')
+  await expect(page.getByRole('link', { name: '进入工作台 / 恢复答卷' })).toHaveAttribute('href', '/r2-workspace')
+  await page.goto('/workspace')
+  await expect(page).toHaveURL(/\/r2-workspace$/)
+  await expect(page.getByText(/修复会议室预约/)).toHaveCount(0)
+  session.workspace_mode = 'legacy'
+  await page.goto('/entry?mode=r2')
+  await expect(page.getByRole('link', { name: '进入工作台 / 恢复答卷' })).toHaveAttribute('href', '/workspace')
+  await page.goto('/r2-workspace')
+  await expect(page).toHaveURL(/\/workspace$/)
+})
+
 test('a plugin programming question selects the coding workspace by kind, not by key', async ({ page }) => {
   const first = { id: 'stage-one', key: 'same-plugin', kind: 'feature_extension', title: '第一题', status: 'submitted', receipt: { id: 'receipt-1', close_reason: 'manual' } }
   const second = { id: 'stage-two', key: 'same-plugin', kind: 'feature_extension', ordinal: 2, title: '第二题', status: 'active', receipt: null }
@@ -280,6 +299,8 @@ test('the admission notice uses the paper length instead of assuming four questi
 
   await page.goto('/r2-workspace')
   await expect(page.getByLabel('考试须知')).toContainText('本场共 6 题')
+  await expect(page.getByLabel('考试须知')).toContainText('代码审阅题')
+  await expect(page.getByLabel('考试须知')).not.toContainText('编程题')
   await expect(page.locator('.exam-outline li')).toHaveCount(6)
   await expect(page.locator('.exam-outline .stage-number').first()).toHaveText('03')
   await expect(page.getByText('第三、四题各有主观题')).toHaveCount(0)

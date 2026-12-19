@@ -51,6 +51,7 @@ const statusLabel: Record<string, string> = {
   expired: '已过期',
 }
 const runErrorLabel: Record<string, string> = {
+  OUTPUT_TRUNCATED: '回复过长，可缩小问题后继续提问',
   RUN_TOKEN_BUDGET_EXHAUSTED: '本轮模型用量已达上限',
   RUN_BUDGET_EXHAUSTED: '本轮步骤已达上限',
   MODEL_RATE_LIMITED: '模型服务请求过多，请稍后再试',

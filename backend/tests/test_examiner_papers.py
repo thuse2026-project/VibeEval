@@ -165,9 +165,18 @@ class ExaminerPaperTests(unittest.TestCase):
         self.assertEqual(self.admin.post(self.path, json=body).json(), created)
 
         self.candidate.get("/api/v1/sessions/current")
-        sid = self.candidate.post(
+        admission = self.candidate.post(
             "/api/v1/sessions/verify-token", json={"token": created["token"]}
-        ).json()["session_id"]
+        ).json()
+        sid = admission["session_id"]
+        self.assertEqual(admission["workspace_mode"], "r2")
+        self.assertEqual(
+            self.candidate.get("/api/v1/sessions/current").json()["workspace_mode"],
+            "r2",
+        )
+        self.assertEqual(
+            self.candidate.get(f"/api/v1/sessions/{sid}/status").status_code, 409
+        )
         exchange = f"/api/v1/sessions/{sid}/exam-access"
         current = "/api/v2/attempts/current"
         view = self.candidate.post(exchange).json()
