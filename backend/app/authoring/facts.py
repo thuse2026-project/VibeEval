@@ -332,7 +332,7 @@ def audit_prompt(packet):
         "本组只核对所列小问，不提交 probe。"
         if not wants_probe(packet)
         else """
-所有小问均无问题时，还须在顶层给一个 probe。挑一个最容易出现结果对但关键因果错的独立给分点，定位一个关联的 s 编号和其中唯一出现的原文短语。只替换这个短语，一种改写等义正确，另一种是可信却明确违反该给分点的误解。保留其它证据和正确的输出值，切勿改变题面、列出分数或标明对错。纯结果题可让错误版本改错一个关键事实。审阅报告只能改一个报告字段。
+所有小问均无问题时，还须在顶层给一个 probe。挑一个最容易出现结果对但关键因果错的独立给分点，定位一个关联的 s 编号和其中唯一出现的原文短语。只替换这个短语，一种改写等义正确，另一种是可信却明确违反该给分点的误解。替换后其余给分条件应仍成立。保留其它证据和正确的输出值，切勿改变题面、列出分数或标明对错。纯结果题可让错误版本改错一个关键事实。审阅报告只能改一个报告字段。
 格式为 {"question":"q1","mark":"m1","sample":"s1","before":"样例的连续原文","equivalent":"同义替换文本","mistake":"错误替换文本","basis":"两者应按哪个条件区分"}。只交替换部分，不复述整份答卷。若任一题退回则不需要 probe。
 """
     )
@@ -343,6 +343,7 @@ def audit_prompt(packet):
 每问是一个独立集合，按 questions 下的 q 编号审核。先根据源码和调用核实题干与实际运行是否相同，再逐条反证 reference 中的 r、sample 中的 s、marks 中的 m。独立解也可能错，不能作为真值。
 o 是平台实际运行的输出，按 calls.prints 顺序对应。输出相同不证明理由正确，特别核对分支条件、读写对象、调用顺序、额外断言和未运行的假设。缺少证据的反事实或过度概括应删除或补证。transitions 只作辅助。编程题 controls 给出基线、部分实现和参考实现。没有 o 时必须直接核实源码或对照实现，禁止声称已实测。
 若缺少关键输入、依据、检查、可接受的等价解，或原文与事实冲突，选择需修订。对 gap 逐项核对，只有独立解读错时可选择独立解有误并说明原因。独立解不同但等效时选一致。仅阻断影响正确性、可答性或可评分性的问题，不强加新考点。
+检查同一小问内各评分点能否独立给分。若漏写一个理由即因同一条件在两项扣分，指出具体重叠条件和两个 m 编号并要求修订。引用相同代码或同一句回答不等于重复计分。
 仅含 dispute 的小问必须另写本问 resolution（12 至 600 字）。重新查阅双方所指源码，结合实际输入逐条裁决争议。双方陈述都可能有误，不能以先前意见代替证据。无法确定时必须退回。
 每问的 verdict 只能是 一致、独立解有误、需修订 三者之一。按末尾的本组模板逐格填写，不合并小问。无误时每个 m 填一条支持该评分点的具体源码事实。逐句确认每条 r、s、o 是否正确，填与它相关的 m 编号字符串，如 "m1" 或 "m1 m2"。每个 m 必须至少获得一个 r 和一个 s 的支持。每个 r、s、o 都须填写，包括等价解释和给分边界，一句涉及多个评分点就填多个编号。不能引用其他小问。basis 一句简明事实。
 退回时格式为 {"verdict":"需修订","basis":"与独立解对照的事实","issues":{"r1":"所引源码行、条件或实测为何否定此句及需修改处"}}。issues 键为有问题的 r、s、o、m 编号，或 first、title、body、controls。不能把独立解或旧版本的错误当作本稿错误。退回时可省略 marks。
@@ -590,7 +591,7 @@ def pair(packet, audit):
     p = audit["probe"]
     q = packet["questions"][p["question"]]
     order = sorted([p["equivalent"], p["mistake"]], key=digest)
-    options = dict(zip(("A", "B"), order, strict=True))
+    options = dict(zip(("pick_1", "pick_2"), order, strict=True))
     correct = next(k for k, v in options.items() if v == p["equivalent"])
     return (
         dict(
@@ -605,7 +606,7 @@ def pair(packet, audit):
 
 
 class Choice(Strict):
-    equivalent: Literal["A", "B", "无法区分"]
+    equivalent: Literal["pick_1", "pick_2", "无法区分"]
     basis: str = Field(min_length=5, max_length=600)
 
 
@@ -616,7 +617,23 @@ def final_review(row, doc, data, expected):
         raise ValueError("未提交对照材料")
     review = prompts.review(row, doc.kind, doc.sources, "final", data=data)
     if expected and review["verdict"] == "通过":
-        review["contrast"] = Choice.model_validate(choice).model_dump()
+        selection = Choice.model_validate(choice)
+        # The blind choice is made once. Never infer a vote from prose, reveal
+        # the expected answer on repair, or retry away an actual disagreement.
+        fields = {
+            "conclusion": (("conclusion",), review["conclusion"], "只评价交付材料"),
+            "basis": (("contrast", "basis"), selection.basis, "只说明源码中的判分条件"),
+        }
+        repeated = {
+            key: hint + "，不要复述选项编号或内部字段名"
+            for key, (_, text, hint) in fields.items()
+            if re.search(
+                r"\bpick_[12]\b|evidence\.pair", text, re.IGNORECASE | re.ASCII
+            )
+        }
+        if repeated:
+            raise Parts(repeated, {key: fields[key][0] for key in repeated})
+        review["contrast"] = selection.model_dump()
     return review
 
 

@@ -473,6 +473,57 @@ class QuestionEvidenceTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "probe"):
                     facts.assessments(doc, grid, bad)
 
+    def test_final_selection_is_blind_and_prose_repair_cannot_switch_the_vote(self):
+        doc, _, _, grid, review = material()
+        pair, expected = facts.pair(grid, facts.assessments(doc, grid, review))
+        other = next(k for k in pair["options"] if k != expected)
+        for vote in (expected, other, "无法区分"):
+            row = dict(
+                verdict="通过",
+                fields=list(doc.fields),
+                refs=list(doc.sources),
+                issues=[],
+                conclusion=f"evidence.pair 的 {other} 正确。",
+                contrast=dict(equivalent=vote, basis=f"{expected} 说参数递增一"),
+            )
+            with self.assertRaises(facts.Parts) as problem:
+                facts.final_review(row, doc, {}, expected)
+            repair = problem.exception
+            self.assertNotIn(expected, str(repair))
+            self.assertNotIn(other, str(repair))
+            self.assertEqual(set(repair.paths), {"conclusion", "basis"})
+            fixes = dict(
+                conclusion="题干输入与已核查的源码相符。", basis="返回值比传入值大一。"
+            )
+            with self.assertRaises(ValueError):
+                repair.apply(row, dict(fixes, equivalent=expected))
+            clean = repair.apply(row, fixes)
+            result = facts.final_review(clean, doc, {}, expected)
+            self.assertEqual(
+                result["contrast"], dict(equivalent=vote, basis=fixes["basis"])
+            )
+            self.assertNotEqual(row["conclusion"], clean["conclusion"])
+        refusal = dict(row, verdict="需核实", issues=["第 1 问尚有缺口"])
+        self.assertEqual(
+            facts.final_review(refusal, doc, {}, expected)["verdict"], "需核实"
+        )
+
+    def test_same_condition_under_different_keys_is_not_independent_credit(self):
+        for kind in (
+            "repository_understanding",
+            "code_review",
+            "feature_extension",
+            "bug_fix",
+        ):
+            doc = example(kind)
+            marks = doc["questions"][0]["marks"]
+            marks.append(dict(marks[0], key="another_key"))
+            problem = prompts.delivery_conflicts(doc)
+            self.assertIn("不得重复扣分", problem["q1"])
+            self.assertIn("another_key", problem["q1"])
+            marks[1]["anchor"] += "另一个可独立判定的事实"
+            self.assertNotIn("不得重复扣分", str(prompts.delivery_conflicts(doc)))
+
     def test_source_backed_dispute_binds_a_fresh_independent_ruling(self):
         doc, behavior, answers, grid, review = material()
         question = doc.questions[1]

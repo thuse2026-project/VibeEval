@@ -934,15 +934,30 @@ def reading_conflicts(document):
     return errors
 
 
-def delivery_conflicts(document):
-    problems = reading_conflicts(document)
-    if document["kind"] == "repository_understanding":
-        for number, item in enumerate(document["questions"], 1):
+def marking_conflicts(document, problems):
+    for number, item in enumerate(document["questions"], 1):
+        key = f"q{number}"
+        anchors = {}
+        for mark in item.get("marks", []):
+            anchor = mark["anchor"].strip()
+            if anchor in anchors:
+                problems[key] = problems.get(key, "") + (
+                    f"第 {number} 问评分项 {anchors[anchor]} 与 {mark['key']} 的给分条件相同，"
+                    "须拆分为可独立判断的条件，同一个遗漏不得重复扣分。"
+                )
+                break
+            anchors[anchor] = mark["key"]
+        if document["kind"] == "repository_understanding":
             mismatch = alignment.marking_conflict(item)
             if mismatch:
-                key = f"q{number}"
-                problems[key] = problems.get(key, "") + mismatch
+                problems[key] = (
+                    problems.get(key, f"第 {number} 问") + " 评分 · " + mismatch
+                )
     return problems
+
+
+def delivery_conflicts(document):
+    return marking_conflicts(document, reading_conflicts(document))
 
 
 def verified_conflicts(data, document, files, traces):
@@ -950,15 +965,7 @@ def verified_conflicts(data, document, files, traces):
     problems = alignment.explanation_conflicts(
         document, files, traces, topics=confirmed_topics(data)
     )
-    if document["kind"] == "repository_understanding":
-        for index, item in enumerate(document["questions"], 1):
-            mismatch = alignment.marking_conflict(item)
-            if mismatch:
-                key = f"q{index}"
-                problems[key] = (
-                    problems.get(key, f"第 {index} 问") + " 评分 · " + mismatch
-                )
-    return problems
+    return marking_conflicts(document, problems)
 
 
 def header(role):
@@ -1438,9 +1445,10 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
         )
         + instructions
         + (
-            "evidence.pair 提供一个评分压力测试。把 sample 中唯一的 before 分别换为 options.A 和 options.B，其他内容保持原样。"
+            "evidence.pair 提供一个评分压力测试。把 sample 中唯一的 before 分别换为 options.pick_1 和 options.pick_2，其他内容保持原样。"
             "只根据给出的 mark、源码和题面独立识别哪种等义正确且另一种确实应扣分。"
-            '仅本轮通过结论须在顶层额外返回 "contrast":{"equivalent":"A 或 B 或 无法区分","basis":"区分依据"}。'
+            '仅本轮通过结论须在顶层额外返回 "contrast":{"equivalent":"pick_1 或 pick_2 或 无法区分","basis":"源码中的判分条件"}。'
+            "仅在 equivalent 中选择一次。basis 只写事实和判分依据。conclusion 只总结交付内容。两处都不要写选项编号、次序、内部字段名或再次选择。"
             "该对象是下述五个字段之外的必填项。两种都对、都错或无评分差异时填无法区分。对照文本不是交付答案，不要把故意构造的错误退回作者。"
             if delivery and (evidence or {}).get("pair")
             else ""
@@ -1625,6 +1633,12 @@ def question_patch(row, number):
     return row
 
 
+MARK_INDEPENDENCE = (
+    "每个评分点须能独立给分。同一个遗漏只扣一次。结果项只评结果，理由项只评对应原因，"
+    "不能把同一理由再列为结果项的给分条件。已按子项给分时不再给同一组结果另设汇总分。"
+)
+
+
 def draft_prompt(
     data, question, notes=None, *, tests=None, targets=None, prepared=None
 ):
@@ -1651,6 +1665,7 @@ def draft_prompt(
             + f"仅修订第 {question} 问的评分。保留原考点、其他评分点的含义及本问总分。"
             + '返回 {"marks":[{"key":"原评分键","points":正整数,"anchor":"具体可独立给分的标准","refs":["原依据编号"]}]}。'
             + "marks 为本问完整评分表。确需同步时才返回 reference 完整原参考答案与修订的评分说明。"
+            + MARK_INDEPENDENCE
             + "不要修改题面、试考作答或检查。需要补充源码依据时另加 sources，限本问引用的 r 前缀新编号。"
             + NEW_CITATION
             + "\n"
@@ -1756,6 +1771,7 @@ measured 是固定源码真实运行的逐步观测，数组第 n 项对应输�
         + schema
         + "每个 marks.refs 限 1 至 4 项，必须指向决定结论的实际实现，不要只引用导入、入口说明或未覆盖关键分支的行。小问只写指定字段。"
         + "每项给分条件都要在题面明确要求、在 reference 与试考作答中逐项体现。按得分点分句，单独给出结果与原因。限定在输入和源码能证实的结论，删除无关推测。"
+        + MARK_INDEPENDENCE
         + (
             "evidence_required 只允许在编程题的对应评分点内填写。"
             if coding
