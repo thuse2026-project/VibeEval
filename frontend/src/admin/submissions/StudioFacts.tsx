@@ -87,7 +87,7 @@ export function FactReview({ proof, content, index, select }: {
         <summary>只看考生材料的独立作答</summary>
         <Text value={independent.answer} />
         {independent.gap && <><small>独立解题时发现的疑问</small><Text value={independent.gap} /></>}
-        <small>{line.path} · L{line.start}{line.start !== line.end && '–' + line.end}</small><pre>{line.quote}</pre>
+        <small>源码摘录 · {line.path} · L{line.start}{line.start !== line.end && '–' + line.end}</small><pre>{line.quote}</pre>
       </details>
       {part.marks.map(m => {
         const related = marks[m.key];

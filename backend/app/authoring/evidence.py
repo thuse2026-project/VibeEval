@@ -182,6 +182,11 @@ def interrupted_objections(agent, doc, prior):
         return {}
 
 
+def final_files(doc, review):
+    keys = {ref for q in doc.questions for mark in q.marks for ref in mark.refs}
+    return {doc.sources[key].path for key in keys.union(review["refs"])}
+
+
 def inspect(agent, doc, behavior, packet):
     """A rejected evidence sheet can request changes but never create a pass."""
     data = agent.inputs.data
@@ -229,7 +234,7 @@ def inspect(agent, doc, behavior, packet):
         "final",
         prompts.review_prompt(data, "final", inputs),
         lambda row: facts.final_review(row, doc, data, expected),
-        lambda row: {doc.sources[key].path for key in row["refs"]},
+        lambda row: final_files(doc, row),
     )
     separate(data, behavior, proof, receipt)
     if (
@@ -288,9 +293,7 @@ def verify(material, doc, evidence):
         if pair:
             packet["pair"] = pair
         receipt = evidence["review_receipt"]
-        require_tools(
-            receipt["tools"], {doc.sources[key].path for key in review["refs"]}
-        )
+        require_tools(receipt["tools"], final_files(doc, review))
         if (
             receipt["model"] != MODEL
             or receipt["input_hash"]

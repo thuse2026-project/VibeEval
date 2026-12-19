@@ -244,7 +244,7 @@ def discuss(agent):
     else:
         packet = dict(
             **prompts.manuscript_context(data),
-            document=doc,
+            document=prompts.with_source_ranges(doc),
             **conversation,
             message=turn["message"],
         )

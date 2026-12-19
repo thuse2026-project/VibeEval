@@ -225,7 +225,7 @@ function Evidence({ proof, content, index, select }: { proof: Proof; content: Co
               <small>{correction ? '分歧复核说明' : '独立推演依据'}</small>
               <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(reference.basis, true)} />
               <code>{reference.citation.path} · L{reference.citation.start}–{reference.citation.end}</code>
-              <details><summary>查看源码和用例</summary><pre>{reference.citation.quote}</pre>
+              <details><summary>查看源码摘录和用例</summary><pre>{reference.citation.quote}</pre>
                 <pre>{pretty(test?.steps)}</pre></details>
             </>}
             {correction && <small>两次实测输出一致</small>}
@@ -288,6 +288,7 @@ function Sources({ item, expire }: { item: Detail; expire: () => void }) {
         <code>{path}</code><small>{scope.writable.includes(path) ? '可编辑' : '只读'}</small>
       </button>)}</div>
     </details>
+    {refs && <p className="studio-note">以下为源码摘录，每处最多 300 字符。点击文件和行号查看完整选段。</p>}
     {refs ? Object.entries(refs).map(([id, ref]) => <article key={id}>
       <button className="studio-text" onClick={() => void read(ref)}>{id} · {ref.path} L{ref.start}–{ref.end}</button>
       <pre>{ref.quote}</pre></article>) : <p className="studio-note">点击文件可先查看内容。Agent 只会阅读已选的源码，分析后会在这里列出命题依据。</p>}

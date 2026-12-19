@@ -321,6 +321,56 @@ class QuestionEvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "q1"):
             facts.solutions(doc, FILES, answers)
 
+    def test_source_excerpt_is_never_passed_as_the_full_review_range(self):
+        doc, behavior, _, grid, _ = material()
+        snapshot = doc.model_dump(mode="json")
+        preview = "excerpt-only-" + "x" * 280
+        ref = dict(path="maths.py", start=1, end=17, quote=preview)
+        question = grid["questions"]["q2"]
+        question["sources"]["src"] = ref
+        question["independent"]["evidence"] = ref
+        # This happens to be a repository return value, not a citation.
+        question["observations"]["o1"]["actual"] = {
+            "value": {"quote": "preserve-actual"}
+        }
+        before = copy.deepcopy(grid)
+        prompt = facts.audit_prompt(grid)
+        self.assertNotIn(preview, prompt)
+        self.assertIn('"quote":"preserve-actual"', prompt)
+        self.assertIn('"end":17,"path":"maths.py","start":1', prompt)
+        self.assertEqual(before, grid)
+        for key in snapshot["sources"]:
+            snapshot["sources"][key] = ref
+        data = dict(
+            kind=doc.kind,
+            scope=dict(
+                repository="demo",
+                version="one",
+                files=list(FILES),
+                writable=[],
+                reference=None,
+            ),
+            document=snapshot,
+            goal="核对表格",
+            conversation=[],
+            proposal=dict(sources=snapshot["sources"]),
+            decision={},
+        )
+        previous = copy.deepcopy(data)
+        final = prompts.review_prompt(data, "final", dict(behavior=behavior))
+        self.assertIn('"end":17,"path":"maths.py","start":1', final)
+        self.assertNotIn(preview, final)
+        self.assertEqual(data, previous)
+
+    def test_final_reviewer_must_read_the_files_behind_the_marks_too(self):
+        doc, *_ = material()
+        doc.sources["intro"] = next(iter(doc.sources.values())).model_copy(
+            update=dict(path="README.md")
+        )
+        self.assertEqual(
+            evidence.final_files(doc, {"refs": ["intro"]}), {"maths.py", "README.md"}
+        )
+
     def test_typed_actuals_and_binding_of_every_claim_and_mark(self):
         doc, behavior, answers, grid, review = material()
         sealed = facts.assessments(doc, grid, review)

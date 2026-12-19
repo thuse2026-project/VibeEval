@@ -1161,6 +1161,21 @@ def active_plan(data):
     return plan
 
 
+def source_range(ref):
+    """Only file coordinates are authoritative. The UI quote may be partial."""
+    return {name: value for name, value in ref.items() if name != "quote"}
+
+
+def with_source_ranges(packet):
+    """Project just the known source table, never arbitrary user text or outputs."""
+    if not packet or not packet.get("sources"):
+        return packet
+    return {
+        **packet,
+        "sources": {key: source_range(ref) for key, ref in packet["sources"].items()},
+    }
+
+
 def context(data):
     scope = data["scope"]
     decision = data["decision"]
@@ -1180,7 +1195,7 @@ def context(data):
         },
         preflight=scope.get("preflight"),
         prior_question=data.get("original", {}).get("markdown"),
-        proposal=active_plan(data),
+        proposal=with_source_ranges(active_plan(data)),
         decision=decision,
         examiner_decisions=requirements(data),
     )
@@ -1546,7 +1561,7 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
                     )
                     if key in resolved:
                         case["rechecked"] = {
-                            "citation": resolved[key]["citation"],
+                            "citation": source_range(resolved[key]["citation"]),
                             "basis": resolved[key]["basis"],
                         }
             evidence["behavior"] = {"mode": "observations"}
@@ -1576,7 +1591,7 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
                 "若考官要求逐问实测，缺少任一小问的对应检查或用例与该问题面不符均不能通过。"
                 "逐问核实初始值、操作次序和异常后的执行路径。未说明捕获异常时不得假定程序会继续。"
             )
-        packet.update(document=document, evidence=evidence)
+        packet.update(document=with_source_ranges(document), evidence=evidence)
     instructions = (
         "交付前复审。actual_operations 是从归档测试生成的等义 Python 展示，赋值只执行一次，print 表达式是实际观测，can_hash_without_TypeError 表示 hash 未抛 TypeError。以 document 为本次交付正文。请准确引用有问题的具体原句。检查所有题型项、题面与参考答案逐项一致性、真实验证、评分口径、材料泄露、冻结权限与可答性。平台另行渲染模板，执行打包、试考、考官确认，无需在此重复要求这些下游步骤。"
         if delivery
@@ -1585,7 +1600,9 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
     return (
         header("独立只读审核 Agent")
         + (
-            "引用 sources 时须逐一用 read 读取所引用的文件，含非代码文件。不得使用未读文件的证据编号。"
+            "引用 sources 时须逐一用 read 读取所有评分点和审核意见涉及的文件，含非代码文件。不得使用未读文件的证据编号。"
+            "document.sources 的 start 到 end 均含端点，按固定文件的完整行号范围核对每个评分点联合引用的依据。"
+            "界面只显示摘录，缺少摘录不影响已覆盖的行。缺少关键实现行时指出评分点、文件、缺少的行及具体事实。"
             "对照 platform_rules、scope.files 及实际读取的行，区分平台校验事实和作者负责的内容。"
             "只把能指出具体冲突或缺失的事实作为阻断项，建议与偏好在结论中说明，勿要求作者自证平台步骤。"
             "先用原文与源码反查每条质疑。逐字核对输入、变更和返回，勿把‘仍为’误读为发生变化。"
@@ -1797,7 +1814,7 @@ def draft_prompt(
     packet = (
         manuscript_context(data) if question and data.get("document") else context(data)
     )
-    packet.update(previous=data.get("document"), feedback=notes)
+    packet.update(previous=with_source_ranges(data.get("document")), feedback=notes)
     if (data.get("decision") or {}).get("replanned") and not (
         question or targets or notes
     ):
@@ -1807,7 +1824,7 @@ def draft_prompt(
     if question and (data.get("decision") or {}).get("marks_only"):
         # Keep other questions out of the scoring edit. Existing source IDs
         # are still available, and the full document is reviewed afterwards.
-        previous = data["document"]
+        previous = with_source_ranges(data["document"])
         packet["previous"] = dict(
             sources=previous["sources"], question=previous["questions"][question - 1]
         )
