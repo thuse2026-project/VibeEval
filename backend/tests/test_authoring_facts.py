@@ -146,6 +146,50 @@ class QuestionEvidenceTest(unittest.TestCase):
         self.assertEqual(totals["output"], 9)
         self.assertEqual(totals["uncertain"], 1)
 
+    def test_scoped_discussion_keeps_questions_and_their_actual_case_ids(self):
+        doc, behavior, *_ = material()
+        behavior["results"]["checks"].append({"key": "other", "actual": []})
+        data = {"private_case": [1], "other": [2]}
+        behavior.update(
+            execution=data,
+            transitions=data,
+            reconciliation=data,
+            repeat=behavior["results"],
+        )
+        evidence = dialogue.discussion_evidence({"behavior": behavior})
+        evidence["question_checks"] = {
+            "q2": {"basis": "kept"},
+            "q1": {"basis": "other"},
+        }
+        packet = dict(
+            document=doc.model_dump(mode="json"),
+            message="只修改第二问的场景，保留其他问题和分值。",
+            evidence=evidence,
+        )
+        original = copy.deepcopy(packet)
+        result = dialogue.focus(packet)
+        self.assertEqual(original, packet)
+        questions = result["document"]["questions"]
+        self.assertEqual(questions[1], packet["document"]["questions"][1])
+        self.assertEqual(questions[0]["body"], doc.questions[0].body)
+        self.assertEqual(questions[0]["total_points"], 20)
+        self.assertNotIn("sample", questions[0])
+        self.assertNotIn("other", prompts.json_text(result["evidence"]))
+        self.assertEqual(result["evidence"]["rechecked_cases"], ["private_case"])
+        self.assertEqual(
+            result["evidence"]["behavior"]["results"]["checks"][0]["actual"],
+            [{"value": 2}],
+        )
+        for msg in (
+            "第五问和第二问哪个更难",
+            "只改第二问，请对比第三问的评分标准",
+            "这些例子对吗",
+            "只修改第二问和第五问",
+        ):
+            wide = {**packet, "message": msg}
+            self.assertIs(dialogue.focus(wide), wide)
+        self.assertIsNone(dialogue.focus({**packet, "evidence": None})["evidence"])
+
     def test_advice_separates_measured_results_from_predictions_and_private_trial_controls(
         self,
     ):

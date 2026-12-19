@@ -52,6 +52,18 @@ def scoped_target(message):
     return next(iter(numbers)) if len(numbers) == 1 else None
 
 
+def discussion_target(message):
+    """Project evidence only for explicitly narrowed, unambiguous requests."""
+    target = scoped_target(message)
+    if not target:
+        return None
+    for m in re.finditer(_QUESTION, message):
+        raw = m[1] or m[2]
+        if target != (int(raw) if raw.isdigit() else _DIGITS.index(raw)):
+            return None
+    return target
+
+
 def marks_only(message):
     """A grading-only request must not cause an example redesign."""
     return bool(re.search(_LIMIT + "(?:" + _QUESTION + r"\s*)?" + _MARKS, message))

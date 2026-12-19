@@ -9,6 +9,7 @@ from copy import deepcopy
 from pydantic import Field, model_validator
 
 from app.authoring import prompts, records, sources
+from app.authoring.constraints import discussion_target
 from app.authoring.constraints import scoped_target as explicit_target
 from app.authoring.draft import Detail, Key, Strict
 from app.db.models import AuthoringRun
@@ -164,6 +165,60 @@ def context(db, draft):
     )
 
 
+def focus(packet):
+    """Keep the public wording and all confirmed decisions for a scoped edit.
+
+    Do not repeatedly send unrelated test runs, solutions and rubrics. Case
+    identifiers are opaque, so derive ownership from the immutable document.
+    """
+    target = discussion_target(packet["message"])
+    doc = packet["document"]
+    if (
+        not target
+        or doc["kind"] != "repository_understanding"
+        or target > len(doc["questions"])
+    ):
+        return packet
+    questions = [
+        (
+            item
+            if i == target
+            else {
+                "title": item["title"],
+                "body": item["body"],
+                "total_points": sum(mark["points"] for mark in item["marks"]),
+            }
+        )
+        for i, item in enumerate(doc["questions"], 1)
+    ]
+    result = {
+        **packet,
+        "document": {**doc, "questions": questions},
+        "focus": f"仅第 {target} 问提供全部私有材料与可用核验记录。其余各问只显示题面和总分供对照，未展示不表示没有验证。保留原编号。",
+    }
+    if not packet.get("evidence"):
+        return result
+    keys = {c["key"] for c in questions[target - 1].get("checks", [])}
+    item_key = f"q{target}"
+    evidence = deepcopy(packet["evidence"])
+    behavior = evidence.get("behavior") or {}
+    for name in ("results", "repeat"):
+        run = behavior.get(name)
+        if run and "checks" in run:
+            run["checks"] = [c for c in run["checks"] if c["key"] in keys]
+    for name in ("execution", "transitions", "reconciliation"):
+        if behavior.get(name):
+            behavior[name] = {k: v for k, v in behavior[name].items() if k in keys}
+    if "question_checks" in evidence:
+        by_q = evidence["question_checks"]
+        evidence["question_checks"] = {k: v for k, v in by_q.items() if k == item_key}
+    if "rechecked_cases" in evidence:
+        evidence["rechecked_cases"] = [
+            k for k in evidence["rechecked_cases"] if k in keys
+        ]
+    return {**result, "evidence": evidence}
+
+
 def discuss(agent):
     data = deepcopy(agent.inputs.data)
     checkpoint = agent.inputs.checkpoint
@@ -209,7 +264,7 @@ question_checks 是逐问审核者的判断和评分依据。isolated_trials 仅
 更换命题方向建议先讨论新方案。你无权更改、发布或承诺操作已完成，不替考官确认。
 返回 {"answer":"给考官的自然语言回复","refs":["document.sources 的编号"],"change":null,"question":null}。
 """
-            + prompts.json_text(packet)
+            + prompts.json_text(focus(packet))
         )
         result, receipt = agent.ask(
             "discuss",
