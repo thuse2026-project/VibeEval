@@ -16,7 +16,7 @@ from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy import func, select
 
 from app.admin.authoring import owned_task
-from app.authoring import certificate, constraints, preflight, sources
+from app.authoring import brief, certificate, constraints, preflight, sources
 from app.authoring.draft import KIND_NAMES, Draft, Strict, apply_coding_rules
 from app.authoring.opencode import MODELS, effort_suffix
 from app.authoring.skill import skill_digest
@@ -1012,6 +1012,7 @@ def enqueue(db, owner, task, key, body):
     )
     check(not body.question or action == "draft", "请在修订草稿时选择小问", 422)
     if action == "plan" and message:
+        data.pop("question_requirements", None)
         if body.require_checks:
             data["requested_checks"] = True
         else:
@@ -1040,6 +1041,10 @@ def enqueue(db, owner, task, key, body):
             and data["proposal"]["id"] == body.decision_id
             and body.confirm,
             "请核对当前方案并确认，不能代签或复用旧决定",
+        )
+        check(
+            replacement or not brief.unbound(data),
+            "旧方案尚未按题号保留你的要求，请刷新后选择「按指定题号重新整理」。",
         )
         check(data["kind"] in KIND_NAMES, "请先确认推荐题型")
         if message and data.get("document") and not replacement:
@@ -1232,6 +1237,9 @@ def enqueue(db, owner, task, key, body):
                 ),
             }
         )
+        # Freeze the human wording at authorization time, not when a model
+        # summarizes it. Older revisions and receipts remain byte-identical.
+        data["question_requirements"] = brief.collect(data)
         save_revision(db, draft, data, "approved", "decision", write_key="_" + job_id)
     elif action == "validate":
         check(data["document"] and data["decision"], "请先完成并确认草稿")
@@ -1766,6 +1774,7 @@ def current(db, draft):
         "automatic": True,
         "discussions": history(db, draft),
         "requirements": requirements(snapshot),
+        "needs_replan": brief.unbound(snapshot),
         "retain_original_topics": legacy_check_request(snapshot),
         "verified_summary": verified_summary(snapshot),
         "draft_count": sum(

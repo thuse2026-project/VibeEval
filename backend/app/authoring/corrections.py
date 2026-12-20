@@ -33,7 +33,20 @@ class Parts(ValueError):
         return updated
 
 
-class PlanParts(Parts):
+class NumberedSection(Parts):
+    """One missing object, keyed exclusively by platform question IDs."""
+
+    def apply(self, original, patch):
+        if (
+            set(self.paths) in ({"outline"}, {"coverage"})
+            and patch
+            and set(patch) <= {"q1", "q2", "q3", "q4", "q5"}
+        ):
+            patch = {next(iter(self.paths)): patch}
+        return super().apply(original, patch)
+
+
+class PlanParts(NumberedSection):
     """Only unwrap a single, unambiguous source table. Never rewrite siblings."""
 
     def __init__(self, errors, *, invalid=()):

@@ -133,6 +133,7 @@ def compose(agent):
             plan_receipt=receipt,
         )
         data.pop("control_receipts", None)
+        data.pop("question_requirements", None)
         data.pop("requested_checks", None)
         data.pop("previous_plan", None)
         data.pop("adjustment", None)

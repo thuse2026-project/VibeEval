@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from app.authoring import (
     alignment,
+    brief,
     compiler,
     constraints,
     execution,
@@ -418,6 +419,24 @@ def parse(
 
 
 def plan(data, files, result, *, online=False):
+    missing = {}
+    assignments = brief.collect(data) if online else {}
+    topics = brief.fixed(assignments)
+    if (
+        topics
+        and isinstance(result, dict)
+        and isinstance(result.get("kind"), str)
+        and result["kind"] in KIND_NAMES
+    ):
+        # Assembly changes only the derived proposal, never the response kept
+        # for a subsequent bounded correction or an evidence audit.
+        size = brief.count(result["kind"])
+        try:
+            outline = brief.assemble(result.get("outline"), topics, size)
+        except ValueError as exc:
+            missing["outline"] = str(exc)
+            outline = []
+        result = {**result, "outline": outline}
     try:
         proposal = Proposal.model_validate(result)
     except ValidationError as exc:
@@ -425,7 +444,7 @@ def plan(data, files, result, *, online=False):
         # proposal, including requirements it already understood correctly.
         if not online or not isinstance(result, dict):
             raise
-        errors = {}
+        errors = dict(missing)
         for error in exc.errors(include_input=False, include_context=False):
             loc = error["loc"]
             if not loc or loc[0] not in Proposal.model_fields:
@@ -443,14 +462,15 @@ def plan(data, files, result, *, online=False):
     if data["kind"] not in ("auto", kind):
         raise ValueError("请使用考官指定的题型")
     details = proposal.model_dump(mode="json")
-    missing = {}
     if online:
-        count = {"repository_understanding": 5, "code_review": 1}.get(kind, 2)
+        count = brief.count(kind)
         if not proposal.audience:
             missing["audience"] = "请写明建议的目标考生"
         if not proposal.difficulty:
             missing["difficulty"] = "请写明难度"
-        if len(proposal.outline) != count:
+        if topics:
+            details["fixed_questions"] = sorted(int(k[1:]) for k in topics)
+        if len(proposal.outline) != count and "outline" not in missing:
             missing["outline"] = f"恰好 {count} 条逐问字符串，须与方案概述一致"
         numbers = range(1, count + 1)
         text = kind in ("repository_understanding", "code_review")
@@ -468,9 +488,10 @@ def plan(data, files, result, *, online=False):
                 or constraints.all_checks_requested(data["goal"], *requirements(data))
             )
         ):
-            missing["outline"] = (
-                "考官明确要求逐问实测。请保留考点，分别提供可用实际接口核对的五项提纲。"
-            )
+            if not topics:
+                missing["outline"] = (
+                    "考官明确要求逐问实测。请保留考点，分别提供可用实际接口核对的五项提纲。"
+                )
             missing["static"] = "五问都须实测，不能改成静态，提交空对象 {}"
         if text:
             details["check_questions"] = [
@@ -1013,6 +1034,7 @@ def required_checks(data):
 
 def check_topic(data, files, number, cases):
     """A newly runnable example must still exercise its named public entry."""
+    brief.check_calls(data, files, number, cases)
     original = data.get("proposal") or {}
     if not (
         (data.get("decision") or {}).get("require_checks")
@@ -1290,6 +1312,9 @@ def context(data):
         decision=decision,
         examiner_decisions=requirements(data),
     )
+    if data.get("question_requirements"):
+        result["question_requirements"] = data["question_requirements"]
+        result["scope_policy"] = brief.POLICY
     limits = constraints.input_limits(data)
     if limits:
         result["max_distinct_inputs"] = {f"q{n}": k for n, k in limits.items()}
@@ -1334,13 +1359,22 @@ def scoped_adjustment(data):
     """Use the actual instruction for a focused edit, with no generative restatement."""
     decision = data["decision"]
     target = decision.get("question")
-    if not target or not decision.get("amend") or not decision.get("text"):
+    if not decision.get("amend") or not decision.get("text"):
+        return None
+    if not target and not data.get("document"):
+        target = constraints.discussion_target(decision["text"])
+    if not target:
         return None
     plan = active_plan(data)
-    if not plan.get("outline") or len(decision["text"]) > 1600:
+    if (
+        not plan.get("outline")
+        or target > len(plan["outline"])
+        or len(decision["text"]) > 1600
+    ):
         return None
     outline = list(plan["outline"])
-    outline[target - 1] = decision["text"]
+    if not decision.get("marks_only"):
+        outline[target - 1] = decision["text"]
     return dict(
         summary=plan["summary"],
         suggestion=f"仅按最新的考官要求修订第 {target} 问，其他问题、评分、用例及第一阶段材料均保持原样。",
@@ -1433,10 +1467,43 @@ def adjustment(data, row):
         result["outline"] = [*old[: target - 1], result["outline"][0], *old[target:]]
     if len(result["outline"]) != len(old):
         raise ValueError(f"请按原题顺序提交 {len(old)} 个考点")
+    if not target:
+        for key, topic in brief.fixed(data.get("question_requirements", {})).items():
+            if int(key[1:]) <= len(old):
+                result["outline"][int(key[1:]) - 1] = topic
     return result
 
 
 def plan_prompt(data, feedback=None):
+    packet = context(data)
+    slots = brief.collect(data)
+    assigned = brief.fixed(slots)
+    outline_format = '["逐问说明考点和验证方法，每问一个短字符串"]'
+    instruction = "outline 长度为理解 5、审阅 1、编程 2。"
+    if slots:
+        packet["question_requirements"] = slots
+        packet["scope_policy"] = brief.POLICY
+    if assigned:
+        # Do not give a superseded suggestion the same authority as a human
+        # instruction. The conversation itself is retained in the revision.
+        if brief.unbound(data):
+            packet["proposal"] = None
+        elif packet["proposal"]:
+            packet["proposal"] = {
+                "previous_topics": packet["proposal"].get("outline", []),
+                "status": "旧提纲仅用于理解指代，原题号分配和旧举例均不具有约束力。",
+            }
+        if data["kind"] == "auto":
+            outline_format = '{"未指定的q编号":"该问考点和验证方法"}'
+        else:
+            free = brief.free_keys(assigned, brief.count(data["kind"]))
+            outline_format = json_text({k: "考点和验证方法" for k in free})
+        instruction = (
+            "理解 5 问、审阅 1 问、编程 2 问。平台已按原话填好 "
+            + "、".join(sorted(assigned))
+            + "。outline 是对象，仅填写其余题号（q1 起算），无空位则为 {}。"
+            "勿重复已指定的考点或擅自扩展对照。sources 仍须覆盖所有问的依据。"
+        )
     return (
         header("主命题 Agent，正在访谈考官")
         + """
@@ -1446,10 +1513,14 @@ def plan_prompt(data, feedback=None):
         + """
 先判断考官希望考生做出什么实际判断。缺少深度要求时按真实工作中常见的输入和默认行为起步，同一业务目标用不同的短例子覆盖，不为凑题数扩展到生僻选项。面向新人时优先一个例子一个重点。涉及高级用法要能说明它为什么对目标必要，否则仅作为一句可选的延伸建议。考官已明确要求的高级方向、特定接口和边界应完整保留。
 用考官能直接理解的话写出方案，不写内部协议名和字段名。逐问给出具体可判断的任务，避免每项都重复「平台实测核对」。设计实测前核对执行条件。平台能用公开函数、对象方法、普通数据和已有返回值复现调用，不能写任意辅助函数或注入自定义回调。没有执行条件时优先换为同一考点可运行的例子，不能假定额外服务或文件可用。
-返回 {"kind":"英文枚举","title":"简短标题","audience":"目标考生","difficulty":"难度","summary":"核心目标、范围和排除项","suggestion":"基于源码的建议和默认取舍，简洁不重复","outline":["逐问说明考点和验证方法，每问一个短字符串"],"static":{},"question":"","sources":{...}}。outline 长度为理解 5、审阅 1、编程 2。Python 文字题默认逐问固定源码实测，使用公开接口设计可复现的行为。考生只读文字作答，平台另外执行用例核验返回值、异常、对象状态或顺序。不得因考生无需运行、仓库未附测试等原因免除实测。仅真正纯静态或无法执行的小问可在 static 按题号写明具体理由，例如 {"2":"仅分析模块依赖关系"}。考官要求实测的题目不得改成静态。编程题 static 必须是空对象。所有方案必须提交 sources，证据格式 """
+返回 {"kind":"英文枚举","title":"简短标题","audience":"目标考生","difficulty":"难度","summary":"核心目标、范围和排除项","suggestion":"基于源码的建议和默认取舍，简洁不重复","outline":"""
+        + outline_format
+        + ""","static":{},"question":"","sources":{...}}。"""
+        + instruction
+        + """Python 文字题默认逐问固定源码实测，使用公开接口设计可复现的行为。考生只读文字作答，平台另外执行用例核验返回值、异常、对象状态或顺序。不得因考生无需运行、仓库未附测试等原因免除实测。仅真正纯静态或无法执行的小问可在 static 按题号写明具体理由，例如 {"2":"仅分析模块依赖关系"}。考官要求实测的题目不得改成静态。编程题 static 必须是空对象。所有方案必须提交 sources，证据格式 """
         + CITATION
         + "\n"
-        + json_text({**context(data), "feedback": feedback})
+        + json_text({**packet, "feedback": feedback})
     )
 
 

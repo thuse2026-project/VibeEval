@@ -662,6 +662,92 @@ class StudioTests(unittest.TestCase):
             .json()
         )
 
+    def test_legacy_waiting_plan_refresh_pause_and_change_without_mutating_history(
+        self,
+    ):
+        self.create()
+        proposal = dict(
+            title="增量",
+            kind="repository_understanding",
+            summary="阅读累计行为",
+            suggestion="核对输入",
+            audience="初学者",
+            difficulty="中等",
+            outline=list("甲乙丙丁戊"),
+            sources={"s": dict(path="src/math.py", start=1, end=2)},
+        )
+        with self.factory.begin() as db:
+            draft = records.get_draft(db, self.task, "q1")
+            data = records.get_snapshot(db, draft)
+            old = prompts.plan(data, FILES, proposal, online=True)
+            data["conversation"].append(
+                dict(role="examiner", text="第 3 问考查边界输入。")
+            )
+            data["proposal"] = old
+            records.save_revision(db, draft, data, "waiting", "plan", write_key=key())
+
+        def detail():
+            return self.client.get(self.q).raise_for_status().json()
+
+        def approve(item, message=""):
+            pid = item["content"]["proposal"]["id"]
+            return self.client.post(
+                self.q + "/decisions/" + pid + "/answer",
+                json=dict(
+                    action="draft",
+                    confirm=True,
+                    request_key=key(),
+                    revision=item["revision"],
+                    auto_repair=True,
+                    decision_id=pid,
+                    message=message,
+                ),
+            )
+
+        saved = detail()
+        self.assertTrue(saved["needs_replan"])
+        self.assertEqual(approve(saved).status_code, 409)
+        self.client.post(
+            self.q + "/runs", json=dict(action="plan", revision=2, request_key=key())
+        ).raise_for_status()
+        lease = jobs.claim(self.factory)
+        writer = agent.Agent(lease, Mock(), agent.inputs(lease))
+        answer = dict(
+            proposal, outline=dict(q1="操作", q2="解析", q4="输出", q5="导出")
+        )
+        with patch.object(
+            writer,
+            "turn",
+            return_value=dict(
+                scope="local", session="mock", result=json.dumps(answer), tools=[]
+            ),
+        ) as turn:
+            worker.compose(writer)
+        self.assertEqual(turn.call_count, 1)
+        current = detail()
+        self.assertFalse(current["needs_replan"])
+        self.assertEqual(
+            current["content"]["proposal"]["outline"][2], "第 3 问考查边界输入"
+        )
+        self.assertEqual(current["requirements"], saved["requirements"])
+        job = approve(current).raise_for_status().json()
+        self.client.post(
+            self.q + "/runs/" + job["id"] + "/cancel", json={}
+        ).raise_for_status()
+        self.assertEqual(detail()["job"]["status"], "cancelled")
+        approve(
+            detail(), "只修改第3问，改为核对调用顺序。其余不变。"
+        ).raise_for_status()
+        updated = detail()
+        self.assertEqual(
+            updated["content"]["question_requirements"]["q3"]["topic"],
+            "第3问，改为核对调用顺序",
+        )
+        self.assertEqual(updated["content"]["proposal"], current["content"]["proposal"])
+        with self.factory() as db:
+            draft = records.get_draft(db, self.task, "q1")
+            self.assertEqual(records.get_snapshot(db, draft, 2), data)
+
     def test_owner_flag_and_secret_redaction(self):
         sid = self.source["id"]
         self.create()

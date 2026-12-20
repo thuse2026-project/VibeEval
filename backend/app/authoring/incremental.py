@@ -19,6 +19,7 @@ from app.authoring import (
     transitions,
 )
 from app.authoring.agent import require_tools
+from app.authoring.corrections import NumberedSection
 from app.authoring.draft import Draft
 from app.authoring.opencode import MODEL, RunError
 from app.db.models import AuthoringProof, AuthoringRun
@@ -162,6 +163,9 @@ def grid(material, doc, behavior, image):
             sources={r: packet["sources"][r] for m in q.marks for r in m.refs},
             response=((packet["responses"] or {}).get("retained") or {}).get(key),
         )
+        # Only new approvals carry this field. Keep legacy proof grids identical.
+        if requirement := data.get("question_requirements", {}).get(key):
+            questions[key]["requirement"] = deepcopy(requirement)
     # A reference to another answer joins their review scopes. When the
     # dependency is ambiguous, invalidate the set instead of guessing edges.
     if any(
@@ -177,6 +181,66 @@ def grid(material, doc, behavior, image):
     return dict(shared=shared, questions=questions)
 
 
+def coverage_refs(packet):
+    """Only the affected questions owe evidence, local to their own sample."""
+    return {
+        key: unit["observations"] or unit["marks"]
+        for key, unit in packet["questions"].items()
+        if unit.get("requirement")
+    }
+
+
+def coverage_prompt(packet):
+    refs = coverage_refs(packet)
+    if not refs:
+        return ""
+    example = {k: min(v) + " …" for k, v in refs.items()}
+    return (
+        "逐问对照 requirement 中的考官原话。updates 是按时间追加的更改，最新明确变更优先，已替换的旧要求不算冲突，"
+        "不能用其他题号代替。检查实测输入能否区分要求的行为与相似行为，不能只看函数名。"
+        "题号错位、实测与明确要求冲突或漏掉必考行为时，列 major 的 scope 或 coverage，"
+        "引用原话和具体反证。不要因可选细节阻断。\n"
+        "在同一返回对象顶层另加 coverage，逐问用本问实际观测编号（静态问用评分编号）"
+        "和一句话解释证据，已列阻断问题的问可以省略。结构示意 "
+        + prompts.json_text({"coverage": example})
+        + "。\n"
+    )
+
+
+def coverage(packet, issues, supplied):
+    refs = coverage_refs(packet)
+    blocked = {
+        f"q{i['question']}" for i in issues if i["severity"] in ("major", "decision")
+    }
+    if not refs and supplied is None:
+        return {}
+    if supplied is None:
+        supplied = {}
+    if not isinstance(supplied, dict) or set(supplied) - refs.keys():
+        raise ValueError("coverage 只能引用本批有明确要求的题号")
+    if set(refs) - blocked - supplied.keys():
+        raise ValueError("请核对指定题号的考官原话和实际证据")
+    for key, explanation in supplied.items():
+        if not isinstance(explanation, str):
+            raise ValueError("用一行文字说明考官要求与实际证据的关系")
+        ids = set(
+            re.findall(r"(?<![A-Za-z0-9_])[om][1-9][0-9]*(?![A-Za-z0-9_])", explanation)
+        )
+        if (
+            not ids.intersection(refs[key])
+            or not ids
+            <= (
+                packet["questions"][key]["marks"].keys()
+                | packet["questions"][key]["observations"].keys()
+            )
+            or len(explanation.strip()) < 8
+        ):
+            raise ValueError(
+                f"{key} 的说明需引用本问真实编号 {'、'.join(refs[key])} 和具体理由"
+            )
+    return supplied
+
+
 def request(packet):
     keys = list(sorted(packet["questions"]))
     return (
@@ -190,6 +254,7 @@ major 仅限有直接反证且影响正确作答或判分的硬错误。quote �
 仅交 JSON，checked 必须恰为 """
         + prompts.json_text([int(k[1:]) for k in keys])
         + '，格式 {"checked":[1],"issues":[],"probe":{"question":"q1","mark":"m1","equivalent":"完整同义答案","mistake":"完整错误答案","basis":"说明对应依据与扣分理由"}}。\n'
+        + coverage_prompt(packet)
         + prompts.json_text(packet)
     )
 
@@ -207,6 +272,7 @@ def strings(value):
 
 def parse(doc, packet, row):
     raw = deepcopy(row)
+    supplied = raw.pop("coverage", None)
     for item in raw["issues"]:
         quote = item.pop("quote", "")
         if item["severity"] == "decision":
@@ -267,6 +333,15 @@ def parse(doc, packet, row):
             raise ValueError("before 需为对应发现一个完整字段的原文")
         value.probe = compact.probe_for(doc, p)["probe"]
     result = value.model_dump()
+    try:
+        alignment = coverage(packet, result["issues"], supplied)
+    except ValueError as exc:
+        raise NumberedSection(
+            {"coverage": str(exc) + "。" + coverage_prompt(packet)},
+            {"coverage": ("coverage",)},
+        ) from None
+    if alignment:
+        result["coverage"] = alignment
     if not sources.safe_material(result):
         raise ValueError("审核材料不安全")
     return result
@@ -296,6 +371,7 @@ def carry(current, prior, effort):
 
 def combine(doc, current, batches, revision):
     issues, probe, reused = [], None, []
+    aligned = {}
     seen = set()
     for entry in batches:
         active = set(entry["active"])
@@ -310,6 +386,9 @@ def combine(doc, current, batches, revision):
         if entry["revision"] < revision:
             reused.extend(active)
         result = entry["result"]
+        aligned.update(
+            {k: v for k, v in result.get("coverage", {}).items() if k in active}
+        )
         issues.extend(i for i in result["issues"] if f"q{i['question']}" in active)
         if result["probe"] and result["probe"]["question"] in active:
             probe = result["probe"]
@@ -333,6 +412,8 @@ def combine(doc, current, batches, revision):
         ),
     )
     table, review = compact.present(current, result)
+    for key, explanation in coverage(current, issues, aligned).items():
+        table["questions"][key]["alignment"] = explanation
     table.update(protocol=PROTOCOL, reused=sorted(reused))
     return table, review, result
 
@@ -418,13 +499,19 @@ def verify(material, doc, evidence, *, approved=True):
                     for v in unit["sources"].values()
                 },
             )
-        typed = compact.Review.model_validate(result)
+        typed = compact.Review.model_validate(
+            {k: v for k, v in result.items() if k != "coverage"}
+        )
+        normalized = typed.model_dump()
+        alignment = coverage(packet, result["issues"], result.get("coverage"))
+        if alignment:
+            normalized["coverage"] = alignment
         if (
             receipt["model"] != MODEL
             or receipt.get("delivery") != attachment
             or receipt["input_hash"] != digest(prompt)
             or receipt["output_hash"] != digest(result)
-            or digest(typed.model_dump()) != digest(result)
+            or digest(normalized) != digest(result)
             or sorted(typed.checked) != sorted(int(k[1:]) for k in packet["questions"])
             or any(i.question not in typed.checked for i in typed.issues)
             or (typed.probe and typed.probe["question"] not in packet["questions"])

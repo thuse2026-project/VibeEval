@@ -46,8 +46,15 @@ class IncrementalTests(TestCase):
 
         units = json.loads(prompt.splitlines()[-1])["questions"]
         self.asked.append(sorted(units))
+        evidence = {
+            k: next(iter(u["observations"] or u["marks"]))
+            + " 通过该输入验证增量计算后的实际结果"
+            for k, u in units.items()
+            if u.get("requirement")
+        }
         result = validate(
             dict(
+                **({"coverage": evidence} if evidence else {}),
                 checked=[int(k[1:]) for k in units],
                 issues=[],
                 probe=dict(
@@ -109,6 +116,35 @@ class IncrementalTests(TestCase):
         batch["receipt"]["delivery"]["mode"] = "inline-v2"
         with self.assertRaises(ValueError):
             incremental.verify(self.inputs, self.doc, ev)
+
+    def test_numbered_scope_is_reviewed_locally_with_real_evidence(self):
+        self.data["question_requirements"] = {"q2": {"topic": "第二问考查增量的计算"}}
+        full = self.inspect()
+        sheet = full["public"]["verification"]["questions"]["q2"]
+        self.assertIn("实际结果", sheet["alignment"])
+        packet = full["checks"]["batches"][0]["packet"]
+        for supplied in (
+            {},
+            {"q2": "o99 一条没有实测支持的推断"},
+            {"q3": "m1 这条不属于指定的题号"},
+        ):
+            with self.assertRaises(ValueError):
+                incremental.coverage(packet, [], supplied)
+        self.assertFalse(
+            incremental.coverage(packet, [{"question": 2, "severity": "major"}], {})
+        )
+        self.data["question_requirements"]["q2"]["updates"] = ["也要核对零输入"]
+        local = self.inspect(full)
+        self.assertEqual(self.asked[-1], ["q2"])
+        self.assertEqual(
+            local["public"]["verification"]["reused"], ["q1", "q3", "q4", "q5"]
+        )
+        forged = deepcopy(local)
+        forged["checks"]["batches"][-1]["result"]["coverage"]["q2"] = (
+            "o999 冒用其他证据"
+        )
+        with self.assertRaises(ValueError):
+            incremental.verify(self.inputs, self.doc, forged)
 
     def test_one_edit_two_replays_and_forgery(self):
         full = self.inspect()

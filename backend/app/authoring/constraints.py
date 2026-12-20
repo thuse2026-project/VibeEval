@@ -213,10 +213,17 @@ def lengths(text):
 
 def for_question(data, n):
     decision = data.get("decision") or {}
-    if decision.get("question") != n or not decision.get("amend"):
-        return {}
-    text = decision.get("text", "")
+    row = data.get("question_requirements", {}).get(f"q{n}", {})
     rules = {}
+    for instruction in [row.get("topic", ""), *row.get("updates", ())]:
+        if re.search(r"不再限制|不限|取消.{0,6}限制|放宽", instruction):
+            rules.pop("input_list_length", None)
+        sizes = lengths(instruction)
+        if len(sizes) == 1:
+            rules["input_list_length"] = next(iter(sizes))
+    if decision.get("question") != n or not decision.get("amend"):
+        return rules
+    text = decision.get("text", "")
     sizes = lengths(text)
     if len(sizes) == 1:
         rules["input_list_length"] = next(iter(sizes))
