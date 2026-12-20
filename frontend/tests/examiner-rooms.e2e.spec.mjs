@@ -196,6 +196,21 @@ test('switching from fixed to custom restores the draft across bank navigation a
   await expect(page.getByLabel('考生姓名')).toHaveValue('草稿考生');
   await expect(page.getByRole('button', { name: '我的题库', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel('本场题序').getByRole('listitem')).toHaveCount(1);
+  await page.goto('/admin/r2/questions?scope=public&draft=missing');
+  await page.getByRole('button', { name: '我的题库', exact: true }).click();
+  await expect(page).toHaveURL(/scope=mine&draft=missing/);
+  const nav = page.getByRole('navigation', { name: '考官导航' });
+  await expect(nav.getByRole('link', { name: '题库' })).toHaveAttribute('href', /draft=missing/);
+  await expect(nav.getByRole('link', { name: /组卷草稿/ })).toHaveCount(0);
+  await expect(nav.getByRole('link', { name: '出题' })).toHaveAttribute('href', /draft%3Dmissing/);
+  await expect(page.getByText(/当前标签页没有这份组卷草稿/)).toBeVisible();
+  await expect(page.getByRole('button', { name: '题目版本 审阅题' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /加入当前试卷/ })).toHaveCount(0);
+  const author = page.locator('.bank-page').getByRole('link', { name: '出题' });
+  expect(new URL(await author.getAttribute('href'), page.url()).searchParams.get('return_to'))
+    .toBe('/admin/r2/questions?scope=mine&draft=missing');
+  await page.goto(url);
+  await expect(page.getByLabel('考生姓名')).toHaveValue('草稿考生');
   await page.getByRole('button', { name: '取消' }).click();
   await page.goto(url);
   await expect(page.getByRole('form', { name: '创建考试房间' })).toHaveCount(0);
@@ -220,6 +235,38 @@ test('refreshing a room result reopens the selected receipt even for identically
   await expect(page.getByRole('button', { name: /2\. 同名审阅题/ })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByText('提交说明：提交说明 B')).toBeVisible();
   await expect(page.getByText('提交说明：提交说明 A')).toHaveCount(0);
+});
+
+test('creation waits for durable retry state and includes the displayed account', async ({ page }) => {
+  const accounts = [];
+  await openRooms(page, route => {
+    if (route.request().method() === 'POST') {
+      accounts.push(route.request().headers()['x-vibeeval-examiner']);
+      return route.fulfill({ json: { room: room('甲'), token: 'fixture-once', entry_url: '/entry' } });
+    }
+    return route.fulfill({ json: { items: [], next_cursor: null, meta: { ...meta,
+      current_template: { title: '固定卷', can_create: true, version: 'v1' } } } });
+  });
+  await page.getByRole('button', { name: '创建房间' }).click();
+  await page.getByRole('combobox', { name: '试卷', exact: true }).selectOption('fixed');
+  await page.getByLabel('考生姓名').fill('甲');
+  await page.getByLabel(/入场截止/).fill(new Date(Date.now() + 172800000).toISOString().slice(0, 16));
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith('vibeeval:paper:') && JSON.parse(value).pendingCreation) throw new Error('quota');
+      save.call(this, key, value);
+    };
+  });
+  const create = page.getByRole('button', { name: '生成凭证' });
+  await create.click();
+  await expect(page.getByRole('alert')).toContainText('无法保存组卷草稿');
+  expect(accounts).toEqual([]);
+  await page.reload();
+  await expect(page.getByLabel('考生姓名')).toHaveValue('甲');
+  await create.click();
+  await expect(page.getByText('fixture-once')).toBeVisible();
+  expect(accounts).toEqual(['teacher']);
 });
 
 test('rechecking an interrupted creation after a template change sends the original request', async ({ page }) => {
@@ -275,6 +322,9 @@ test('version preview verifies the selected item and keeps filters separate in b
   await page.getByLabel('准备状态').selectOption('ready');
   await button('题目版本 同名题').click();
   const select = button('加入当前试卷 同名题');
+  await expect(button('查看全部状态')).toBeVisible();
+  await expect(select).toHaveCount(0);
+  await button('查看全部状态').click();
   await expect(page.getByRole('alert')).toContainText('准备状态已更新');
   await expect(select).toBeDisabled();
   await expect(page.getByText('错误版本不可显示')).toHaveCount(0);

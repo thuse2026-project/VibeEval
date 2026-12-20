@@ -56,8 +56,8 @@ export default function RoomComposer({ account, id, draft, scope, initialMeta, o
   function changeScope(value: Scope) {
     // A different catalogue does not change the idempotent creation request.
     const next = { ...form, scope: value };
+    if (!persist(next)) return;
     setForm(next);
-    persist(next);
     onNavigate(composeUrl(id, value), true);
   }
 
@@ -73,8 +73,8 @@ export default function RoomComposer({ account, id, draft, scope, initialMeta, o
     // A reload can happen after the server commits but before the response arrives.
     // Preserve the original version and key so the server can return that room even after expiry.
     const attempt = { ...form, pendingCreation: true, templateVersion: form.templateVersion ?? template?.version };
+    if (!persist(attempt)) return;
     setForm(attempt);
-    persist(attempt);
     setBusy(true);
     setError('');
     try {

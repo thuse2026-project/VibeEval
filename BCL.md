@@ -441,6 +441,10 @@ BCL 只读复审：首轮两个 blocking 已修复，分别固定考生快照与
 - [x] 首页突出出题和房间，题库作次入口。出题沿用任务与 ZIP，入库定位对应题目，不改 Agent 和计费。
 - [x] 题库和组卷共用编号、详情与公私选题，题库能开始或接续组卷，草稿保留顺序和入场设置。
 - [x] 房间以列表为主，新建时组卷，已交卷可集中阅卷并返回。阅卷和房间独立记忆筛选。固定卷及建房待确认时，导航出题回到我的题库。
+- [x] 草稿保存失败时阻止建房。跨标签页切换账号后，后端核对页面账号与会话，拒绝旧页面的建房及退出请求。旧客户端没有账号标头时仍兼容。
+- [x] 详情版本不一致时移出可组卷筛选，可查看全部状态后重试。题库切换、顶栏、出题及入库记录链接保留失效草稿编号，避免套用其他草稿。
+
+本轮自检在本地运行，未接触展示环境。Playwright 的 examiner-rooms、stage-review、r2-dynamic-paper、r2-examiner-evidence、r2-question-evidence 共 53 项模拟接口检查最终全过。答卷分页滚动曾遇到一次元素脱离页面，整组重跑未复现。隔离 PostgreSQL 及后端考试流程等 13 个模块共 110 项通过，追加退出保护后单独复跑 test_admin_login.py 共 10 项通过，含重复用例。
 
 设计依据为 12 月 18 日会议字幕、白板和 [UI UX Pro Max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/tree/33026f90ac8b5f9953d8e4c8c33c7c695b072d1e)。实际运行 scripts/search.py 的 education assessment dashboard --design-system、geometric bold typography --domain style、educational platform --domain product 和换行、提交反馈、React 检索。采用网格、几何色块、青绿配色和键盘焦点，双入口等距插画为本项目原创。保留现有中文字体。
 

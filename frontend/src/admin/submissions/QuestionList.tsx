@@ -177,7 +177,8 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
   }
   const current = result?.query === query ? result : null;
   const term = search.trim().toLowerCase();
-  const matches = current?.items.filter(q => locate ? q.question_version_id === locate : (!kind || q.kind === kind) && (!status || q.import_status === status)
+  const matches = current?.items.filter(q => locate ? q.question_version_id === locate : (!kind || q.kind === kind)
+    && (!status || (blocked[q.question_version_id] ? 'failed' : q.import_status) === status)
     && [q.title, q.repository_name, q.repository_id, q.question_id, q.question_version_id, q.source_commit, kinds[q.kind]]
       .some(field => field?.toLowerCase().includes(term))) ?? [];
   const hintFor = versionHints([...(current?.items ?? []), ...selected]);
@@ -212,6 +213,10 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
       {(term || kind || status) && !!matches.length && <button type="button" className="text-action" onClick={clear}>清除筛选</button>}
       {current && !current.error && <small className="bank-count" aria-live="polite">{matches.length} 道题</small>}
     </div>}
+    {!locate && status === 'ready' && Object.values(blocked).some(Boolean) &&
+      <p className="flow-note" role="status">详情校验失败的题目已从可组卷列表移除。
+        <button type="button" className="text-action" onClick={() => update({ status: '' })}>查看全部状态</button>
+      </p>}
     {full && <p className="flow-note" role="status">已达 16 题上限，移除题目后可继续添加。</p>}
     {!current ? <p className="empty-state" role="status">正在读取题目…</p> : current.error
       ? <div className="room-error"><p role="alert">{current.error}</p><button type="button" onClick={refresh}>重新读取题库</button></div>

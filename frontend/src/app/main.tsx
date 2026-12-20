@@ -1,4 +1,4 @@
-import { lazy, Suspense, StrictMode, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import Login from '../admin/login/Login';
 import Entry from '../candidate/entry/Entry';
@@ -12,7 +12,7 @@ import QuestionAuthoring from '../admin/submissions/QuestionAuthoring';
 import type { ReviewDraft } from '../admin/submissions/reviewModel';
 import { bankPath, clearFilters } from '../admin/submissions/paperDraft';
 import { saveRoomView } from '../admin/submissions/roomModel';
-import { api, ApiError, type Examiner } from '../shared/api';
+import { api, ApiError, setActiveExaminer, type Examiner } from '../shared/api';
 import './style.css';
 import { CandidateAppearance } from '../shared/components/CandidateAppearance';
 import { CandidateFrame } from '../shared/components/CandidateFrame';
@@ -25,6 +25,10 @@ const FourStageReview = lazy(() => import('../admin/submissions/FourStageReview'
 
 function App() {
   const [user, setUser] = useState<Examiner | null>(null);
+  useLayoutEffect(() => {
+    setActiveExaminer(user?.username);
+    return () => setActiveExaminer();
+  }, [user?.username]);
   const [loading, setLoading] = useState(true);
   const [connectionError, setConnectionError] = useState('');
   const [notice, setNotice] = useState('');
@@ -154,7 +158,10 @@ function App() {
       clearInterrupted();
       setNotice('已安全退出登录。'); navigate(stagedAdmin ? '/admin/r2' : '/admin/login', true);
     }
-    catch (error) { setLogoutError((error as Error).message); }
+    catch (error) {
+      if (error instanceof ApiError && error.status === 401) expireSession();
+      else setLogoutError((error as Error).message);
+    }
     finally { setLoggingOut(false); }
   }
 

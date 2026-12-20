@@ -39,16 +39,17 @@ export function ExaminerNav({ account, path, search }: { account: string; path: 
   const back = params.get('return_to') ?? '';
   const id = params.get('draft') ?? new URLSearchParams(back.split('?')[1] ?? '').get('draft');
   const active = loadDraft(account, id);
-  const recent = active && id ? { id, draft: active } : recentDraft(account);
+  const recent = id ? (active ? { id, draft: active } : null) : recentDraft(account);
+  const missing = id && !active ? id : null;
   const paper = recent && composeUrl(recent.id, recent.draft.scope ?? 'public');
   const review = path.includes('/submissions') || params.get('view') === 'review';
   const returnTo = recent && !recent.draft.fixed && !recent.draft.pendingCreation
-    ? composeUrl(recent.id, 'mine') : bankUrl('mine', null);
+    ? composeUrl(recent.id, 'mine') : bankUrl('mine', missing);
   const composing = !!active && path.endsWith('/rooms');
   const links = [
     ['首页', '/admin/r2', false],
     ['出题', authoringUrl(returnTo) ?? '/admin/r2/authoring', path.includes('/authoring')],
-    ['题库', bankUrl('public', recent?.id ?? null), path.includes('/questions')],
+    ['题库', bankUrl('public', recent?.id ?? missing), path.includes('/questions')],
     ['考试房间', roomsPath, !review && path.includes('/rooms') && !active],
     ['阅卷', roomsPath + '?view=review', review],
   ] as const;

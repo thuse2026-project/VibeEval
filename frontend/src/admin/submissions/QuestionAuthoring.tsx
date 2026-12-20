@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, ApiError } from '../../shared/api';
+import { api, ApiError, examinerHeaders } from '../../shared/api';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { composeUrl, bankUrl, roomsPath } from './paperDraft';
 import { bindingMessage, questionKinds as kinds, questionStatuses, versionHints } from './questionLabels';
@@ -37,7 +37,7 @@ async function transfer(path: string, file?: Blob) {
     return await fetch(`${base}/${authoring}/${path}`, {
       method: file ? 'POST' : 'GET',
       credentials: 'same-origin', cache: 'no-store',
-      headers: { 'X-VibeEval-Request': '1', ...(file && { 'Content-Type': 'application/zip' }) },
+      headers: { ...examinerHeaders(), 'X-VibeEval-Request': '1', ...(file && { 'Content-Type': 'application/zip' }) },
       body: file,
       signal: AbortSignal.timeout(15000),
     });

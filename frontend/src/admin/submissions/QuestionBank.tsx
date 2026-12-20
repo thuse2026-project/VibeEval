@@ -11,7 +11,7 @@ export default function QuestionBank({ account, search, onNavigate, onExpired }:
   const draftId = params.get('draft') ?? recentDraft(account)?.id ?? null;
   const draft = loadDraft(account, draftId);
   const [error, setError] = useState('');
-  const authoring = authoringUrl(bankUrl('mine', draft ? draftId : null));
+  const authoring = authoringUrl(bankUrl('mine', draftId));
   const [notice, setNotice] = useState('');
   const editable = draft && !draft.fixed && !draft.pendingCreation;
   function select(question: Question) {
@@ -48,7 +48,7 @@ export default function QuestionBank({ account, search, onNavigate, onExpired }:
     {error && <p role="alert">{error}</p>}
     {draftId && !draft && <p role="status">当前标签页没有这份组卷草稿，请返回考试房间重新组卷。</p>}
     <section className="examiner-card">
-      <QuestionList key={scope} scope={scope} account={account} draftId={draft ? draftId : null} onScope={s => onNavigate(bankUrl(s, draft ? draftId : null))}
+      <QuestionList key={scope} scope={scope} account={account} draftId={draftId} onScope={s => onNavigate(bankUrl(s, draftId))}
         action={draft ? "加入当前试卷" : "用此题组卷"} selected={draft?.selection.items}
         onSelect={editable || !draftId ? select : undefined} onExpired={onExpired} />
     </section>
