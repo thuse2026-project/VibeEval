@@ -374,6 +374,7 @@
 .studio-plan li small { margin-block:0; }
 .studio-plan li .studio-markdown { padding:0; }
 .studio-plan li .studio-markdown p { line-height:1.65; }
+.studio-plan .studio-assigned { display:block; color:var(--accent); font-size:var(--text-13); font-weight:600; }
 .studio-proposal > .studio-markdown:last-child { padding-bottom:0; }
 .studio-pane-choice { display:none; }
 .studio .studio-composer .studio-consent { margin:0; }

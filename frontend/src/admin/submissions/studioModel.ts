@@ -30,6 +30,7 @@ export type Review = { method?: string; verdict: string; fields: string[]; refs:
 export type Proposal = {
   title: string; id: string; summary: string; suggestion: string; question: string;
   audience?: string; difficulty?: string; outline?: string[]; static?: Record<string, string>; check_questions?: number[];
+  fixed_questions?: number[];
   sources: Record<string, Line>; phases: { title: string; minutes: number; capabilities: string[] }[];
 };
 export type Discussion = {
@@ -54,10 +55,12 @@ export type Variants = Record<string, Record<string, string>>;
 export type Content = {
   kind: string; goal: string; scope: Scope | null; decision: { id: string; text: string; at: number; question?: number; require_checks?: boolean; amend?: boolean; approved_revision?: number } | null;
   advice?: Review | null; proposal: Proposal | null; adjustment?: Pick<Proposal, 'summary' | 'suggestion' | 'outline'>; amendment_outline?: string[];
+  question_requirements?: Record<string, { topic?: string; updates?: string[] }>;
   document: Document | null; variants: Variants; preliminary?: Review;
   conversation: { role: string; text: string }[]; original?: { item_key: string; markdown: string };
 };
 export type QuestionEvidence = {
+  alignment?: string;
   independent: { answer: string; gap: string; evidence: Line };
   verdict: '一致' | '独立解有误' | '需修订'; basis: string;
   dispute?: { objections: string[]; response: { basis: string; refs: string[] } }; resolution?: string;
@@ -100,6 +103,7 @@ export type Detail = Item & {
   automatic?: boolean; draft_count?: number; retain_original_topics?: boolean;
   verified_summary?: string | null;
   discussions?: Discussion[]; requirements?: string[];
+  needs_replan?: boolean;
   repair_limit?: number;
   review_scope?: number[];
   pending_review?: { revision: number; issues: string[] };

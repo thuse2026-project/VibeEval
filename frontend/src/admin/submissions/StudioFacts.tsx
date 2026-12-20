@@ -66,6 +66,15 @@ export function FactReview({ proof, content, index, select }: {
     {reused.length ? <p>{!!changed.length && <>本次独立审核第 {numbers(changed)} 问。</>}第 {numbers(reused)} 问的材料和要求未变，已核对并沿用审核记录。</p> :
       <p>审核员已读取固定源码，核对 {Object.keys(verified.questions).length} 问的题意、答案、验证依据和评分规则。</p>}
     {!!retained && <p>{retained} 组程序、源码与运行环境未变，已核对并沿用实测及复跑记录。</p>}
+    {Object.entries(verified.questions).map(([id, sheet]) => {
+      const requirement = content.question_requirements?.[id];
+      if (!sheet.alignment || !requirement) return null;
+      return <details key={id}>
+        <summary>第 {id.slice(1)} 问 · 你的要求与审核依据</summary>
+        {[requirement.topic, ...(requirement.updates ?? [])].map((line, i) => line && <p className="studio-note studio-preline" key={i}>{line}</p>)}
+        <Text value={sheet.alignment.replace(/\bo(\d+)\b/g, '实测 $1').replace(/\bm(\d+)\b/g, '评分点 $1')} />
+      </details>;
+    })}
     {proof.review.issues.map((issue, i) => <Text key={i} value={issue} />)}
     {!!proof.review.warnings?.length && <details open><summary>供考官判断 · {proof.review.warnings.length} 条</summary>
       {proof.review.warnings.map((issue, i) => <Text key={i} value={issue} />)}</details>}

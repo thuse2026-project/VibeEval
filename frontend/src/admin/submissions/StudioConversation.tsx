@@ -194,6 +194,7 @@ type Props = {
 export default function StudioConversation({ inputId, item, readOnly, active, events, pending, run, cancel, save, revise, returnTo, local, download, allChecks, setAllChecks }: Props) {
   const data = item.content;
   const proposed = confirmedPlan(item);
+  const regroup = !!item.needs_replan && !!proposed && !data.document;
   const input = useStudioInput(inputId + ':requirements', { text: '' });
   const { text: message, target: partChoice } = input;
   const [editing, setEditing] = useState(false);
@@ -314,8 +315,12 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
           {history.map((entry, i) => <article key={i} data-speaker={entry.role}>
             <strong>{entry.role === 'examiner' ? '考官' : entry.role === 'reviewer' ? '独立复审' : '命题 Agent'}</strong>
             <p className="studio-preline">{entry.text}</p></article>)}</details>}
-        {proposed && <details className="studio-proposal" open={!data.document && !current && !failed && !notes.length}>
-          <summary>{data.decision?.amend && data.decision.approved_revision === item.revision ? '原方案与本次调整' : data.decision ? '已确认的方案' : 'Agent 建议'}</summary>
+        {regroup && !current && <div className="studio-recommend" role="status">
+          <h3>已保留你指定的考点和题号</h3>
+          <p>旧方案还没有按这些题号整理。重新整理后，你可以核对每一问，再确认命题。</p>
+        </div>}
+        {proposed && <details className="studio-proposal" open={!regroup && !data.document && !current && !failed && !notes.length}>
+          <summary>{regroup ? '查看旧方案' : data.decision?.amend && data.decision.approved_revision === item.revision ? '原方案与本次调整' : data.decision ? '已确认的方案' : 'Agent 建议'}</summary>
           <h3>{data.decision ? proposed.title : '方案概述'}</h3>
           <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(proposed.summary ?? '', true)} />
           {(!!data.document || !!proposed.outline?.length) && proposed.suggestion && proposed.suggestion !== proposed.summary &&
@@ -368,7 +373,10 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
             ? '这次修订未能完成。你的要求和上一份草稿都已保留。' : errorText(item.job.error_code)}</p>}
           {item.job.error_code === 'UNRESOLVED_CHECK' ? <details onToggle={revealDetails}><summary>查看复核疑点（未采信）</summary>
             <p className="studio-preline">{item.feedback}</p></details> : <>
-            {item.feedback && <p className="studio-preline">{item.feedback}</p>}
+          {item.job.action === 'plan' && item.job.error_code === 'PROPOSAL_FORMAT' ?
+            <><p>已保存你的要求。重新分析时会按原题号整理方案，无需再输入。</p>
+              {item.feedback && <details><summary>查看技术详情</summary><p className="studio-preline">{item.feedback}</p></details>}</>
+            : item.feedback && <p className="studio-preline">{item.feedback}</p>}
             {item.job.error_code && <small>原因编号 {item.job.error_code}</small>}
           </>}
         </>}
@@ -472,7 +480,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
             '可在下方选择小问，继续上次修订。也可以在这里补充新的要求。' : actionHint(item)} />
       </label>
       {input.restored && <small>已恢复此标签页尚未发送的要求。</small>}
-      {proposed && item.automatic && !resume && !repair && <small>确认后自动起草、验证和审核。可随时暂停修改，入库前由你确认。</small>}
+      {proposed && item.automatic && !resume && !repair && !regroup && <small>确认后自动起草、验证和审核。可随时暂停修改，入库前由你确认。</small>}
       {repair && !resume && <small>{atLimit ? '已达本次修订上限。' : '已停下，等待你确认。'}点击后最多修订和复验 {item.repair_limit} 轮，可随时暂停。通过后由你确认入库。</small>}
       <div className="studio-actions">
         {data.document && (!resume || !!message.trim()) && <label>修订范围
@@ -482,7 +490,9 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
           </select>
         </label>}
         {offerChecks && <button className="studio-primary" disabled={busy} onClick={addChecks}>补齐用例并复验</button>}
-        {resume && !message.trim() ? <button className={offerChecks ? 'studio-text' : 'studio-primary'} disabled={busy}
+        {regroup ? <button className="studio-primary" disabled={busy} onClick={() => void compose(false)}>
+          <WorkspaceIcon name="agent" />{message.trim() ? '合并补充要求并重新整理' : '按指定题号重新整理'}</button>
+        : resume && !message.trim() ? <button className={offerChecks ? 'studio-text' : 'studio-primary'} disabled={busy}
           onClick={() => void run({ action: resume.action, resume_id: resume.id })}>
           {resume.error_code === 'BUDGET' ? '额度调整后继续' : '按原要求继续'}</button> : proposed ? <>
           {message.trim() && <button disabled={busy || message.length > messageLimit} onClick={() => void compose(false)}>先重新讨论方案</button>}

@@ -382,6 +382,7 @@ export default function StudioMaterials({ item, save, disabled, edit, expire, al
     </div>
     <div className="studio-panel-body" key={tab}>
       {tab === 'public' && (plan ? <>
+        {item.needs_replan && <p className="studio-note">这是升级前的方案，题号可能与要求不符。请先在对话中按指定题号重新整理。</p>}
         {data.decision && <p className="studio-note studio-preline">{item.retain_original_topics
           ? '已保留原提纲。每一问都将用固定源码实测。' : '最新要求 · ' + data.decision.text}</p>}
         {data.decision?.amend && data.decision.approved_revision === item.revision ? <>

@@ -10,8 +10,11 @@ export function Outline({ plan, all }: { plan: Proposal; all?: boolean }) {
     <p>{[plan.audience, plan.difficulty].filter(Boolean).join(' · ')}</p>
     <ol>{plan.outline.map((topic, i) => {
       const verify = all || plan.check_questions?.includes(i + 1);
-      const text = topic.replace(/^\s*(?:第\s*)?[1-5]\s*(?:问|[.、)）])\s*[：:]?\s*/, '');
-      return <li key={i}><div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(text, true)} />
+      const assigned = plan.fixed_questions?.includes(i + 1);
+      const text = topic.replace(/^\s*(?:(?:第\s*)?[一二三四五1-5]\s*(?:小?问|小题|[.、)）])|[qQ][1-5]\b)\s*[：:]?\s*/, '');
+      return <li key={i}>
+        {assigned && <strong className="studio-assigned">你指定的考点</strong>}
+        <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(text, true)} />
         {verify ? <small>固定源码实测</small> : plan.static?.[i + 1] && <small>源码审阅 · {plan.static[i + 1]}</small>}
       </li>;
     })}</ol>
