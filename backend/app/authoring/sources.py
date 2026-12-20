@@ -6,6 +6,7 @@ invoke git or pass repository configuration to OpenCode.
 
 import hashlib
 import io
+import logging
 import re
 import stat
 import time
@@ -186,6 +187,70 @@ class Github(Strict):
     token: SecretStr | None = None
 
 
+_github_log = logging.getLogger(__name__)
+
+
+class _GithubTransient(Exception):
+    """Retry only an idempotent upstream step, never a registration."""
+
+
+def _status(response, stage, expected):
+    code = response.status_code
+    if code == expected:
+        return
+    # Never log a signed URL, credentials, headers, repository or response body.
+    _github_log.warning("github fetch stage=%s status=%s", stage, code)
+    if code == 429 or (
+        code == 403
+        and (
+            response.headers.get("x-ratelimit-remaining") == "0"
+            or "retry-after" in response.headers
+        )
+    ):
+        raise HTTPException(
+            429, "GitHub 请求已限流。请稍后再试，或上传对应版本的源码 ZIP。"
+        )
+    if code in (401, 403):
+        raise HTTPException(422, "GitHub 拒绝访问，请检查只读授权及仓库访问范围。")
+    if code in (404, 422):
+        raise HTTPException(
+            422, "找不到仓库或指定版本。请核对地址和版本，私有仓库还需提供只读授权。"
+        )
+    if code in (408, 500, 502, 503, 504) and "retry-after" not in response.headers:
+        raise _GithubTransient
+    if 300 <= code < 400:
+        raise HTTPException(422, "仓库地址发生跳转，请使用当前的 GitHub 仓库地址。")
+    raise HTTPException(
+        502, f"GitHub 暂时无法完成请求（HTTP {code}），请稍后重试或上传源码 ZIP。"
+    )
+
+
+def _download(client, url, version, deadline):
+    data = bytearray()
+    with client.stream("GET", url) as response:
+        _status(response, "archive", 200)
+        for block in response.iter_bytes(65536):
+            require(
+                len(data) + len(block) <= ARCHIVE_BYTES,
+                "仓库压缩包超过 16 MiB，请上传所需文件的源码 ZIP",
+            )
+            if time.monotonic() >= deadline:
+                raise HTTPException(504, "源码下载超时，请稍后重试或上传源码 ZIP。")
+            data.extend(block)
+    # GitHub archives carry the *resolved commit* as the ZIP comment. A
+    # matching URL, filename or directory is insufficient to pin a snapshot.
+    try:
+        with ZipFile(io.BytesIO(data)) as archive:
+            require(
+                archive.comment == version.encode("ascii"),
+                "下载的源码与指定提交不一致，请核对版本后重试。",
+            )
+    except (BadZipFile, UnicodeError, ValueError, EOFError):
+        _github_log.warning("github fetch stage=archive invalid_zip")
+        raise _GithubTransient from None
+    return bytes(data)
+
+
 def fetch_github(request: Github):
     match = GITHUB_REPO.fullmatch(request.repository)
     require(
@@ -208,50 +273,69 @@ def fetch_github(request: Github):
         )
         headers["Authorization"] = "Bearer " + token
     endpoint = "https://api.github.com/repos/" + repo
-    try:
-        with httpx.Client(
-            timeout=25, trust_env=False, follow_redirects=False
-        ) as client:
+    deadline = time.monotonic() + 70
+    retried = False
+
+    def attempt(stage, fetch):
+        nonlocal retried
+        while True:
+            if time.monotonic() >= deadline:
+                raise HTTPException(504, "读取 GitHub 超时，请稍后重试或上传源码 ZIP。")
+            try:
+                return fetch()
+            except (_GithubTransient, httpx.TransportError, httpx.DecodingError) as exc:
+                _github_log.warning(
+                    "github fetch stage=%s error=%s retried=%s",
+                    stage,
+                    type(exc).__name__,
+                    retried,
+                )
+                if retried:
+                    raise HTTPException(
+                        502,
+                        "GitHub 连接暂时不稳定，已自动重试一次。请稍后再试或上传源码 ZIP。",
+                    ) from None
+                retried = True
+                time.sleep(0.25)
+            except (httpx.HTTPError, KeyError, ValueError, TypeError):
+                _github_log.warning("github fetch stage=%s invalid_response", stage)
+                raise HTTPException(
+                    502, "GitHub 返回的数据不完整，请稍后重试或上传源码 ZIP。"
+                ) from None
+
+    with httpx.Client(timeout=20, trust_env=False, follow_redirects=False) as client:
+
+        def resolve():
             found = client.get(
                 endpoint + "/commits/" + quote(request.ref, safe=""), headers=headers
             )
-            require(
-                found.status_code == 200,
-                "无法读取仓库或版本，请检查地址、授权范围和 GitHub 配额，或上传源码 ZIP",
-            )
+            _status(found, "resolve", 200)
             version = found.json()["sha"]
             require(re.fullmatch("[0-9a-f]{40}", version), "未获得完整提交号")
+            return version
+
+        version = (
+            request.ref.lower()
+            if re.fullmatch("[0-9a-fA-F]{40}", request.ref)
+            else attempt("resolve", resolve)
+        )
+
+        def download():
             url = "https://codeload.github.com/" + repo + "/zip/" + version
             if request.token is not None:
-                # A private zipball is a one-use download. Never forward credentials to a redirect.
+                # Reacquire a one-use ticket on a transport failure. Never
+                # forward the API Authorization header to the download host.
                 ticket = client.get(endpoint + "/zipball/" + version, headers=headers)
+                _status(ticket, "ticket", 302)
                 url = ticket.headers.get("location", "")
                 parts = urlsplit(url)
                 require(
-                    ticket.status_code == 302
-                    and parts.scheme == "https"
-                    and parts.netloc == "codeload.github.com",
+                    parts.scheme == "https" and parts.netloc == "codeload.github.com",
                     "未获得允许的 GitHub 私有仓库下载地址",
                 )
-            data = bytearray()
-            with client.stream("GET", url) as response:
-                require(
-                    response.status_code == 200,
-                    "固定版本下载失败，请检查权限或上传源码 ZIP",
-                )
-                start = time.monotonic()
-                for block in response.iter_bytes(65536):
-                    require(
-                        len(data) + len(block) <= ARCHIVE_BYTES
-                        and time.monotonic() - start < 60,
-                        "下载超时或仓库过大，请上传所需文件的源码 ZIP",
-                    )
-                    data.extend(block)
-            return repo, version, bytes(data)
-    except (httpx.HTTPError, KeyError, ValueError, TypeError):
-        raise HTTPException(
-            502, "GitHub 请求未完成，请稍后重试或上传源码 ZIP"
-        ) from None
+            return _download(client, url, version, deadline)
+
+        return repo, version, attempt("download", download)
 
 
 def source(owner, repository, raw, version=None, *, private=False):
