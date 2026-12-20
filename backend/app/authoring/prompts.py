@@ -19,7 +19,13 @@ from app.authoring import (
     sources,
     transitions,
 )
-from app.authoring.corrections import DraftParts, Parts, TitlePart, question_parts
+from app.authoring.corrections import (
+    DraftParts,
+    Parts,
+    PlanParts,
+    TitlePart,
+    question_parts,
+)
 from app.authoring.draft import (
     KIND_NAMES,
     Detail,
@@ -432,14 +438,14 @@ def plan(data, files, result, *, online=False):
             )
         if not errors or len(errors) > 3:
             raise
-        raise Parts(errors, {key: (key,) for key in errors}) from None
+        raise PlanParts(errors) from None
     kind = proposal.kind
     if data["kind"] not in ("auto", kind):
         raise ValueError("请使用考官指定的题型")
     details = proposal.model_dump(mode="json")
+    missing = {}
     if online:
         count = {"repository_understanding": 5, "code_review": 1}.get(kind, 2)
-        missing = {}
         if not proposal.audience:
             missing["audience"] = "请写明建议的目标考生"
         if not proposal.difficulty:
@@ -466,8 +472,6 @@ def plan(data, files, result, *, online=False):
                 "考官明确要求逐问实测。请保留考点，分别提供可用实际接口核对的五项提纲。"
             )
             missing["static"] = "五问都须实测，不能改成静态，提交空对象 {}"
-        if missing:
-            raise Parts(missing, {key: (key,) for key in missing})
         if text:
             details["check_questions"] = [
                 i for i in numbers if runnable and str(i) not in proposal.static
@@ -479,17 +483,27 @@ def plan(data, files, result, *, online=False):
                     )
                     for i in numbers
                 }
-    try:
-        details["sources"] = {
-            k: v.locate(files).model_dump() for k, v in proposal.sources.items()
-        }
-    except ValueError as exc:
-        if not online:
-            raise
-        raise Parts(
-            {"sources": contract_error(exc) + "。请提交完整证据表。" + CITATION},
-            {"sources": ("sources",)},
-        ) from None
+    invalid = {}
+    located = {}
+    for key, ref in proposal.sources.items():
+        try:
+            located[key] = ref.locate(files).model_dump()
+        except ValueError as exc:
+            if not online:
+                raise
+            bounds = (
+                f"（全文件 {len(files[ref.path].splitlines())} 行）"
+                if ref.path in files
+                else ""
+            )
+            invalid[key] = contract_error(exc)[:120] + bounds
+    if invalid:
+        missing["sources"] = (
+            "；".join(f"{k} {v}" for k, v in invalid.items()) + "。" + CITATION
+        )
+    if missing:
+        raise PlanParts(missing, invalid=invalid)
+    details["sources"] = located
     details["phases"] = timing(kind)
     details["id"] = digest(
         [details, data["scope"]["selected_hash"], data["goal"], data["conversation"]]

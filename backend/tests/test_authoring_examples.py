@@ -706,6 +706,48 @@ class PreparedTests(unittest.TestCase):
             prompts.plan(data, files, dict(**plan, bypass=True), online=True)
         self.assertNotIsInstance(extra.exception, Parts)
 
+    def test_plan_repair_accepts_only_unambiguous_evidence(self):
+        data = self.data
+        data["scope"]["selected_hash"] = "x"
+        files = {"lib.py": "first\nsecond\n"}
+        first = dict(path="lib.py", start=1, end=1)
+        fixed = dict(path="lib.py", start=2, end=2)
+        row = dict(
+            kind=data["kind"],
+            title="阅读",
+            summary="目标",
+            suggestion="建议",
+            audience="初学者",
+            difficulty="入门",
+            outline=list("甲乙丙丁戊"),
+            sources={"a": first, "b": dict(fixed, end=3)},
+        )
+        with self.assertRaisesRegex(Parts, "全文件 2 行") as fault:
+            prompts.plan(data, files, row, online=True)
+        for correction in (
+            {"b": fixed},
+            {"a": first, "b": fixed},
+            {"sources": {"b": fixed}},
+        ):
+            result = prompts.plan(
+                data, files, fault.exception.apply(row, correction), online=True
+            )
+            self.assertEqual(result["sources"]["b"]["quote"], "second")
+            self.assertEqual(result["sources"]["a"]["quote"], "first")
+        for correction in (
+            {"b": dict(fixed, end=3)},
+            {"a": fixed, "b": fixed},
+            {"b": fixed, "c": fixed},
+            {"sources": {"b": fixed}, "outline": []},
+            {"b": dict(fixed, quote="injected")},
+            {"b": dict(fixed, path="unknown")},
+        ):
+            with self.subTest(correction=correction), self.assertRaises(ValueError):
+                prompts.plan(
+                    data, files, fault.exception.apply(row, correction), online=True
+                )
+        self.assertEqual(row["sources"]["b"]["end"], 3)
+
     def test_explicit_execution_cannot_turn_into_a_static_exception(self):
         text = "五问都请你在固定源码上跑一遍。"
         for message in (

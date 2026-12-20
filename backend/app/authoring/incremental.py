@@ -402,7 +402,13 @@ def verify(material, doc, evidence, *, approved=True):
     for batch in batches:
         packet, receipt, result = batch["packet"], batch["receipt"], batch["result"]
         compact.independent(material.data, receipt)
-        prompt, attachment = delivery.prepare(material, "final", request(packet))
+        delivered = receipt.get("delivery")
+        prompt, attachment = delivery.prepare(
+            material,
+            "final",
+            request(packet),
+            legacy=isinstance(delivered, dict) and delivered.get("mode") == "inline-v1",
+        )
         if not attachment:
             require_tools(
                 receipt["tools"],

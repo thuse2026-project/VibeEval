@@ -33,6 +33,53 @@ class Parts(ValueError):
         return updated
 
 
+class PlanParts(Parts):
+    """Only unwrap a single, unambiguous source table. Never rewrite siblings."""
+
+    def __init__(self, errors, *, invalid=()):
+        self.invalid = set(invalid)
+        super().__init__(errors, {key: (key,) for key in errors})
+
+    def instruction(self):
+        prompt = super().instruction()
+        if self.invalid:
+            prompt += (
+                " sources 中只需返回 "
+                + "、".join(sorted(self.invalid))
+                + "，其他引用已保留。"
+            )
+        return prompt
+
+    def apply(self, original, patch):
+        if (
+            set(self.paths) == {"sources"}
+            and patch
+            and "sources" not in patch
+            and not (patch.keys() & (original.keys() - {"sources"}))
+            and all(
+                isinstance(value, dict) and "path" in value for value in patch.values()
+            )
+        ):
+            patch = {"sources": patch}
+        updated = super().apply(original, patch)
+        if self.invalid:
+            before = original["sources"]
+            table = updated["sources"]
+            if not isinstance(table, dict) or not (
+                set(table) == self.invalid
+                or (
+                    table.keys() == before.keys()
+                    and all(
+                        table[key] == before[key]
+                        for key in before.keys() - self.invalid
+                    )
+                )
+            ):
+                raise ValueError("只允许更正已指出的源码引用")
+            updated["sources"] = {**before, **{key: table[key] for key in self.invalid}}
+        return updated
+
+
 class RevisionParts(Parts):
     """Keep accepted sibling fields of a structurally valid editorial patch."""
 

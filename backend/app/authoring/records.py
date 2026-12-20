@@ -990,7 +990,7 @@ def enqueue(db, owner, task, key, body):
             previous
             and previous.status == "failed"
             and not (
-                previous.action == "validate"
+                previous.action in ("plan", "validate")
                 and previous.error_code == "PROPOSAL_FORMAT"
             )
             and previous.checkpoint.get("feedback")

@@ -91,6 +91,25 @@ class IncrementalTests(TestCase):
         self.reviewer.lease.revision += 1
         return ev
 
+    def test_delivery_line_numbers_match_source_and_legacy_proofs_replay(self):
+        self.inputs.files = {"code.py": "one\r\ntwo\r\n"}
+        request = prompts.header("主命题")
+        prompt, attachment = delivery.prepare(self.inputs, "plan", request)
+        self.assertEqual(attachment["mode"], "inline-v2")
+        self.assertIn(r'1: one\n2: two"', prompt)
+        self.assertNotIn("3: ", prompt.split('"repository":{', 1)[1].split("}", 1)[0])
+        self.inputs.files = FILES
+        ev = self.inspect()
+        batch = ev["checks"]["batches"][0]
+        original, delivery_v1 = delivery.prepare(
+            self.inputs, "final", incremental.request(batch["packet"]), legacy=True
+        )
+        batch["receipt"].update(input_hash=digest(original), delivery=delivery_v1)
+        incremental.verify(self.inputs, self.doc, ev)
+        batch["receipt"]["delivery"]["mode"] = "inline-v2"
+        with self.assertRaises(ValueError):
+            incremental.verify(self.inputs, self.doc, ev)
+
     def test_one_edit_two_replays_and_forgery(self):
         full = self.inspect()
         self.assertEqual(self.asked, [list("q" + str(n) for n in range(1, 6))])
