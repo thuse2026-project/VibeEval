@@ -593,10 +593,25 @@ def trial_risk(draft, job, proof):
     contrast = {k: issue[k] for k in ("criterion", "maximum", "digest")}
     if issue.get("profile") == "standard":
         contrast["profile"] = "standard"
+    # Compare actual locked grades, independent of the grader's commentary.
+    baseline = trials[0]["scores"]
+    collateral = sorted(
+        {
+            key.split(".")[0]
+            for row in trials
+            if row["sample"] in ("mistake", "equivalent")
+            for key, value in row["scores"].items()
+            if key != issue["criterion"]
+            and key in baseline
+            and value != baseline[key]
+            and re.fullmatch(r"q[1-5]", key.split(".")[0])
+        }
+    )
     return dict(
         source=job.id,
         proof=proof.evidence_hash,
         hash=certificate.risk_hash(job.id, proof.evidence_hash, trials, contrast),
+        other_changes=[int(key[1:]) for key in collateral],
         criterion=issue["criterion"],
         maximum=issue["maximum"],
         scores={t["sample"]: t["scores"][issue["criterion"]] for t in trials},

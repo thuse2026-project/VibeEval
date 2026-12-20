@@ -120,6 +120,7 @@ function TrialRisk({ item, run, disabled }: { item: Detail; run: Submit; disable
   return <section className="studio-recommend studio-risk" aria-label="试考评分风险">
     <h3>评分风险 · 第 {pair.question.slice(1)} 问</h3>
     <p>试考已完成。{risk.reason ? '评分服务要求人工复核，请先核对下方说明。' : '自动评分未能按预期区分以下回答，可能影响实际阅卷。'}</p>
+    {!!risk.other_changes?.length && <p>除目标评分点外，第 {risk.other_changes.join('、')} 问还有评分变化。请核对是否重复扣分，以及相同答案的得分是否稳定。</p>}
     <dl>{([['reference', '原回答', pair.before], ['equivalent', '等义改写', pair.equivalent],
       ['mistake', '预设错误', pair.mistake]] as const).filter(([key]) => typeof scores[key] === 'number').map(([key, label, value]) =>
       <div key={key}><dt>{label} · {scores[key]} / {risk.maximum} 分</dt>
@@ -145,13 +146,16 @@ function Completion({ item }: { item: Detail }) {
   const disagreements = behavior.mode === 'observations' ? Object.keys(behavior.reconciliation ?? {}).length : 0;
   const covered = document.questions.filter(q => q.checks?.length).length;
   const reviewed = Object.values(item.proof?.verification?.questions ?? {});
+  const reused = item.proof?.verification?.reused.filter(k => /^q[1-5]$/.test(k)) ?? [];
+  const checked = Object.keys(item.proof?.verification?.questions ?? {}).filter(k => !reused.includes(k));
   return <div className="studio-completion">
     {item.proof?.verification?.profile ? <>
-      <p>已独立核对 {reviewed.length} 问的题面、参考答案和评分规则。</p>
+      {reused.length ? <p>{!!checked.length && <>本次独立复核第 {checked.map(k => k.slice(1)).join('、')} 问，</>}沿用 {reused.length} 问的审核记录。</p> :
+        <p>已独立核对 {reviewed.length} 问的题面、参考答案和评分规则。</p>}
       {item.proof.review.warnings?.map((note, i) => <p key={i}>审核提示 · {note}</p>)}
     </> : !!reviewed.length && <p>已按考生材料独立解答 {reviewed.length} 问，逐项核对 {reviewed.reduce((n, q) => n + Object.keys(q.marks).length, 0)} 个评分点。</p>}
     {behavior.mode === 'observations' ? <>
-      <p>已在固定源码上运行 {behavior.results.checks.length} 条用例，覆盖 {covered} / {document.questions.length} 问。</p>
+      <p>固定源码实测 {behavior.results.checks.length} 条用例，覆盖 {covered} / {document.questions.length} 问。{!!behavior.reused_cases?.length && <>其中 {behavior.reused_cases.length} 条复用原实测及复跑结果。</>}</p>
       {disagreements > 0 && <p>其中 {disagreements} 条最初的独立推演与实测不符，已复跑并核对源码。可在“验证与审核”查看依据。</p>}
     </> : behavior.mode === 'controls' ?
       <p>已运行基线、部分实现和参考实现。可在“验证与审核”逐项核对得分。</p> :
@@ -468,7 +472,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
             '可在下方选择小问，继续上次修订。也可以在这里补充新的要求。' : actionHint(item)} />
       </label>
       {input.restored && <small>已恢复此标签页尚未发送的要求。</small>}
-      {proposed && item.automatic && !resume && !repair && <small>确认后自动起草、验证和审核，最多 3 轮。可随时暂停修改，入库前由你确认。</small>}
+      {proposed && item.automatic && !resume && !repair && <small>确认后自动起草、验证和审核。可随时暂停修改，入库前由你确认。</small>}
       {repair && !resume && <small>{atLimit ? '已达本次修订上限。' : '已停下，等待你确认。'}点击后最多修订和复验 {item.repair_limit} 轮，可随时暂停。通过后由你确认入库。</small>}
       <div className="studio-actions">
         {data.document && (!resume || !!message.trim()) && <label>修订范围

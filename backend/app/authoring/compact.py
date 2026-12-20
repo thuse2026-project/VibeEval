@@ -93,7 +93,7 @@ def inputs(data, doc, behavior):
     )
 
 
-def execution_index(files, behavior):
+def execution_index(files, behavior, *, canonical=False):
     """Name repository function bodies reached at each statement, never infer missing calls."""
     ranges = {}
     result = {}
@@ -103,7 +103,11 @@ def execution_index(files, behavior):
         steps = {}
         for row in case["visits"]:
             reached = []
-            for path, lines in row["lines"].items():
+            paths = row["lines"]
+            # JSONB object order is not a trace of execution. Keep in-file
+            # line order, canonicalize paths only in the new protocol.
+            for path in sorted(paths) if canonical else paths:
+                lines = paths[path]
                 if path not in ranges:
                     try:
                         tree = ast.parse(files[path])
@@ -133,10 +137,10 @@ def execution_index(files, behavior):
     return result
 
 
-def traced_packet(packet, files, behavior):
+def traced_packet(packet, files, behavior, *, canonical=False):
     return {
         **packet,
-        "source_steps": execution_index(files, behavior),
+        "source_steps": execution_index(files, behavior, canonical=canonical),
         "review_rules": (
             "source_steps 是各语句对应的实际源码函数行，按首次到达排序。每问分别对照操作与相应步骤，"
             "逐个检查因果解释提到的方法是否在对应操作中真正执行，勿将准备阶段发生的调用当作后续操作的依据。"

@@ -118,7 +118,7 @@ def reusable_cases(prior, checks, files):
 def grid(material, doc, behavior, image):
     data = material.data
     packet = compact.traced_packet(
-        compact.inputs(data, doc, behavior), material.files, behavior
+        compact.inputs(data, doc, behavior), material.files, behavior, canonical=True
     )
     fields = packet["fields"]
     if doc.kind == "repository_understanding":
@@ -209,6 +209,25 @@ def parse(doc, packet, row):
     raw = deepcopy(row)
     for item in raw["issues"]:
         quote = item.pop("quote", "")
+        if item["severity"] == "decision":
+            other = item.pop("conflict", "")
+            instructions = (
+                packet["shared"]["instructions"]
+                + packet["questions"][f"q{item['question']}"]["instructions"]
+            )
+            if not (
+                quote
+                and other
+                and quote != other
+                and all(
+                    any(fragment in text for text in instructions)
+                    for fragment in (quote, other)
+                )
+            ):
+                raise ValueError(
+                    "decision 必须逐字引用考官两项互斥要求 quote 和 conflict。技术事实由实测与源码核实，不能代替考官要求。"
+                )
+            item["evidence"] = f"与「{other}」冲突。{item['evidence']}"
         if item["severity"] in ("major", "decision"):
             unit = packet["questions"][f"q{item['question']}"]
             if (
@@ -328,6 +347,12 @@ def inspect(agent, doc, behavior, image, prior):
         packet = dict(
             shared=current["shared"],
             questions={k: current["questions"][k] for k in pending},
+            platform=(
+                "所选文件和固定运行环境是本题唯一范围，禁止假设另有依赖、其他安装或实现。"
+                "实测执行位置按文件路径归组，仅组内按行首次到达排序，不能据此推断跨文件调用顺序。"
+                "decision 必须用 quote 和额外的 conflict 分别逐字引用 instructions 的两条互斥原话。"
+                "环境和技术判断不由考官决定。对无反证的假设不要报错，有实际风险则用 risk。"
+            ),
         )
         result, receipt = agent.ask(
             "final",

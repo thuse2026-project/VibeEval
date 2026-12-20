@@ -8,7 +8,7 @@ from unittest.mock import Mock
 from test_authoring_compiler import FILES
 from test_authoring_facts import material
 
-from app.authoring import agent, delivery, examples, incremental, prompts
+from app.authoring import agent, compact, delivery, examples, incremental, prompts
 from app.authoring.opencode import MODEL
 from app.authoring.skill import skill_digest
 from app.exam_flow.types import digest
@@ -160,6 +160,36 @@ class IncrementalTests(TestCase):
         ):
             with self.assertRaises(ValueError):
                 prompts.merge_marks(old, dict(mark_changes=changes))
+
+    def test_json_object_order_is_not_execution_order(self):
+        files = {
+            "long_module.py": "def foo():\n    return 1\n",
+            "z.py": "def bar():\n    return 2\n",
+        }
+
+        def index(paths):
+            visits = [dict(step=2, lines={p: [2] for p in paths})]
+            behavior = dict(results=dict(checks=[dict(key="sample", visits=visits)]))
+            return compact.execution_index(files, behavior, canonical=True)
+
+        self.assertEqual(index(files), index(reversed(files)))
+        self.assertEqual(len(index(files)["sample"]["2"]), 2)
+
+    def test_environment_hypothesis_cannot_require_a_decision(self):
+        packet = incremental.grid(self.inputs, self.doc, self.behavior, "image")
+        issue = dict(
+            question=2,
+            category="fact",
+            severity="decision",
+            description="运行条件",
+            quote=self.doc.questions[1].body,
+            evidence="假设还有未知安装依赖",
+            suggestion="询问考官",
+        )
+        with self.assertRaisesRegex(ValueError, "decision"):
+            incremental.parse(
+                self.doc, packet, dict(checked=list(range(1, 6)), issues=[issue])
+            )
 
     def test_bare_probe_and_fallback(self):
         code = "from maths import inc\nprint(inc(2))"

@@ -560,12 +560,21 @@ def validate(agent):
     image = checkpoint.get("image")
     if prepared and not image:
         image = prepared["image"]
-        lease.save(image=image)
+        lease.save(
+            image=image,
+            image_binding=images.image_binding(
+                image, cfg.base, files, data["scope"]["writable"]
+            ),
+        )
     if not image:
         writable = data["scope"]["writable"]
-        if checkpoint.get("resumed_from"):
+        if checkpoint.get("resumed_from") or checkpoint.get("previous_image"):
             image = images.resumed_image(
-                cfg.sandbox, checkpoint.get("resume_image"), cfg.base, files, writable
+                cfg.sandbox,
+                checkpoint.get("resume_image") or checkpoint.get("previous_image"),
+                cfg.base,
+                files,
+                writable,
             )
         if not image:
             image = images.create_image(cfg.sandbox, cfg.base, files, writable)

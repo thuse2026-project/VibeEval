@@ -15,6 +15,9 @@ MAX_SOURCE = 32768
 
 def prepare(material, step, request):
     data = material.data
+    if step == "final" and not (data.get("proposal") or {}).get("outline"):
+        # Legacy approval reconstruction requires interactive tool records.
+        return request, None
     if (
         step not in STEPS
         or data.get("kind")

@@ -96,7 +96,7 @@ export type Proof = {
 };
 export type Detail = Item & {
   trial_risk?: { hash: string; proof: string; criterion: string; maximum: number;
-    scores: Record<string, number>; reason?: string | null };
+    scores: Record<string, number>; reason?: string | null; other_changes?: number[] };
   automatic?: boolean; draft_count?: number; retain_original_topics?: boolean;
   verified_summary?: string | null;
   discussions?: Discussion[]; requirements?: string[];

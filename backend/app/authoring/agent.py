@@ -58,6 +58,27 @@ def inputs(lease):
                 raise RunError("SOURCE_DIGEST")
             reference = sources.selected(other, scope["writable"])
         checkpoint = deepcopy(job.checkpoint)
+        if (
+            lease.action in ("draft", "validate")
+            and data.get("document")
+            and data["kind"] in ("repository_understanding", "code_review")
+            and (data.get("proposal") or {}).get("outline")
+        ):
+            # Only the image seal crosses a revision here. Source, runtime,
+            # observations and editorial decisions have separate gates.
+            last_check = db.scalar(
+                records.recent_runs(lease.task)
+                .where(
+                    AuthoringRun.item_key == lease.item,
+                    AuthoringRun.creator == lease.owner,
+                    AuthoringRun.action == "validate",
+                    AuthoringRun.status == "done",
+                    AuthoringRun.revision <= lease.revision,
+                )
+                .limit(1)
+            )
+            if last_check and last_check.checkpoint.get("image_binding"):
+                checkpoint["previous_image"] = last_check.checkpoint["image_binding"]
         if checkpoint.get("resumed_from"):
             # Check the worker's current allowance before creating sandboxes.
             # No reservation or account reset here. The relay still applies
@@ -501,7 +522,9 @@ def repair_note(error):
     return "返回内容不符合本轮 JSON 契约"
 
 
-def recovered_draft(prior, prompt, validate, references, *, effort="none"):
+def recovered_draft(
+    prior, prompt, validate, references, *, effort="none", attachment=None, paths=()
+):
     """Replay a rejected draft and its last metadata supplement, never a review.
 
     Only for the same scoped resume chain, after rerunning the actual examples.
@@ -539,8 +562,15 @@ def recovered_draft(prior, prompt, validate, references, *, effort="none"):
                 return None
         result = validate(deepcopy(row))
         tools = [read for turn in turns for read in turn["tools"]]
-        require_tools(tools, references(result))
+        if attachment:
+            if not prompt.startswith(delivery.PREFIX) or not set(
+                references(result)
+            ) <= set(paths):
+                return None
+        else:
+            require_tools(tools, references(result))
         return result, dict(
+            **({"delivery": attachment} if attachment else {}),
             model=opencode.MODEL,
             effort=effort,
             input_hash=first["request"],
@@ -757,6 +787,8 @@ class Agent:
                 validate,
                 references,
                 effort=self.effort,
+                attachment=attachment,
+                paths=self.inputs.files,
             )
             if recovered:
                 self.lease.step("reuse_draft")

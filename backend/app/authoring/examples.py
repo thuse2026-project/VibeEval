@@ -300,6 +300,16 @@ def prepare(agent, numbers):
     lease = agent.lease
     cfg = agent.cfg
     image = agent.inputs.checkpoint.get("example_image")
+    if not image and agent.inputs.checkpoint.get("previous_image"):
+        image = images.resumed_image(
+            cfg.sandbox,
+            agent.inputs.checkpoint["previous_image"],
+            cfg.base,
+            files,
+            data["scope"]["writable"],
+        )
+        if image:
+            lease.save(example_image=image)
     if not image:
         image = images.create_image(
             cfg.sandbox, cfg.base, files, data["scope"]["writable"]
