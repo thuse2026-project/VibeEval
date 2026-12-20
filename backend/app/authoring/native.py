@@ -51,6 +51,111 @@ def helper_access(node, parents):
             raise ValueError("只允许同一表达式 pickle.loads(pickle.dumps(obj))")
 
 
+def check_callback(node, parents, imports):
+    """Permit small, closed transformations passed to the repository, never observations."""
+    args = node.args
+    names = {arg.arg for arg in args.args}
+    reason = (
+        f"Python 第 {node.lineno} 行 lambda 只允许把单个参数做简单转换或比较，"
+        "作为仓库 API 的回调。不要捕获外部变量、调用自定义函数或返回固定答案"
+    )
+    if (
+        len(args.args) != 1
+        or args.defaults
+        or args.kwonlyargs
+        or args.posonlyargs
+        or args.vararg
+        or args.kwarg
+        or names & (set(BUILTINS) | imports.keys() | {"print", "true", "null", "false"})
+        or args.args[0].arg.startswith("_")
+    ):
+        raise ValueError(reason)
+    expression = list(ast.walk(node.body))
+    if len(expression) > 64 or not any(
+        isinstance(n, ast.Name) and n.id in names for n in expression
+    ):
+        raise ValueError(reason)
+    for n in expression:
+        if isinstance(n, ast.Name):
+            if n.id not in names and not (
+                n.id in {"abs", "bool", "float", "int", "len", "round", "str"}
+                and isinstance(parents[n], ast.Call)
+                and parents[n].func is n
+            ):
+                raise ValueError(reason)
+        elif isinstance(n, ast.Call):
+            if (
+                not isinstance(n.func, ast.Name)
+                or n.func.id in names
+                or n.keywords
+                or len(n.args) != 1
+            ):
+                raise ValueError(reason)
+        elif not isinstance(
+            n,
+            (
+                ast.Load,
+                ast.Constant,
+                ast.Subscript,
+                ast.Slice,
+                ast.Tuple,
+                ast.List,
+                ast.Compare,
+                ast.cmpop,
+                ast.BoolOp,
+                ast.boolop,
+                ast.UnaryOp,
+                ast.unaryop,
+                ast.IfExp,
+                ast.BinOp,
+                ast.Add,
+                ast.Sub,
+                ast.Mult,
+                ast.Div,
+                ast.FloorDiv,
+                ast.Mod,
+            ),
+        ):
+            raise ValueError(reason)
+
+    def passed_to_api(value):
+        parent = parents[value]
+        while isinstance(parent, (ast.Dict, ast.Tuple, ast.List, ast.keyword)):
+            value, parent = parent, parents[parent]
+        if not isinstance(parent, ast.Call) or parent.func is value:
+            return False
+        root = parent.func
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        return (
+            isinstance(root, ast.Name) and root.id in imports and root.id not in HELPERS
+        )
+
+    if passed_to_api(node):
+        return
+    # A named callback may only be passed as an argument, never invoked by the probe.
+    stmt = parents[node]
+    if (
+        isinstance(stmt, ast.Assign)
+        and stmt.value is node
+        and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Name)
+        and isinstance(parents[stmt], ast.Module)
+    ):
+        target = stmt.targets[0]
+        refs = [
+            n
+            for n in parents
+            if isinstance(n, ast.Name) and n.id == target.id and n is not target
+        ]
+        if refs and all(
+            isinstance(n.ctx, ast.Load) and n.lineno > stmt.lineno and passed_to_api(n)
+            for n in refs
+        ):
+            return
+    raise ValueError(reason)
+
+
 def parse(code, files=None):
     try:
         tree = ast.parse(code)
@@ -129,10 +234,12 @@ def parse(code, files=None):
             raise ValueError("只写直接验证语句，预期异常直接在 print 内触发，平台捕获")
         if isinstance(n, (ast.Import, ast.ImportFrom)) and n not in tree.body:
             raise ValueError("导入仅允许位于顶层")
-        if isinstance(
-            n, (ast.NamedExpr, ast.Lambda, ast.Yield, ast.YieldFrom, ast.Await)
-        ):
-            raise ValueError("不支持动态定义或延迟执行")
+        if isinstance(n, ast.Lambda):
+            check_callback(n, parents, imports)
+        if isinstance(n, (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await)):
+            raise ValueError(
+                f"Python 第 {n.lineno} 行不支持 {type(n).__name__}，请拆成直接执行的语句"
+            )
         if isinstance(n, ast.Name):
             if n.id in HELPERS:
                 if n.id not in imports:

@@ -76,6 +76,56 @@ class NativeTests(TestCase):
         self.assertIn("[null, True, 'false']", fixed)
         self.assertNotIn("hint", fixed)
 
+    def test_closed_lambda_inputs_to_repo_are_not_direct_probe_outputs(self):
+        for expr in (
+            "lambda value: int(value) * 3",
+            "lambda text: int(text) if text != 'pending' else -1",
+            "lambda v: v is True",
+            "lambda row: 1 <= row['n'] <= 3",
+        ):
+            with self.subTest(expr=expr):
+                self.case(f"from inventory import price\nprint(price({expr}))")
+                self.case(
+                    f"import inventory\nconvert = {expr}\nprint(inventory.price({{'cost': convert}}))"
+                )
+
+    def test_callback_does_not_grant_arbitrary_code_or_captured_results(self):
+        for expr in (
+            "lambda x: 42",
+            "lambda x: result[x]",
+            "lambda x: x.pop()",
+            "lambda x: price(x)",
+            "lambda x: (lambda y: y)(x)",
+            "lambda x: x()",
+            "lambda x: x.__class__",
+            "lambda x: print(x)",
+            "lambda x: x ** 42",
+            "lambda x=1: x",
+            "lambda *x: x",
+            "lambda x: (y := x)",
+            "lambda x: [v for v in x]",
+            "lambda _x: _x",
+            "lambda str: str",
+        ):
+            with (
+                self.subTest(expr=expr),
+                self.assertRaisesRegex(ValueError, "第 3 行 lambda"),
+            ):
+                self.case(
+                    "from inventory import price\nresult = price(5)\nprint(price("
+                    + expr
+                    + "))"
+                )
+        for code in (
+            "print(lambda x: x)",
+            "print(sorted([2, 1], key=lambda x: x))",
+            "f = lambda x: int(x)\nprint(f(1))",
+            "f = lambda x: x\nf = 1\nprint(price(f))",
+            "f = lambda x: x\nprint(price(1))",
+        ):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                self.case("from inventory import price\n" + code)
+
     def test_expected_never_sent_and_drift_rejected(self):
         c = self.case()
         channel = Mock()

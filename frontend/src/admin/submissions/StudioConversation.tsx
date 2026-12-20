@@ -22,6 +22,15 @@ function eventLabel(event: Progress) {
     '读取 ' + (event.data.target?.split('/').pop() ?? '材料');
   return progressLabel(event.data.step ?? event.kind, event.data);
 }
+function exampleRecovery(feedback?: string) {
+  const details = feedback ?? '';
+  const numbers = [...new Set(Array.from(details.matchAll(/\bq([1-5])\s*[：:]/gi), m => m[1]))];
+  const subject = numbers.length ? `第 ${numbers.join('、')} 问的验证用例` : '验证用例';
+  const reason = /lambda|动态定义或延迟执行|直接验证语句/.test(details)
+    ? '使用了当前检查器无法识别的写法'
+    : /语法有误/.test(details) ? '存在 Python 语法错误' : '未通过检查';
+  return `${subject}${reason}。继续后，Agent 会按已确认的要求调整用例，再用固定源码验证。无需重复填写要求。`;
+}
 const runNames = { draft: '起草与修订', validate: '验证与审核', discuss: '回复', plan: '方案讨论', release: '试考与入库' };
 function RunTime({ job, events }: { job: Run; events: Progress[] }) {
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
@@ -339,7 +348,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
           inconsistent ? '独立复核未通过，草稿已保留' :
           resume.status === 'cancelled' ? '任务已暂停' : '进度已保存'}</h3>
         <p>{resume.status === 'cancelled' ? '可以直接继续，也可以在下方修改要求。' :
-          draftIssue && exampleIssue ? '验证用例未通过检查。继续后，Agent 会按原考点调整用例并在固定源码上重新执行。无需重复填写要求。' :
+          incomplete && exampleIssue ? exampleRecovery(item.feedback) :
           draftIssue ? 'Agent 提交的命题材料不完整。继续后会按已确认的考点重新起草，核对源码依据和评分材料。无需重复填写要求。' :
           revisionIssue ? 'Agent 提交的修改不完整。继续后会核对原要求并补全修改。你也可以先查看上一版，或与 Agent 讨论。' :
           inconsistent ? '两次实测一致，但复核报告中的结论和结果对不上。继续后会重新运行用例并独立复核，通过前不能入库。' :

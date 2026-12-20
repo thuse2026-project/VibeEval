@@ -556,7 +556,7 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await expect(page.locator('.studio-fact > summary code')).toHaveText('value');
   await expect(page.getByText('样例回答1', { exact: true })).toBeVisible();
   await expect(page.getByText('回答允许直接写下标', { exact: true })).toBeVisible();
-  await page.getByText('对照三种表述', { exact: true }).click();
+  await page.getByText('查看试考对照', { exact: true }).click();
   await expect(page.getByText('下标零取首项')).toBeVisible();
   await page.getByText('其他评分点也发生变化 · 1 处').click();
   await expect(page.getByText('第 1 问 · 评分点 1 · 易错回答从 20 分变为 18 分')).toBeVisible();
@@ -662,6 +662,14 @@ test('new studio keeps a certified version during discussion and scopes any acce
   await page.reload();
   await expect(page.getByText(/核验记录不完整/)).toBeVisible();
   await expect(button('按原要求继续')).toHaveCount(1);
+  item.job = { id: 'invalid-example', action: 'draft', status: 'failed', revision: 8,
+    step: 'probe', error_code: 'PROPOSAL_FORMAT', can_resume: true };
+  const priorFeedback = item.feedback;
+  item.feedback = 'q2：用例 1 不支持动态定义或延迟执行';
+  await page.reload();
+  await expect(page.getByText(/第 2 问的验证用例使用了/)).toBeVisible();
+  await expect(button('按原要求继续')).toHaveCount(1);
+  item.feedback = priorFeedback;
   item.job = { id: 'incomplete', action: 'draft', status: 'failed', revision: 8,
     step: 'draft_repair', error_code: 'PROPOSAL_FORMAT', can_resume: true };
   await page.reload();

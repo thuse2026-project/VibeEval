@@ -106,6 +106,10 @@ class ExampleParts(Parts):
 
 
 PROBE_GUIDE = (
+    "需要回调时优先传入内置函数。也允许直接传给仓库 API 的单参数 lambda，"
+    "仅使用参数、字面量、下标、算术、比较、条件表达式和 int/str/float/bool/abs/len/round 的单参数转换，"
+    "如 lambda x: int(x) + 1。不要引用外部变量、定义函数、自己调用回调或返回固定答案。"
+    "可能失败的调用直接放进顶层 print，平台捕获异常，不写 try/except。"
     "只打印仓库真实结果。比较仓库实现与普通 Python 表达式时，基准值不能单独输出或输出其类型。"
     "正确结构为：设 actual 是仓库 API 的结果、baseline 是纯内置运算结果，只写 print(actual) 和 print(actual == baseline)。"
     "不要 print(baseline)，不要使用 operator.eq、.__class__ 或显式调用双下划线方法。"
