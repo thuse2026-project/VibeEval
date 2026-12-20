@@ -328,12 +328,12 @@ def compose(agent):
             )
             previous = data.pop("preparation", None)
             if (
-                editorial
-                and previous
+                previous
                 and examples.matches(previous, Draft.model_validate(result[0]), agent)
+                and not prepared
             ):
                 # Unchanged, still-bound operations keep their original
-                # expectations and source trace. Validation reruns them.
+                # expectations and source trace. Validation checks reuse separately.
                 prepared = previous
             if editorial and result[2]:
                 receipt["review_responses"] = result[2]

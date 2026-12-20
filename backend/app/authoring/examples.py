@@ -99,9 +99,18 @@ class ExampleParts(Parts):
     def instruction(self):
         return (
             super().instruction()
-            + " 每个编号仅含 python（带 import 的完整 Python 字符串）和 expected（按每条顶层 print 依次写 value 或 raised 对象的数组）。"
+            + " 每个编号用 python 字段提交含导入的完整程序。设计验证程序时不写预期，直接修订交付用例时同时提交 expected。"
+            + PROBE_GUIDE
             + response_shape(self.paths)
         )
+
+
+PROBE_GUIDE = (
+    "只打印仓库真实结果。比较仓库实现与普通 Python 表达式时，基准值不能单独输出或输出其类型。"
+    "正确结构为：设 actual 是仓库 API 的结果、baseline 是纯内置运算结果，只写 print(actual) 和 print(actual == baseline)。"
+    "不要 print(baseline)，不要使用 operator.eq、.__class__ 或显式调用双下划线方法。"
+    "类型仅用 type(actual).__name__，每次检查独立导入。"
+)
 
 
 def operations(value):
@@ -177,6 +186,10 @@ reviewed_scope 是起草前审核对考点的澄清，按其中核实的原意�
 
 
 def cases(data, files, number, value, *, designing=False):
+    # Normalize only the proposal envelope. All AST, module and isolated
+    # execution checks still apply. A deliverable must carry measured values.
+    if designing and isinstance(value, str):
+        value = {"python": value}
     previous = data.get("document")
     old = previous["questions"][number - 1]["checks"] if previous else []
     if (
@@ -197,7 +210,7 @@ def cases(data, files, number, value, *, designing=False):
     for index, raw in enumerate(rows, 1):
         try:
             if not isinstance(raw, dict):
-                raise ValueError("请返回 name、lines 对象")
+                raise ValueError("请用 python 字段提交完整的独立验证程序")
             key = (
                 old[index - 1]["key"] if index <= len(old) else f"q{number}_case{index}"
             )
@@ -431,15 +444,20 @@ def prepare(agent, numbers):
             pending,
             retained=retained,
             feedback=(
-                agent.inputs.checkpoint.get("example_feedback")
+                {
+                    "reason": agent.inputs.checkpoint.get("example_feedback"),
+                    "instruction": "每问交一个含 python 字段的对象。不单独输出纯内置运算的结果，保持一个最小例子，避免添加额外操作。",
+                }
                 if saved.get("binding") == binding
+                and agent.inputs.checkpoint.get("example_feedback")
                 else None
             ),
         )
         + response_shape([f"q{i}" for i in pending])
         + "\n允许额外直接 import operator、copy、json、pickle。辅助模块只允许 operator.setitem/delitem/getitem/contains、copy.copy/deepcopy、json.loads/dumps、pickle.loads(pickle.dumps(obj)) 原样嵌套往返。"
         "可能抛异常的写操作用 print(operator.setitem(obj, key, value)) 观测。普通映射请用下标。对象共享用 print(obj[key] is other) 等直接观察，勿单独输出与仓库无关的原始输入。"
-        "验证代码只保留最少操作，每次 print 对应一个输出。不要访问私有状态或猜测不可见属性，无法公开观测的实现细节留给源码引用说明。",
+        "验证代码只保留最少操作，每次 print 对应一个输出。不要访问私有状态或猜测不可见属性，无法公开观测的实现细节留给源码引用说明。"
+        + PROBE_GUIDE,
         validate,
         lambda _: {v["path"] for v in data["proposal"]["sources"].values()},
     )

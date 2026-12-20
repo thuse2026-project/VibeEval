@@ -1390,7 +1390,7 @@ class StudioTests(unittest.TestCase):
             for p in agent.KIT_FILES[1:4]
         ]
 
-        def turn(step, role, prompt):
+        def turn(step, role, prompt, *, inline=False):
             if step == "draft":
                 self.assertIn("预期 9，实测 2", prompt)
                 self.assertIn("use_observed:true", prompt)

@@ -11,6 +11,7 @@ from app.authoring import (
     examples,
     execution,
     images,
+    incremental,
     prompts,
     records,
     revisions,
@@ -333,7 +334,7 @@ def prior_prediction(checks, files, prompt, prior, *, effort="none"):
     return None
 
 
-def verify_behavior(agent, compiled, files):
+def verify_behavior(agent, compiled, files, *, prior=None):
     lease = agent.lease
     doc = compiled.draft
     if doc.coding:
@@ -371,13 +372,23 @@ def verify_behavior(agent, compiled, files):
     # anonymous operations in a separate session, never this measurement.
     lease.step("observe")
     try:
-        report = verification.observations(
-            checks,
-            files,
-            compiled.spec.image_ref,
-            agent.cfg.docker_url,
-            guard=lease.check,
+        cached = incremental.reusable_cases(prior, checks, files)
+        pending = [c for c in checks if c.key not in cached]
+        report = (
+            verification.observations(
+                pending,
+                files,
+                compiled.spec.image_ref,
+                agent.cfg.docker_url,
+                guard=lease.check,
+            )
+            if pending
+            else {"status": "completed", "checks": []}
         )
+        if cached:
+            by_key = {**cached, **{row["key"]: row for row in report["checks"]}}
+            report["checks"] = [by_key[c.key] for c in checks]
+            lease.save(reused_cases=sorted(cached))
         wrong = verification.revision_issues(doc, report, None, before_blind=True)
     except verification.InvalidCheck as exc:
         raise Rejected("MATERIALS", str(exc)) from None
@@ -423,15 +434,24 @@ def verify_behavior(agent, compiled, files):
     lease.step("execution")
     replays = {}
     try:
-        witness = execution.collect(
-            checks,
-            report,
-            files,
-            compiled.spec.image_ref,
-            agent.cfg.docker_url,
-            lease.check,
-            replays=replays,
-        )
+        witness = {key: row["visits"] for key, row in cached.items()}
+        if pending:
+            witness.update(
+                execution.collect(
+                    pending,
+                    {
+                        **report,
+                        "checks": [
+                            r for r in report["checks"] if r["key"] not in cached
+                        ],
+                    },
+                    files,
+                    compiled.spec.image_ref,
+                    agent.cfg.docker_url,
+                    lease.check,
+                    replays=replays,
+                )
+            )
     except ValueError as exc:
         raise RunError("RUNTIME") from exc
     if compact.enabled(agent.inputs.data):
@@ -441,6 +461,8 @@ def verify_behavior(agent, compiled, files):
             execution_driver=digest(execution.DRIVER),
             results=report,
         )
+        if cached:
+            behavior["reused_cases"] = sorted(cached)
         if traces:
             behavior.update(
                 transitions=traces, transition_driver=digest(transitions.DRIVER)
@@ -554,7 +576,8 @@ def validate(agent):
     if cfg.sandbox.images.get(image).id != image:
         raise RunError("IMAGE_MISMATCH")
     compiled = compile_version(doc, subject, files, image)
-    behavior = verify_behavior(agent, compiled, files)
+    prior = incremental.previous(agent, image) if compact.enabled(data) else None
+    behavior = verify_behavior(agent, compiled, files, prior=prior)
     if prepared:
         behavior["initial_expectations"] = {
             row["key"]: row["expected"]
@@ -572,7 +595,12 @@ def validate(agent):
         phases=prompts.timing(doc.kind),
         source_citations=citations,
     )
-    checks, table, review, receipt = gate.inspect(agent, doc, behavior, packet)
+    if compact.enabled(data):
+        checks, table, review, receipt = incremental.inspect(
+            agent, doc, behavior, image, prior
+        )
+    else:
+        checks, table, review, receipt = gate.inspect(agent, doc, behavior, packet)
     public = dict(
         **packet,
         review=review,

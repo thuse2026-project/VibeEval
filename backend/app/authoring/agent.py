@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 
 from pydantic import ValidationError
 
-from app.authoring import opencode, prompts, records, sources, verification
+from app.authoring import delivery, opencode, prompts, records, sources, verification
 from app.authoring.corrections import DraftParts, Parts, TitlePart
 from app.authoring.images import files_hash
 from app.authoring.jobs import Rejected
@@ -133,7 +133,11 @@ def inputs(lease):
                 if (
                     update.get("result")
                     and "adjustment_repair" not in turns
-                    and "preliminary" in turns
+                    and (
+                        "preliminary" in turns
+                        or "examples" in turns
+                        or "draft" in turns
+                    )
                 ):
                     checkpoint.setdefault("prior_adjustment", update)
                 if (
@@ -618,7 +622,7 @@ class Agent:
             else opencode.MODEL
         )
 
-    def turn(self, step, role, prompt, *, format_only=False):
+    def turn(self, step, role, prompt, *, format_only=False, inline=False):
         lease = self.lease
         model = self.model_for(role)
         if model not in opencode.MODELS or self.effort not in opencode.EFFORTS:
@@ -634,7 +638,8 @@ class Agent:
             or trace.get("role", role) != role
         ):
             raise RunError("CHECKPOINT_MISMATCH")
-        previous = self.sessions.get(role, {})
+        fresh = inline and step in delivery.STEPS
+        previous = {} if fresh else self.sessions.get(role, {})
         if (
             previous.get("model", opencode.MODEL) != model
             or previous.get("effort", "none") != self.effort
@@ -643,6 +648,7 @@ class Agent:
         profile = dict(model=model, effort=self.effort)
         scope = previous.get("scope") or digest(
             [lease.owner, lease.task, lease.item, lease.id, role, model, self.effort]
+            + ([step] if fresh else [])
         )
         scope = trace.get("scope", scope)
         session = trace.get("session") or previous.get("session")
@@ -701,10 +707,12 @@ class Agent:
             effort=self.effort,
             usage=lease.meter,
             timeout=self.cfg.timeout,
-            # A full set of receipts does not mean the reviewer is finished.
-            # Keep tools available for any follow-up reads. Only a pure
-            # serialization repair may request a tool-free JSON response.
-            complete=completed if format_only and audit_role(role) else None,
+            # All selected source bytes are already delivered in inline mode.
+            complete=(lambda _: True)
+            if inline
+            else completed
+            if format_only and audit_role(role)
+            else None,
         )
         if not sources.visible_text(answer.text) or len(answer.text) > 100000:
             raise RunError("UNSAFE_OUTPUT")
@@ -719,8 +727,17 @@ class Agent:
         return trace
 
     def ask(self, step, role, prompt, validate, references=lambda value: ()):
+        prompt, attachment = delivery.prepare(self.inputs, step, prompt)
+
+        def check_reads(tools, refs=()):
+            if not attachment:
+                require_tools(tools, refs)
+            elif not set(refs) <= self.inputs.files.keys():
+                raise ValueError("引用超出本轮已交付源码范围")
+
         def sealed(trace, tools, result):
             return result, dict(
+                **({"delivery": attachment} if attachment else {}),
                 model=trace.get("model", opencode.MODEL),
                 effort=trace.get("effort", "none"),
                 input_hash=digest(prompt),
@@ -754,9 +771,9 @@ class Agent:
                 and prior.get("model", opencode.MODEL) == self.model_for(role)
             ):
                 try:
-                    require_tools(prior["tools"])
+                    check_reads(prior["tools"])
                     result = validate(prompts.parse(prior["result"]))
-                    require_tools(prior["tools"], references(result))
+                    check_reads(prior["tools"], references(result))
                     replay = sealed(prior, prior["tools"], result)
                 except (ValueError, TypeError, KeyError, AttributeError, IndexError):
                     pass
@@ -815,16 +832,18 @@ class Agent:
             if step in ("solutions", "design_tests", "draft", "blind", "reconcile")
             else 2
         )
-        if step == "draft" and self.inputs.checkpoint.get("repair_limit") == 2:
+        if attachment or (
+            step == "draft" and self.inputs.checkpoint.get("repair_limit") == 2
+        ):
             attempts = 2
         proposal = None
         parts = None
         read_only = False
-        delivery = {}
+        options = {"inline": True} if attachment else {}
         seen = set()
         for index in range(attempts):
             key = step + ("_repair" * index)
-            trace = self.turn(key, role, request, **delivery)
+            trace = self.turn(key, role, request, **options)
             tools.extend(trace["tools"])
             try:
                 row = prompts.parse(
@@ -857,7 +876,7 @@ class Agent:
                 # go into a receipt, never mutate the pre-repair transcript.
                 result = validate(deepcopy(proposal))
                 read_only = True
-                require_tools(tools, references(result))
+                check_reads(tools, references(result))
                 return sealed(trace, tools, result)
             except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
                 if isinstance(exc, TitlePart):
@@ -871,16 +890,16 @@ class Agent:
                     and not parts
                     and not read_only
                 ):
-                    delivery = {"format_only": True}
+                    options = {"format_only": True}
                 if parts:
                     if parts is not exc:
                         note = note[:280] + "。" + str(parts)
                     note = note[:1800]
-                if not read_only and (needs := missing_tools(tools)):
+                if not attachment and not read_only and (needs := missing_tools(tools)):
                     # A format error can mask an incomplete review. Ask for
                     # both in one turn, keeping tools available even for JSON
                     # repairs. Only real, completed tools count below.
-                    delivery = {}
+                    options = {}
                     note = needs + "。先补读并重新核对，再处理以下交付问题。" + note
                 if read_only:
                     instruction = (

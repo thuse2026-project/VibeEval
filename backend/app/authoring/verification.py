@@ -45,6 +45,10 @@ def _observe(case, files, image, docker_url):
             line = result["line"]
             lines = case.python.splitlines()
             expr = lines[line - 1][:120] if 1 <= line <= len(lines) else ""
+            if error == "UnrelatedOutput":
+                raise InvalidCheck(
+                    f"{case.key} 第 {line} 行 {expr} 未经过仓库实现。仅输出调用结果；如需对照，用 print(仓库结果 == 对照值)，勿单独输出内置运算。"
+                )
             raise InvalidCheck(
                 f"{case.key} Python 第 {line} 行 {error}（{expr}）。检查实际类型，预期异常放在 print 内，写入可用 print(operator.setitem(obj,key,value))。"
             )

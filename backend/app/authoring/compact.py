@@ -162,6 +162,12 @@ observations 是固定源码的真实输出，execution 是第二次运行路径
     )
 
 
+class CompleteAnswer(facts.Contrast):
+    before: str = Field(min_length=2, max_length=1500)
+    equivalent: str = Field(min_length=2, max_length=1500)
+    mistake: str = Field(min_length=2, max_length=1500)
+
+
 def probe_for(doc, value):
     raw = dict(value or {})
     key, mid = raw.get("question"), raw.get("mark")
@@ -176,7 +182,8 @@ def probe_for(doc, value):
     if len(matches) != 1:
         raise ValueError("before 必须逐字复制选定 sample 中的唯一原句")
     raw["sample"], part = matches[0]
-    return facts.variants_for(q, facts.Contrast.model_validate(raw), part)
+    schema = CompleteAnswer if before == q.sample else facts.Contrast
+    return facts.variants_for(q, schema.model_validate(raw), part)
 
 
 def parse(doc, row):

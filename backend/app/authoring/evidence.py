@@ -1,6 +1,6 @@
 """Worker-side proof construction and re-verification before a paid trial."""
 
-from app.authoring import compact, constraints, facts, prompts, sources
+from app.authoring import compact, constraints, facts, incremental, prompts, sources
 from app.authoring.agent import audit_role, effort_of, require_tools
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import EFFORTS, MODEL, MODELS, RunError, effort_suffix
@@ -437,6 +437,8 @@ def verify(material, doc, evidence):
                     ):
                         raise ValueError("Python 实测证据与当前源码或复测记录不符")
                     native.check_visits(case, material.files, row["visits"])
+        if proof.get("protocol") == incremental.PROTOCOL:
+            return incremental.verify(material, doc, evidence)
         if proof.get("protocol") == compact.PROTOCOL:
             return compact.verify(material, doc, evidence)
         context = context_hash(material.source, data["skill"])

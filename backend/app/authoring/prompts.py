@@ -668,12 +668,49 @@ def weighted_marks(old, allocation):
     return [{**m, "points": allocation[m["key"]]} for m in old]
 
 
+def merge_marks(original, patch):
+    """Inherit untouched criteria, evidence and points by immutable mark key."""
+    edits = patch.pop("mark_changes", None)
+    if edits is None and isinstance(patch.get("marks"), dict):
+        edits = patch.pop("marks")
+    if edits is None:
+        return
+    keys = {m["key"] for m in original}
+    if (
+        "marks" in patch
+        or "weights" in patch
+        or "refs" in patch
+        or not isinstance(edits, dict)
+        or not edits
+        or not edits.keys() <= keys
+        or any(
+            not isinstance(v, dict)
+            or not v
+            or not v.keys() <= {"points", "anchor", "refs"}
+            for v in edits.values()
+        )
+    ):
+        raise ValueError(
+            "mark_changes 只能按原评分键提交改动的 anchor、refs 或 points，不能混用整表或增删编号。"
+        )
+    merged = [{**m, **edits.get(m["key"], {})} for m in original]
+    if any(type(m["points"]) is not int or m["points"] < 1 for m in merged) or sum(
+        m["points"] for m in merged
+    ) != sum(m["points"] for m in original):
+        raise ValueError(
+            "局部调整必须保持小问总分，每项为正整数，请同时给出平衡分值的修改。"
+        )
+    patch["marks"] = merged
+
+
 def material(data, files, reference, question, result, *, controls=None, observed=None):
     number_marks = (
         not question
         and not data.get("document")
         and data["kind"] in ("repository_understanding", "code_review")
     )
+    if question:
+        merge_marks(data["document"]["questions"][question - 1]["marks"], result)
     if question and "weights" in result:
         decision = data.get("decision") or {}
         if (
@@ -1911,8 +1948,8 @@ def draft_prompt(
             + read_manifest(data, previous=True)
             + f"仅修订第 {question} 问的评分。保留原考点、其他评分点的含义及本问总分。"
             + allocation
-            + '确需改判分条件时才改用 {"marks":[{"key":"原评分键","points":正整数,"anchor":"具体可独立给分的标准","refs":["原依据编号"]}]}。'
-            + "marks 为本问完整评分表。确需同步时才返回 reference 完整原参考答案与修订的评分说明。"
+            + '仅改评分条件请交 {"mark_changes":{"原评分键":{"anchor":"该项完整新标准"}}}，未改字段自动继承，必要时可同样调整 refs、points。'
+            + "确需同步时才返回 reference 完整原参考答案与修订的评分说明。"
             + "不要把各项分数重复写进判分文字。保留允许的等价表述，不可自行加入额外前提、强制术语或一票否决条件。"
             + MARK_INDEPENDENCE
             + "不要修改题面、试考作答或检查。需要补充源码依据时另加 sources，限本问引用的 r 前缀新编号。"
