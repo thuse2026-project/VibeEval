@@ -1,4 +1,5 @@
 import type { CandidateSession } from './api';
+import { BrandIcon } from '../../shared/components/BrandIcon';
 
 type Props = {
   session: CandidateSession | null;
@@ -21,7 +22,7 @@ export function PreparationScreen({ session, busy, rules, error, onRules, onTran
 
   return <div className="candidate-workspace preparation-page">
     <header className="preparation-header">
-      <span className="brand-mark" aria-hidden="true">&lt;/&gt;</span><strong>VibeEval</strong>
+      <BrandIcon /><strong>VibeEval</strong>
       <span className="header-divider" /><span>工程能力考核</span>
       <span className="spacer" /><span className="environment-label">独立考试环境</span>
       {session && <span className="candidate-name">{session.candidate.name}</span>}

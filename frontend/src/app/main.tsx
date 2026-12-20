@@ -15,6 +15,7 @@ import { api, ApiError, type Examiner } from '../shared/api';
 import './style.css';
 import { CandidateAppearance } from '../shared/components/CandidateAppearance';
 import { CandidateFrame } from '../shared/components/CandidateFrame';
+import { BrandIcon } from '../shared/components/BrandIcon';
 import '../candidate/entry/candidateFlow.css';
 import '../admin/examiner.css';
 
@@ -196,7 +197,7 @@ function App() {
   </CandidateFrame>;
 
   return <div className="shell">
-    <header className="topbar"><a className="brand" href="/admin?source=live">VibeEval<span className="brand-separator">/</span><span className="brand-context">考核管理</span></a><a className="r2-review-entry" href="/admin/r2">返回考官工作台</a></header>
+    <header className="topbar"><a className="brand" href="/admin?source=live"><BrandIcon />VibeEval<span className="brand-separator">/</span><span className="brand-context">考核管理</span></a><a className="r2-review-entry" href="/admin/r2">返回考官工作台</a></header>
     <main className="dashboard-main">{content}</main>
     <footer>VibeEval · 考官管理端</footer>
   </div>;

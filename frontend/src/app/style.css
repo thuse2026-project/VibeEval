@@ -9,7 +9,8 @@ button:focus-visible, a:focus-visible { outline: 3px solid #438b99; outline-offs
 .shell { min-height: 100dvh; display: flex; flex-direction: column; }
 .topbar { height: 80px; padding: 0 48px; display: flex; align-items: center; border-bottom: 1px solid #dfe5e9; background: #fff; }
 .r2-review-entry { margin-left: auto; font-size: 13px; color: #416a88; }
-.brand { text-decoration: none; color: #153c46; font-size: 23px; font-weight: 750; letter-spacing: -.6px; }
+.brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: #153c46; font-size: 23px; font-weight: 750; letter-spacing: -.6px; }
+.brand .brand-icon { display: block; flex: none; width: 30px; height: 30px; border-radius: 8px; object-fit: cover; box-shadow: 0 1px 5px #153c4630; }
 .brand-separator { margin: 0 18px; color: #bac7cc; font-weight: 400; }
 .brand-context { font-size: 14px; color: #5b6a73; font-weight: 400; letter-spacing: 0; }
 main { flex: 1; display: grid; place-items: center; padding: 56px 24px; }

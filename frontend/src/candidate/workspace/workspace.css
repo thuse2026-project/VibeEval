@@ -17,7 +17,7 @@
 .candidate-workspace .spacer { flex: 1; }
 .candidate-workspace .mono { font-family: "Cascadia Code", Consolas, monospace; font-variant-numeric: tabular-nums; }
 .candidate-workspace .muted { color: #64748b; }
-.candidate-workspace .brand-mark { display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; background: #0f172a; color: #fff; border-radius: 7px; font: bold 13px Consolas, monospace; }
+.candidate-workspace .brand-icon { display: block; flex: none; width: 28px; height: 28px; border-radius: 7px; object-fit: cover; box-shadow: 0 1px 4px #0f172a40; }
 .candidate-workspace .preparation-page, .candidate-workspace.preparation-page { background-image: radial-gradient(circle at 15% 10%, #2563eb12, transparent 42%), radial-gradient(circle at 88% 6%, #0e749012, transparent 40%), linear-gradient(#0f172a08 1px, transparent 1px), linear-gradient(90deg, #0f172a08 1px, transparent 1px); background-size: auto, auto, 32px 32px, 32px 32px; min-height: 100vh; }
 .candidate-workspace .preparation-header { display: flex; align-items: center; gap: 12px; height: 58px; padding: 0 30px; background: #fff; border-bottom: 1px solid #e2e8f0; font-size: 13px; color: #64748b; }
 .candidate-workspace .preparation-header strong { font-size: 18px; color: #0f172a; }
@@ -65,7 +65,6 @@
 .candidate-workspace .preparation-error, .candidate-workspace .banner-error { padding: 12px; margin: 16px 0; color: #991b1b; background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; font-size: 13px; }
 .candidate-workspace .ide { display: flex; flex-direction: column; height: 100vh; min-height: 560px; min-width: 650px; position: relative; }
 .candidate-workspace .ide-topbar { display: flex; align-items: center; gap: 16px; padding: 10px 18px; background: #0f172a; color: #e2e8f0; flex: none; font-size: 13px; }
-.candidate-workspace .ide-topbar .brand-mark { background: #2563eb; }
 .candidate-workspace .logo { font-size: 18px; font-weight: 700; }
 .candidate-workspace .task { border-left: 1px solid #334155; padding-left: 16px; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .candidate-workspace .timer { font-size: 18px; color: #fbbf24; white-space: nowrap; }

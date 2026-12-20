@@ -51,7 +51,8 @@ export default function Entry() {
     finally { setBusy(false); }
   }
 
-  return <CandidateFrame entryHref={workspace === '/r2-workspace' ? '/entry?mode=r2' : '/entry'}>
+  return <CandidateFrame entryHref={workspace === '/r2-workspace' ? '/entry?mode=r2' : '/entry'}
+    actions={<a className="examiner-login" href="/admin/login">考官登录</a>}>
     {loading ? <p role="status">正在检查并恢复入场会话…</p>
       : connectionError ? <section className="entry-form"><h1>无法恢复会话</h1>
         <p className="flow-error" role="alert">{connectionError}</p><button className="flow-primary" onClick={() => void restore()}>重新检查</button>

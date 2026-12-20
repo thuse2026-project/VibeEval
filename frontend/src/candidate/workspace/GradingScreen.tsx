@@ -1,3 +1,5 @@
+import { BrandIcon } from '../../shared/components/BrandIcon'
+
 type Props = {
   submissionId: string
   snapshotId: string
@@ -6,7 +8,7 @@ type Props = {
 export function GradingScreen({ submissionId, snapshotId }: Props) {
   return (
     <div className="screen-page preparation-page">
-      <header className="preparation-header"><span className="brand-mark" aria-hidden="true">&lt;/&gt;</span><strong>VibeEval</strong><span className="header-divider" />工程能力考核<span className="spacer" /><span className="status-chip">代码已冻结</span></header>
+      <header className="preparation-header"><BrandIcon /><strong>VibeEval</strong><span className="header-divider" />工程能力考核<span className="spacer" /><span className="status-chip">代码已冻结</span></header>
       <main className="grading-body">
         <div className="success-mark" aria-hidden="true">✓</div>
         <h1>答卷已提交</h1>

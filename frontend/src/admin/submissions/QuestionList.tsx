@@ -215,7 +215,7 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
       </div> : matches.length === 0 ? <div className="empty-state"><strong>没有匹配的题目</strong><button type="button" className="text-action" onClick={clear}>清除筛选</button></div>
       : <>
         {!readyOnly && scope === 'public' && matches.some(q => q.question_version_id.startsWith('fixed-') && q.import_status !== 'ready') &&
-          <p className="flow-note">原固定卷中的待绑定题暂不能单独选用，可在创建房间时使用原固定卷。</p>}
+          <p className="flow-note">待绑定题暂不能单独选用。创建房间时仍可使用原固定卷，新增的预约题仅供预览。</p>}
         {!readyOnly && <div className="bank-header" aria-hidden="true">
           <span>题目</span><span>题型</span><span>仓库</span><span>准备状态</span>{actions && <span>操作</span>}
         </div>}

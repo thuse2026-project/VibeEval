@@ -18,7 +18,7 @@
   padding: 8px max(var(--gutter), calc((100% - var(--page-width)) / 2));
 }
 .examiner-frame .candidate-frame-bar > a { color: white; letter-spacing: -.02em; font-size: var(--text-18); }
-.examiner-frame .candidate-frame-bar i { width: 28px; height: 28px; background: #9cd4fe; color: #13253a; border-radius: 6px; }
+.examiner-frame .candidate-frame-bar .brand-icon { width: 28px; height: 28px; border-radius: 6px; box-shadow: 0 0 0 1px #ffffff35, 0 2px 6px #0004; }
 .examiner-frame .candidate-frame-bar > span {
   min-width: 0; font-size: var(--text-14); color: #d2dfef; border-color: #506079; line-height: 1.3;
 }

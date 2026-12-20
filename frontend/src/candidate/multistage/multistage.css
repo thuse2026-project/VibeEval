@@ -124,7 +124,7 @@
 .answer-studio { min-height:100dvh; background:#eef2f6; color:#1e293b; font-family:"Segoe UI","Microsoft YaHei",sans-serif; }
 .answer-bar { display:flex; align-items:center; gap:20px; padding:10px 22px; background:#192535; color:#f8fafc; min-height:54px; }
 .answer-bar strong { display:flex; align-items:center; gap:9px; font-size:17px; }
-.answer-bar i { font:700 14px/1 Consolas,monospace; color:#93c5fd; }
+.answer-bar .brand-icon { display:block; flex:none; width:28px; height:28px; border-radius:7px; object-fit:cover; box-shadow:0 1px 5px #0005; }
 .answer-stage { padding-left:16px; border-left:1px solid #475569; color:#d7e1eb; font-size:14px; }
 .answer-bar time { margin-left:auto; color:#fde68a; font:600 14px/1.5 Consolas,monospace; white-space:nowrap; }
 .answer-studio button { border:1px solid #cad5e1; border-radius:6px; background:white; color:#273d53; padding:7px 12px; font-size:13px; }

@@ -104,6 +104,25 @@ class FixedPaperCatalogue:
                     "import_status": "validating",
                 }
             )
+        self.previews = {}
+        path = Path(__file__).with_name("booking_catalogue.json")
+        for preview in json.loads(path.read_text(encoding="utf-8")):
+            item = {
+                "question_id": preview["question_id"],
+                "title": preview["title"],
+                "kind": preview["kind"],
+                "scope": "public",
+                "repository_id": "vibeeval",
+                "repository_name": "VibeEval",
+                "source_commit": "47a3e35774194b149446c3cc4dbf649bf74928bd",
+                "import_status": "validating",
+            }
+            version = "fixed-" + digest([item, preview])
+            self.items.append({**item, "question_version_id": version})
+            self.previews[version] = {
+                "questions": preview["questions"],
+                "phases": preview["phases"],
+            }
         self.versions = {item["question_version_id"] for item in self.items}
 
     def list_versions(self, _db, _examiner, scope):
@@ -193,9 +212,10 @@ class ImportedQuestionBank:
                         continue
                     visible = self.base.resolve_versions(db, examiner, [version])
                     if version in visible:
-                        return {
-                            k: item[k] for k in SUMMARY_FIELDS if k in item
-                        }, visible[version]
+                        summary = {k: item[k] for k in SUMMARY_FIELDS if k in item}
+                        if isinstance(self.base, FixedPaperCatalogue):
+                            summary.update(self.base.previews.get(version, {}))
+                        return summary, visible[version]
         raise HTTPException(404, "未找到可查看的题目版本")
 
 
