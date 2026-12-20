@@ -55,6 +55,7 @@ export default function Entry() {
     {loading ? <p role="status">正在检查并恢复入场会话…</p>
       : connectionError ? <section className="entry-form"><h1>无法恢复会话</h1>
         <p className="flow-error" role="alert">{connectionError}</p><button className="flow-primary" onClick={() => void restore()}>重新检查</button>
+        <a className="flow-link" href="/">返回身份选择</a>
       </section> : session ? <section className="entry-form" aria-labelledby="entry-success">
         <h1 id="entry-success">已入场，{session.candidate.name}</h1>
         <p className="entry-state" role="status">{statusLabels[session.status]}</p>
@@ -69,6 +70,7 @@ export default function Entry() {
         <div className="flow-actions"><a className="flow-primary" href={workspace}>进入工作台 / 恢复答卷</a>
           <button className="flow-link" onClick={() => void restore()}>检查并恢复会话</button></div>
         <p className="flow-note">用当前浏览器重新打开即可恢复原会话，计时会继续。</p>
+        <a className="flow-link" href="/">返回身份选择</a>
       </section> : <section className="entry-form" aria-labelledby="entry-title">
         <h1 id="entry-title">考生入场</h1>
         <p className="flow-intro">使用考官分配的凭证进入考试工作台。</p>
@@ -82,6 +84,7 @@ export default function Entry() {
         </form>
         <aside id="entry-help" className="entry-help"><h2>关于会话恢复</h2>
           <p>凭证只需在首次入场时使用。请保留当前浏览器的本站数据。如需更换设备，或已清除数据，请联系考官。</p></aside>
+        <a className="flow-link" href="/">返回身份选择</a>
       </section>}
   </CandidateFrame>;
 }

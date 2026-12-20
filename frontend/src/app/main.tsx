@@ -1,6 +1,7 @@
 import { lazy, Suspense, StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import Login from '../admin/login/Login';
+import Welcome from './Welcome';
 import Entry from '../candidate/entry/Entry';
 import Overview from '../admin/submissions/Overview';
 import Detail from '../admin/submissions/Detail';
@@ -216,12 +217,13 @@ function App() {
   </div>;
 }
 
+const welcome = window.location.pathname === '/' && !new URLSearchParams(window.location.search).has('mode');
 const candidateEntry = window.location.pathname === '/' || window.location.pathname === '/entry' || window.location.pathname === '/entry/';
 const workspace = window.location.pathname === '/workspace' || window.location.pathname === '/workspace/';
 const multiStage = window.location.pathname === '/r2-workspace';
 const loadingWorkspace = <p role="status">正在加载工作台…</p>;
 createRoot(document.getElementById('root')!).render(
-  candidateEntry || multiStage ? <CandidateAppearance>
+  welcome ? <Welcome /> : candidateEntry || multiStage ? <CandidateAppearance>
     {candidateEntry ? <Entry /> : <Suspense fallback={<CandidateFrame>{loadingWorkspace}</CandidateFrame>}><MultiStage /></Suspense>}
   </CandidateAppearance> : workspace ? <Suspense fallback={loadingWorkspace}><CandidateWorkspace /></Suspense> : <StrictMode><CandidateAppearance><App /></CandidateAppearance></StrictMode>
 );

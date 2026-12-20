@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 const headers = { 'X-VibeEval-Request': '1' };
 
 async function enter(page, token) {
-  await page.goto('/');
+  await page.goto('/entry');
   await page.getByLabel('入场凭证').fill(token);
   await page.getByRole('button', { name: '校验并入场' }).click();
   await page.getByRole('link', { name: '进入工作台 / 恢复答卷' }).click();

@@ -94,7 +94,8 @@ export default function StageReview({ submissionId, search, onNavigate, onExpire
     <a className="back-trail" href={submissionId ? back : '/admin/r2/rooms'}>← {submissionId ? '返回历史答卷' : '考试房间'}</a>
     <div className={submissionId ? "records-title" : "examiner-heading"}>
       <h1>{detail ? detail.title : submissionId ? '答卷详情' : '历史答卷与评分'}</h1>
-      {!submissionId && <button className="secondary" onClick={() => onNavigate('/admin?source=live')}>返回一期管理</button>}
+      {!submissionId && import.meta.env.VITE_R2_PUBLIC !== 'true' &&
+        <button className="secondary" onClick={() => onNavigate('/admin?source=live')}>返回一期管理</button>}
     </div>
     {error && <p role="alert" className="error">{error} <button className="secondary" onClick={() => setRefresh(value => value + 1)}>重新读取</button></p>}
     {!list && !detail && !error && <p role="status">正在读取答卷…</p>}

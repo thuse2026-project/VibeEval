@@ -2,3 +2,4 @@
 problems/tinydb-pilot-v1/** text eol=lf
 problems/tinydb-pilot-v1/*.zip binary
 maintainer/tinydb-pilot/** text eol=lf
+deploy/public/* text eol=lf

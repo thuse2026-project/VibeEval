@@ -1,0 +1,72 @@
+.ve-cover {
+  --blue: #234ae0;
+  --navy: #101f45;
+  min-height: 100svh;
+  color: var(--navy);
+  background: #f7f8f5;
+  display: flex;
+  flex-direction: column;
+  padding: 0 max(5vw, (100vw - 1200px) / 2) clamp(30px, 7vh, 96px);
+}
+.ve-cover header, .ve-cover header strong, .ve-cover header button { display: flex; align-items: center; gap: 10px; }
+.ve-cover header { min-height: clamp(68px, 10vh, 96px); justify-content: space-between; border-bottom: 1px solid #c5ccdb; }
+.ve-cover header strong { font: bold 23px Arial, sans-serif; letter-spacing: -1px; }
+.ve-cover header button { background: transparent; color: inherit; border: 0; padding: 12px 0 12px 12px; font-size: 14px; }
+.ve-cover header button:hover { color: var(--blue); }
+.ve-cover header span { border: 1.5px solid; border-radius: 50%; width: 19px; line-height: 16px; font-weight: bold; }
+.ve-cover main { display: flex; flex-direction: column; justify-content: center; padding: 0; align-items: stretch; }
+.ve-intro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: relative;
+  padding: 20px 0;
+  min-height: clamp(290px, 51vh, 570px);
+}
+.ve-intro::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image: radial-gradient(#afbcd9 1px, transparent 1px);
+  background-size: 19px 19px;
+  mask-image: linear-gradient(90deg,transparent 25%,#000 80%,transparent);
+}
+.ve-intro div { position: relative; z-index: 1; }
+.ve-intro h1 { font: 700 clamp(68px, 10.2vw, 138px)/1 Arial, sans-serif; letter-spacing: -.057em; margin: 0 0 22px -.04em; }
+.ve-intro em { font: italic normal 1.05em/1 Georgia, serif; color: var(--blue); letter-spacing: -.06em; }
+.ve-intro p { margin: 0; font-size: clamp(19px, 2vw, 28px); font-weight: 550; letter-spacing: .065em; }
+.ve-drawing { position: relative; width: 50%; max-height: 52vh; color: var(--blue); }
+.ve-cover nav { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.ve-cover nav a {
+  background: var(--blue); color: white; border-radius: 16px;
+  padding: clamp(24px, 2.7vw, 40px); position: relative; text-decoration: none;
+  display: grid; justify-items: start; gap: 10px;
+}
+.ve-cover nav a + a { color: var(--navy); background: #e1e9fe; }
+.ve-cover nav small { font: bold 12px/1.5 Consolas, monospace; letter-spacing: .14em; }
+.ve-cover nav strong { font-size: clamp(26px, 2.5vw, 36px); line-height: 1.3; margin: 10px 0 0; }
+.ve-cover nav span { font-size: clamp(14px, 1.2vw, 17px); line-height: 1.6; }
+.ve-cover nav svg { position: absolute; width: clamp(32px, 3.3vw, 48px); top: 15%; right: 6%; }
+.ve-cover :focus-visible { outline: 3px solid var(--navy); outline-offset: 4px; }
+.ve-cover dialog { color: inherit; width: min(450px, 92%); padding: 30px; border: 0; border-radius: 18px; }
+.ve-cover dialog::backdrop { background: #101f4575; }
+.ve-cover dialog h2 { margin: 0; }
+.ve-cover dialog h3 { font-size: 16px; margin: 24px 0 6px; }
+.ve-cover dialog p { font-size: 15px; line-height: 1.8; margin: 0; }
+.ve-cover dialog button { display: block; margin: 24px 0 0 auto; border: 0; padding: 10px 18px; background: var(--blue); color: white; border-radius: 8px; }
+@media (prefers-reduced-motion: no-preference) {
+  .ve-cover nav a, .ve-cover nav svg { transition: transform .22s ease; }
+  .ve-cover nav a:is(:hover,:focus-visible) { transform: translateY(-4px); }
+  .ve-cover nav a:is(:hover,:focus-visible) svg { transform: translate(4px,-4px); }
+}
+@media (max-width: 760px) {
+  .ve-cover { padding-bottom: 24px; }
+  .ve-intro { flex-direction: column; justify-content: center; text-align: center; gap: 8px; padding: 26px 0 12px; }
+  .ve-intro::before { mask-image: linear-gradient(transparent 22%,#000); }
+  .ve-intro h1 { margin-bottom: 8px; font-size: clamp(54px, 15vw, 84px); }
+  .ve-intro p { font-size: 17px; }
+  .ve-drawing { width: 100%; height: clamp(130px, 25svh, 255px); }
+  .ve-cover nav { grid-template-columns: 1fr; gap: 12px; }
+  .ve-cover nav a { padding: 18px 20px; gap: 4px; }
+  .ve-cover nav strong { margin: 0; font-size: 24px; }
+  .ve-cover nav span { font-size: 13px; }
+  .ve-cover nav small { font-size: 10px; }
+}

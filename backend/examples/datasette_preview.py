@@ -93,7 +93,12 @@ def create_preview():
     def workspace():
         return RedirectResponse("/r2-workspace", headers={"Cache-Control": "no-store"})
 
-    for path in ("/", "/entry"):
+    @app.get("/favicon.svg", include_in_schema=False)
+    def favicon():
+        return FileResponse(frontend / "favicon.svg", media_type="image/svg+xml")
+
+    app.add_api_route("/", index, methods=["GET"], include_in_schema=False)
+    for path in ("/entry", "/entry/"):
         app.add_api_route(path, entry, methods=["GET"], include_in_schema=False)
     app.add_api_route("/workspace", workspace, methods=["GET"], include_in_schema=False)
     app.add_api_route("/r2-workspace", index, methods=["GET"], include_in_schema=False)
