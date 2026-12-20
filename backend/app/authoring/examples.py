@@ -5,6 +5,7 @@ expectations remain distinct from execution results. Delivery still requires a
 fresh execution and independent review of the written answers.
 """
 
+import ast
 import re
 from copy import deepcopy
 
@@ -600,6 +601,37 @@ def _answer_gaps(part, group, repeated):
     return errors
 
 
+OBSERVATION_NOTE = (
+    "作答约定：按顺序逐条判断各个 `print` 的结果。若某条语句抛出异常，"
+    "记下异常类型，再在同一环境继续下一条。"
+)
+
+
+def describe_observations(part, checks):
+    """Expose the driver's exception boundary only for the exact public program.
+
+    Do not use the measured values to decide when to show the note. Its
+    presence must never reveal whether any expression actually raised.
+    """
+    body = part.get("body")
+    if not isinstance(body, str) or OBSERVATION_NOTE in body:
+        return
+    programs = [c["python"] for c in checks if "python" in c and len(c["expected"]) > 1]
+    if not programs:
+        return
+    for code in re.findall(
+        r"(?im)^```(?:py(?:thon)?)?[ \t]*\r?\n(.*?)^```[ \t]*$", body, re.S
+    ):
+        try:
+            public = ast.dump(ast.parse(code))
+            if any(public == ast.dump(ast.parse(program)) for program in programs):
+                part["body"] = OBSERVATION_NOTE + "\n\n" + body
+                return
+        except (SyntaxError, ValueError, RecursionError, OverflowError):
+            # Public text can include fragments and illustrative pseudocode.
+            continue
+
+
 def attach(row, prepared, question, *, prefix=()):
     """Only replace disproved expectations after repeat and explicit author acknowledgement."""
     corrected = prepared["repeat"]
@@ -631,6 +663,7 @@ def attach(row, prepared, question, *, prefix=()):
                     raise RunError("UNSTABLE_CHECK")
                 check["expected"] = corrected[name]
         part["checks"] = checks
+        describe_observations(part, checks)
         for field, reason in _answer_gaps(part, group, corrected).items():
             label = f"{key}_{field}"
             errors[label] = reason

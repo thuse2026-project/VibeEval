@@ -154,12 +154,20 @@ class TrialRuntimeTests(unittest.TestCase):
         self.assertEqual(receipt["protocol"], certificate.ADMISSION)
         self.assertTrue(all(r["locked"] and r["worker_completed"] for r in rows))
         self.assertEqual(len({r["submission_id"] for r in rows}), len(rows))
-        self.assertEqual(grader.calls, 2 if doc.coding else 5)
         if doc.coding:
+            self.assertEqual(grader.calls, 2)
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["objective"], 70)
             self.assertEqual(rows[0]["public_tests"], [1, 0])
         else:
+            # The legacy five-paper protocol still locks every submission.
+            # A completely blank paper is graded locally, without a model.
+            self.assertCountEqual([r["sample"] for r in rows], certificate.TEXT_SAMPLES)
+            blank = next(r for r in rows if r["sample"] == "blank")
+            self.assertTrue(blank["scores"])
+            self.assertEqual(set(blank["scores"].values()), {0})
+            self.assertFalse(blank["attempts"])
+            self.assertEqual(grader.calls, 4)
             self.assertTrue(certificate.distinguished(rows, receipt["contrast"]))
 
     def text(self, kind):

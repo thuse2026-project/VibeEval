@@ -11,6 +11,22 @@ from app.exam_flow.types import digest
 
 
 class PreparedTests(unittest.TestCase):
+    def test_public_probe_semantics_do_not_hint_at_a_hidden_exception(self):
+        program = "from items import item\nprint(item({}))\nprint(item({'key': 1}))"
+        original = "请写出两次结果。\n```python\n" + program + "\n```"
+        for outcome in ({"raised": "KeyError"}, {"value": 0}):
+            checks = [{"python": program, "expected": [outcome, {"value": 1}]}]
+            part = dict(body=original)
+            examples.describe_observations(part, checks)
+            examples.describe_observations(part, checks)
+            self.assertEqual(
+                part["body"], examples.OBSERVATION_NOTE + "\n\n" + original
+            )
+            for body in (original.replace("1", "7"), "只讨论源码", "```py\nitem(\n```"):
+                part = dict(body=body)
+                examples.describe_observations(part, checks)
+                self.assertEqual(part["body"], body)
+
     def setUp(self):
         files = {"items.py": "def item(x): return x['key']"}
         scope = dict(
