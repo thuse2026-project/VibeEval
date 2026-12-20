@@ -559,7 +559,12 @@ def recovered_draft(
                 # Never select a superseded answer in preference to the last.
                 row = missing.apply(row, prompts.parse(turns[-1]["result"]))
             else:
-                return None
+                # A scoped reply may have been rejected only because its
+                # citation keys overlapped the original draft. Use the latest
+                # text with an exact, unambiguous rename, then revalidate it.
+                if len(turns) != 2:
+                    return None
+                row = prompts.relink_revision(row, prompts.parse(turns[-1]["result"]))
         result = validate(deepcopy(row))
         tools = [read for turn in turns for read in turn["tools"]]
         if attachment:

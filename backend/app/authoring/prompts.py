@@ -738,7 +738,70 @@ def merge_marks(original, patch):
     patch["marks"] = merged
 
 
+def revision_sources(doc, files, extra, question, *, explicit_marks):
+    """Bind local aliases without ever mutating an older question's sources."""
+    if not isinstance(extra, dict) or len(extra) > 80:
+        raise ValueError("sources 必须是至多 80 条源码依据的编号表")
+    used = {ref for mark in question.marks for ref in mark.refs}
+    occupied = set(doc.sources) | set(extra) | used
+    aliases = {}
+    for key, raw in extra.items():
+        if not isinstance(key, str) or not re.fullmatch(
+            r"[a-z][A-Za-z0-9_-]{0,47}", key
+        ):
+            raise ValueError("补充源码依据请使用合法的 r 前缀编号")
+        source = Quote.model_validate(raw).locate(files)
+        if key not in used:
+            raise ValueError(
+                f"补充依据 {key} 未在本问 marks.refs 中使用，请同步编号或移除未引用的范围"
+            )
+        if not explicit_marks and key in doc.sources:
+            raise ValueError("补充源码依据时请明确提交本问对应的评分引用")
+        if key in doc.sources and doc.sources[key] == source:
+            continue
+        if key in doc.sources or not key.startswith("r"):
+            # The new local key only names this submitted range. Never overwrite
+            # global evidence, or fill a missing reference by accident.
+            name = next(
+                f"r{i}" for i in range(1, len(occupied) + 2) if f"r{i}" not in occupied
+            )
+            occupied.add(name)
+            aliases[key] = name
+        doc.sources[aliases.get(key, key)] = source
+    for mark in question.marks:
+        mark.refs = [aliases.get(key, key) for key in mark.refs]
+
+
+def relink_revision(original, latest):
+    """A correction may rename citation keys but echo the previous mark list."""
+    old, new = original.get("sources"), latest.get("sources")
+    if not (
+        isinstance(old, dict)
+        and isinstance(new, dict)
+        and 0 < len(old) == len(new) <= 80
+        and old.keys().isdisjoint(new)
+        and isinstance(original.get("marks"), list)
+        and original["marks"] == latest.get("marks")
+        and original.keys() == latest.keys()
+    ):
+        raise ValueError("无法核对修订前后的引用")
+    used = {ref for m in latest["marks"] for ref in m["refs"]}
+    if not old.keys() <= used or not new.keys().isdisjoint(used):
+        raise ValueError("评分引用已变化")
+    aliases = {}
+    for key, ref in old.items():
+        names = [name for name, candidate in new.items() if candidate == ref]
+        if len(names) != 1 or names[0] in aliases.values():
+            raise ValueError("修订前后的源码范围并非一一对应")
+        aliases[key] = names[0]
+    result = deepcopy(latest)
+    for mark in result["marks"]:
+        mark["refs"] = [aliases.get(key, key) for key in mark["refs"]]
+    return result
+
+
 def material(data, files, reference, question, result, *, controls=None, observed=None):
+    explicit_marks = "marks" in result
     number_marks = (
         not question
         and not data.get("document")
@@ -814,21 +877,11 @@ def material(data, files, reference, question, result, *, controls=None, observe
     if question:
         doc = Draft.model_validate(data["document"])
         extra = result.pop("sources", {})
-        if (
-            not isinstance(extra, dict)
-            or set(extra) & doc.sources.keys()
-            or any(not k.startswith("r") for k in extra)
-        ):
-            raise ValueError("补充源码依据只能使用未占用的 r 前缀编号")
-        doc.sources.update(
-            {key: Quote.model_validate(ref).locate(files) for key, ref in extra.items()}
-        )
         if not result:
             raise ValueError("修订至少要返回一个需要修改的字段")
         old = doc.questions[question - 1].model_dump(mode="json")
         q = Question.model_validate({**old, **result})
-        if not set(extra) <= {ref for m in q.marks for ref in m.refs}:
-            raise ValueError("只补充本问评分实际引用的源码范围")
+        revision_sources(doc, files, extra, q, explicit_marks=explicit_marks)
         if q.model_dump(mode="json") == old:
             raise ValueError("修订内容与原小问相同，请按考官要求调整")
         doc.questions[question - 1] = q
@@ -1512,7 +1565,7 @@ def plan_prompt(data, feedback=None):
         + " 不要复述由平台另行展示的版本号、阶段时长和权限。summary 用两句话写清目标和边界，suggestion 用约 100 字给出有源码依据的建议与取舍，不复述逐问提纲。outline 每个字符串限一句话且不要题号，逐问核对概述承诺的操作数量和边界。"
         + """
 先判断考官希望考生做出什么实际判断。缺少深度要求时按真实工作中常见的输入和默认行为起步，同一业务目标用不同的短例子覆盖，不为凑题数扩展到生僻选项。面向新人时优先一个例子一个重点。涉及高级用法要能说明它为什么对目标必要，否则仅作为一句可选的延伸建议。考官已明确要求的高级方向、特定接口和边界应完整保留。
-用考官能直接理解的话写出方案，不写内部协议名和字段名。逐问给出具体可判断的任务，避免每项都重复「平台实测核对」。设计实测前核对执行条件。平台能用公开函数、对象方法、普通数据和已有返回值复现调用，不能写任意辅助函数或注入自定义回调。没有执行条件时优先换为同一考点可运行的例子，不能假定额外服务或文件可用。
+用考官能直接理解的话写出方案，不写内部协议名和字段名。逐问给出具体可判断的任务，避免每项都重复「平台实测核对」。设计实测前核对执行条件。平台能用公开函数、对象方法、普通数据和已有返回值复现调用，可给仓库接口传入单参数 lambda 做简单类型转换、运算或比较，不能写任意辅助函数或依赖外部状态。没有执行条件时优先换为同一考点可运行的例子，不能假定额外服务或文件可用。
 返回 {"kind":"英文枚举","title":"简短标题","audience":"目标考生","difficulty":"难度","summary":"核心目标、范围和排除项","suggestion":"基于源码的建议和默认取舍，简洁不重复","outline":"""
         + outline_format
         + ""","static":{},"question":"","sources":{...}}。"""

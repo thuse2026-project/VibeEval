@@ -43,7 +43,7 @@ class DraftFormatTests(unittest.TestCase):
             questions=raw["questions"],
         )
         for i, item in enumerate(self.row["questions"]):
-            item["sample"] = f"结果为 {i+1}"
+            item["sample"] = f"结果为 {i + 1}"
         self.ref = dict(path="maths.py", start=1, end=2)
         self.tools = [*TOOLS, ["read", "repository/maths.py"]]
         self.author = agent.Agent(
@@ -278,6 +278,51 @@ class DraftFormatTests(unittest.TestCase):
         self.row["sources"] = {"src": self.ref}
         with self.assertRaisesRegex(ValueError, "覆盖"):
             self.material(self.row)
+
+    def test_local_source_key_never_rebinds_other_questions(self):
+        doc, variants = self.material(self.row)
+        data = dict(self.data, document=doc, variants=variants)
+        change = dict(
+            marks=deepcopy(doc["questions"][1]["marks"]),
+            sources={"src": {"path": "maths.py", "line": 2}},
+        )
+        change["marks"][0]["anchor"] = "说明运算表达式中增量的来源"
+        result, _ = prompts.material(data, FILES, {}, 2, deepcopy(change))
+        self.assertEqual(result["sources"]["src"], doc["sources"]["src"])
+        self.assertEqual(result["questions"][0], doc["questions"][0])
+        self.assertEqual(result["questions"][1]["marks"][0]["refs"], ["r1"])
+        self.assertEqual(result["sources"]["r1"]["start"], 2)
+        self.assertNotIn("r1", doc["sources"])
+        with self.assertRaises(ValueError):
+            prompts.material(
+                data,
+                FILES,
+                {},
+                2,
+                dict(sources=change["sources"], title="保留原有评分"),
+            )
+        for key, line in [("src", 999), ("r1", 2)]:
+            bad = deepcopy(change)
+            bad["sources"] = {key: dict(path="maths.py", line=line)}
+            with self.assertRaises(ValueError):
+                prompts.material(data, FILES, {}, 2, bad)
+
+    def test_citation_rename_keeps_latest_text_and_requires_a_bijection(self):
+        original = dict(
+            sources={"s1": self.ref}, marks=[dict(refs=["s1"])], reference="初稿"
+        )
+        latest = dict(original, sources={"r1": self.ref}, reference="修订稿")
+        fixed = prompts.relink_revision(original, latest)
+        self.assertEqual(fixed["reference"], "修订稿")
+        self.assertEqual(fixed["marks"][0]["refs"], ["r1"])
+        self.assertEqual(latest["marks"][0]["refs"], ["s1"])
+        for bad in (
+            dict(latest, marks=[dict(refs=["s2"])]),
+            dict(latest, sources={"r1": {**self.ref, "end": 1}}),
+            dict(latest, sources={"r1": self.ref, "r2": self.ref}),
+        ):
+            with self.assertRaises(ValueError):
+                prompts.relink_revision(original, bad)
 
     def test_recovery_revalidates_last_exact_metadata_reply_and_actual_read_evidence(
         self,
