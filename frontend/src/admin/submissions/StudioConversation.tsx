@@ -37,24 +37,24 @@ function RunTime({ job, events }: { job: Run; events: Progress[] }) {
     Math.floor(elapsed / 60) + ' 分 ' + String(elapsed % 60).padStart(2, '0') + ' 秒'}
     {calls > 0 && <> · 已发出 {calls} 次模型请求</>}</small>;
 }
-function LiveProgress({ job, events, cancel, pending, kind }: { job: Run; events: Progress[]; cancel: () => void; pending: boolean; kind: string }) {
+function LiveProgress({ job, events, cancel, pending, kind, standard }: { job: Run; events: Progress[]; cancel: () => void; pending: boolean; kind: string; standard?: boolean }) {
   const activity = events.filter(e => e.job_id === job.id);
   const latest = activity.filter(e => e.kind === 'progress' && e.created_at >= job.updated_at).at(-1);
   const rows = activity.filter(e => ['tool', 'progress'].includes(e.kind)).slice(-6);
   const step = latest?.data.step ?? job.step;
   const unit = latest?.data ?? job.progress;
   const release = job.action === 'release';
-  const trials = isCode(kind) ? ['reference'] : ['reference', 'partial', 'blank', 'equivalent', 'mistake'];
+  const trials = isCode(kind) ? ['reference'] : standard ? ['reference', 'mistake'] : ['reference', 'partial', 'blank', 'equivalent', 'mistake'];
   const sample = trials.indexOf(unit?.sample ?? '');
   const phase = step.replace(/(_repair)+$/, '');
   const repairing = (job.repair_cycle ?? 0) > 1;
   const scoped = job.limit_question;
   const target = job.question ?? scoped;
   const writing = target ? '修订第 ' + target + ' 问及相关材料' : repairing ? '按核验反馈修订' : '起草题目与评分细则';
-  const stages = ['核对方案', writing, '验证源码与答案', '独立解题与逐问审核', '整题复审与打包'];
+  const stages = ['核对方案', writing, '验证源码与答案', '独立审核', '生成交付材料'];
   const position = job.action === 'draft'
     ? ['draft', 'solutions', 'design_tests', 'examples', 'probe', 'reuse_examples', 'reuse_draft'].includes(phase) ? 1 : 0
-    : ['final', 'package'].includes(phase) ? 4 : /^(reuse_)?(solve|audit[2-5]?)$/.test(phase) ? 3 : 2;
+    : phase === 'package' ? 4 : /^(reuse_)?(solve|final|audit[2-5]?)$/.test(phase) ? 3 : 2;
   const automatic = !!job.repair_cycle;
   const checking = job.action === 'validate';
   const visibleStages = automatic ? stages : checking ? stages.slice(2) : [];
@@ -70,7 +70,7 @@ function LiveProgress({ job, events, cancel, pending, kind }: { job: Run; events
     <RunTime job={job} events={activity} />
     {release && <>
       <p>在独立考场核对材料、阶段权限与评分。全部通过后，当前版本才会进入私有题库。</p>
-      <ol className="studio-progress">{[...trials.map(key => samples[key] + '试考'), '确认回执并入库'].map((title, i) => {
+      <ol className="studio-progress">{[...trials.map(key => samples[key] + '试考'), job.trial_only ? '核对试考回执' : '确认回执并入库'].map((title, i) => {
         const current = step === 'publication' ? trials.length : sample;
         return <li key={title} data-state={i === current ? 'active' : i < current ? 'done' : 'future'} aria-current={i === current ? 'step' : undefined}>
           <span>{i < current ? <WorkspaceIcon name="check" /> : i + 1}</span>
@@ -119,9 +119,9 @@ function TrialRisk({ item, run, disabled }: { item: Detail; run: Submit; disable
   const scores = risk.scores;
   return <section className="studio-recommend studio-risk" aria-label="试考评分风险">
     <h3>评分风险 · 第 {pair.question.slice(1)} 问</h3>
-    <p>五份试考已完成。自动评分未能按预期区分以下回答，可能影响实际阅卷。</p>
+    <p>试考已完成。{risk.reason ? '评分服务要求人工复核，请先核对下方说明。' : '自动评分未能按预期区分以下回答，可能影响实际阅卷。'}</p>
     <dl>{([['reference', '原回答', pair.before], ['equivalent', '等义改写', pair.equivalent],
-      ['mistake', '预设错误', pair.mistake]] as const).map(([key, label, value]) =>
+      ['mistake', '预设错误', pair.mistake]] as const).filter(([key]) => typeof scores[key] === 'number').map(([key, label, value]) =>
       <div key={key}><dt>{label} · {scores[key]} / {risk.maximum} 分</dt>
         <dd dangerouslySetInnerHTML={renderMarkdown(value, true)} /></div>)}</dl>
     <details><summary>查看评分点和审核依据</summary>
@@ -146,7 +146,10 @@ function Completion({ item }: { item: Detail }) {
   const covered = document.questions.filter(q => q.checks?.length).length;
   const reviewed = Object.values(item.proof?.verification?.questions ?? {});
   return <div className="studio-completion">
-    {!!reviewed.length && <p>已按考生材料独立解答 {reviewed.length} 问，逐项核对 {reviewed.reduce((n, q) => n + Object.keys(q.marks).length, 0)} 个评分点。</p>}
+    {item.proof?.verification?.profile ? <>
+      <p>已独立核对 {reviewed.length} 问的题面、参考答案和评分规则。</p>
+      {item.proof.review.warnings?.map((note, i) => <p key={i}>审核提示 · {note}</p>)}
+    </> : !!reviewed.length && <p>已按考生材料独立解答 {reviewed.length} 问，逐项核对 {reviewed.reduce((n, q) => n + Object.keys(q.marks).length, 0)} 个评分点。</p>}
     {behavior.mode === 'observations' ? <>
       <p>已在固定源码上运行 {behavior.results.checks.length} 条用例，覆盖 {covered} / {document.questions.length} 问。</p>
       {disagreements > 0 && <p>其中 {disagreements} 条最初的独立推演与实测不符，已复跑并核对源码。可在“验证与审核”查看依据。</p>}
@@ -319,7 +322,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
           {data.document && <Outline plan={proposed} all={data.decision?.require_checks} />}
         </details>}
       </div>
-      {current && current.action !== 'discuss' && <LiveProgress kind={item.kind} job={current} events={events} pending={pending} cancel={() => cancel(current)} />}
+      {current && current.action !== 'discuss' && <LiveProgress kind={item.kind} job={current} events={events} pending={pending} standard={item.proof?.verification?.profile === 'standard'} cancel={() => cancel(current)} />}
       {!current && resume && <section className="studio-recommend" role="status">
         <h3>{draftIssue ? '起草未完成，方案已保存' : revisionIssue ? '修订未完成，上一版草稿已保留' :
           inconsistent ? '独立复核未通过，草稿已保留' :
@@ -339,6 +342,8 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
             onClick={() => void run({ action: resume.action, resume_id: resume.id })}>按原要求继续</button>
           <button className="studio-text" disabled={busy} onClick={() => setChangeAfterFailure(resume.id)}>修改要求</button>
         </div>}
+        {revisionIssue && canCompose && item.proof?.verification?.profile && data.document &&
+          <button className="studio-text" disabled={busy} onClick={() => void run({ action: 'validate' })}>保留草稿重新验证</button>}
         {offerChecks && <p>第 {missing.join('、')} 问还没有可执行用例。选择补齐后，Agent 会保留已有考点，核对初始条件和异常处理，修订整题并逐问实测。</p>}
         {resume.error_code && <details onToggle={revealDetails}><summary>{inconsistent ? '查看有分歧的复核说明（未采信）' : '查看技术详情'}</summary><small>{resume.error_code}</small>
           {item.feedback && <p className="studio-preline">{item.feedback}</p>}</details>}
@@ -390,19 +395,24 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
       {canCompose && !item.trial_risk && !resume && !repair && data.document && data.preliminary?.verdict === '通过' && <section className="studio-recommend">
         {item.stage === 'review' && item.proof?.question_version_id ? <>
           <h3><WorkspaceIcon name="check" />验证与独立审核通过</h3>
+          {item.proof.trial_preview && <p>隔离试考已完成 · {item.proof.trials?.map(t => samples[t.sample] + ' ' + t.total + ' 分').join('，')}</p>}
+          {item.proof.trial_warning && <p className="studio-problem">{item.proof.trial_warning}</p>}
           {chat && !showLast && !checking && <Completion item={item} />}
           {!editing && !chat && <ol className="studio-outline">{data.document.questions.map((q, i) =>
             <li key={i}>{q.title}</li>)}</ol>}
           {editing ? <p>修改后会重新验证，当前版本的入库确认不会沿用。</p> : item.release_enabled === false ? <p>此题型的试考发布暂未开放，可以保留本版和验证结果。</p> : chat && !checking ?
-            <p>可继续交流或修改。请核对材料后再开始试考。</p> : <>
-          <p>{item.proof.verification?.contrast ? '将用五份答卷隔离试考，检查评分能否识别等义改写和关键误解。' : '确认后先隔离试考，用真实评分服务检查示例答卷。'}全部通过后将这一版写入私有题库。</p>
+            <p>{item.proof.trial_preview ? '可继续交流。请核对本版试考回执后再决定是否入库。' : '可继续交流或修改。请核对材料后再开始试考。'}</p> : <>
+          {item.proof.trial_preview ? <p>已完成隔离试考，尚未入库。确认时将复核并沿用本版试考回执。</p> : <p>{item.proof.verification?.profile === 'standard' ? '将用参考答案和一份关键事实写错的答卷隔离试考。' : item.proof.verification?.contrast ? '将用五份答卷隔离试考，检查评分能否识别等义改写和关键误解。' : '确认后先隔离试考，用真实评分服务检查示例答卷。'}全部通过后将这一版写入私有题库。</p>}
           <label className="studio-consent">
             <input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />
             <span>我已核对当前题面、源码、权限和私有评分材料。<small>验证凭据 {short(item.proof.hash)}</small></span>
           </label>
           <button className="studio-primary" disabled={busy || !confirmed} onClick={() => void run({
             action: 'release', proof_hash: item.proof!.hash, confirm: true,
-          })}><WorkspaceIcon name="check" />确认试考并入库</button>
+          })}><WorkspaceIcon name="check" />{item.proof.trial_preview ? '确认入库' : '确认试考并入库'}</button>
+          {item.proof.verification?.profile && !item.proof.trial_preview && <button className="studio-text" disabled={busy} onClick={() => void run({
+            action: 'release', proof_hash: item.proof!.hash, trial_only: true,
+          })}>仅试考，暂不入库</button>}
           {chat && <button className="studio-text" onClick={() => { setChecking(false); setConfirmed(false); }}>返回交流</button>}</>}
           {!chat && <button className="studio-text" onClick={() => { setEditing(!editing); setConfirmed(false); }}>{editing ? '收起修改' : '继续修改要求'}</button>}
         </> : <>
@@ -435,7 +445,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
             <><small>第 {item.revision} 版 · 入库前需要你确认</small>
             <button className="studio-accent" disabled={busy} onClick={() => {
               setChecking(true); setConfirmed(false); if (panel.current) panel.current.scrollTop = 0;
-            }}>试考与入库 <WorkspaceIcon name="forward" /></button></>}
+            }}>{item.proof?.trial_preview ? '核对试考结果与入库' : '试考与入库'} <WorkspaceIcon name="forward" /></button></>}
       </div>}
     </>}
     {chat && !current && !readOnly && <div hidden={checking}>

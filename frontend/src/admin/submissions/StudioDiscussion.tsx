@@ -123,12 +123,13 @@ export function DiscussionComposer({ inputId, item, disabled, run, changed, resu
   const prompt = mode === 'discuss' ? (repair || resume ? '可以先问问这次为什么停下，或选择“直接修改”补充要求。' : '例如，为什么这样设计第 3 问？请解释它的参考答案。') :
     mode === 'plan' ? '说说你想换成什么考查方向。确认新方案前会保留本稿。' :
     needsAnswer ? '补充你的取舍，确认后继续命题。' : '说明想改动的场景、难度或评分点。也可以只改一问。';
-  const send = async () => {
+  const send = async (keepExamples = false) => {
     const message = text.trim();
     if (!message || disabled || mismatch || outside) return;
     changed();
     const ok = mode === 'draft' ? proposal && await run({
       action: mode, message, decision_id: proposal.id, confirm: true, auto_repair: true,
+      ...(keepExamples && { proof_hash: item.proof?.hash }),
       ...(target !== 'all' && { question: Number(target) }),
     }) : await run({ action: mode, message });
     if (ok) input.clear();
@@ -158,6 +159,8 @@ export function DiscussionComposer({ inputId, item, disabled, run, changed, resu
           {item.content.document?.questions.map((q, i) => <option key={i} value={String(i + 1)}>仅第 {i + 1} 问 · {q.title}</option>)}
         </select>
       </label> : <small>{published ? '已入库版本只读' : mode === 'plan' ? '确认新方案前保留原稿' : '交流不会改稿或清除验证结果'}</small>}
+      {mode === 'draft' && item.stage === 'blocked' && item.proof?.verification?.profile && item.proof.review.verdict === '需核实' &&
+        <button className="studio-text" disabled={disabled || !text.trim() || !!mismatch || !!outside} onClick={() => void send(true)}>保留用例修订并复验</button>}
       <button className="studio-primary" disabled={disabled || !text.trim() || !!mismatch || !!outside} onClick={() => void send()}>
         <WorkspaceIcon name="send" />{mode === 'plan' ? '生成备选方案' : mode === 'discuss' ? '发送' :
           needsAnswer || resume ? '更新要求并继续' : target === 'all' ? '修改整题并复验' : '修改第 ' + target + ' 问并复验'}</button>

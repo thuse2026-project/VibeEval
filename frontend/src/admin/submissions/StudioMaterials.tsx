@@ -174,7 +174,7 @@ function Evidence({ proof, content, index, select }: { proof: Proof; content: Co
     q.checks.map(c => ({ ...c, question: i + 1 }))) ?? [];
   const staticQuestions = content.document?.questions.flatMap((q, i) => q.checks.length ? [] : [i + 1]) ?? [];
   return <>
-    <ReviewRecord title={proof.review.fields.length ? '交付前独立复审' : '逐项审核未通过'} review={proof.review} />
+    {!proof.verification?.profile && <ReviewRecord title={proof.review.fields.length ? '交付前独立复审' : '逐项审核未通过'} review={proof.review} />}
     <FactReview proof={proof} content={content} index={index} select={select} />
     {behavior.mode === 'static' ? <div className="studio-problem">{behavior.note}</div>
       : behavior.mode === 'observations' ? <section className="studio-review"><h3>源码行为实测 · {behavior.results.checks.length} 条</h3>
@@ -193,10 +193,11 @@ function Evidence({ proof, content, index, select }: { proof: Proof; content: Co
               {behavior.initial_expectations?.[c.key] && outputs(behavior.initial_expectations[c.key]) !== outputs(test?.expected) &&
                 <><dt>起草前预判</dt><dd><code>{outputs(behavior.initial_expectations[c.key])}</code></dd></>}
               <dt>草稿预期</dt><dd><code>{outputs(test?.expected)}</code></dd>
-              <dt>独立推演</dt><dd><code>{outputs(behavior.predictions?.[c.key])}</code></dd>
+              {behavior.predictions?.[c.key] && <><dt>独立推演</dt><dd><code>{outputs(behavior.predictions[c.key])}</code></dd></>}
               <dt>固定源码实测</dt><dd><code>{outputs(c.actual)}</code></dd>
             </dl>
             <ExecutionTrace rows={behavior.execution?.[c.key]} />
+            {!reference && test?.python && <details><summary>查看验证代码</summary><pre>{test.python}</pre></details>}
             {!!trace?.length && <details className="studio-trace">
               <summary>查看调用过程 · {trace.length} 次</summary>
               <p>平台在独立环境重跑，全部输出与常规实测一致。下方列出首个字符串参数的变化和实际返回位置。</p>
@@ -402,7 +403,7 @@ export default function StudioMaterials({ item, save, disabled, edit, expire, al
         {!item.proof && !item.disputed_checks?.length && data.document?.questions.some(q => q.checks.some(c => c.python)) &&
           <section className="studio-review">
             <h3>Python 验证用例</h3>
-            <p>以下为当前草稿的验证代码与预期。交付验证完成后可核对独立推演和固定源码实测结果。</p>
+            <p>以下为当前草稿的验证代码与预期。验证完成后可核对固定源码实测结果和独立审核结论。</p>
             {data.document.questions.flatMap((q, i) => q.checks.filter(c => c.python).map(c =>
               <details key={c.key}>
                 <summary>第 {i + 1} 问 · {q.title}{q.checks.length > 1 ? ' · ' + c.key : ''}</summary>
@@ -410,7 +411,7 @@ export default function StudioMaterials({ item, save, disabled, edit, expire, al
                 <dl className="studio-results"><dt>草稿预期</dt><dd><code>{outputs(c.expected)}</code></dd></dl>
               </details>))}
           </section>}
-        {data.preliminary && <ReviewRecord title="起草前独立复审" review={data.preliminary} />}
+        {data.preliminary && <ReviewRecord title={data.preliminary.method === 'platform' ? '起草前平台检查' : '起草前独立复审'} review={data.preliminary} />}
         {!item.proof && !item.disputed_checks?.length && <p>当前修订尚未完成交付验证。修改后需要重新验证。</p>}
       </>}
       {tab === 'sources' && (data.scope ? <Sources item={item} expire={expire} /> : <p>请先选择源码快照。</p>)}

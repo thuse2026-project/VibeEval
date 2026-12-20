@@ -57,6 +57,14 @@ export function FactReview({ proof, content, index, select }: {
   const doc = content.document;
   const verified = proof.verification;
   if (!verified || !doc) return null;
+  if (verified.profile) return <section className="studio-review studio-facts" data-verdict={proof.review.verdict}>
+    <h3>独立审核<span>{proof.review.verdict}</span></h3>
+    <p>审核员已读取固定源码，核对 {Object.keys(verified.questions).length} 问的题意、答案、验证依据和评分规则。</p>
+    {proof.review.issues.map((issue, i) => <Text key={i} value={issue} />)}
+    {!!proof.review.warnings?.length && <details open><summary>供考官判断 · {proof.review.warnings.length} 条</summary>
+      {proof.review.warnings.map((issue, i) => <Text key={i} value={issue} />)}</details>}
+    <small>独立审核 · {verified.models.audit}</small>
+  </section>;
   const key = 'q' + (index + 1);
   const sheet = verified.questions[key];
   const assignment = proof.assignments?.[key];
@@ -127,6 +135,7 @@ export function ContrastReview({ proof, document }: { proof: Proof; document: No
   const pair = proof.verification?.contrast;
   if (!pair) return null;
   const target = proof.trial_contrast;
+  const standard = proof.verification?.profile === 'standard';
   const scores = (sample: string) => proof.trials?.find(t => t.sample === sample)?.scores;
   const result = (sample: string) => target ? scores(sample)?.[target.criterion] : undefined;
   // The trial varies one span. Report any collateral score movement without
@@ -145,8 +154,8 @@ export function ContrastReview({ proof, document }: { proof: Proof; document: No
     <h3>评分区分度 · 第 {pair.question.slice(1)} 问</h3>
     {proof.risk_accepted && <p>考官已确认此项评分争议并保留本版，阅卷时请人工复核。</p>}
     <Text value={pair.anchor} />
-    {target ? <p>目标评分点满分 {target.maximum} 分。原回答得 {result('reference')} 分，等义改写得 {result('equivalent')} 分，易错回答得 {result('mistake')} 分。</p> :
-      <p>试考将只替换一处表述，检查正确的改写能否得分，关键误解能否被识别。</p>}
+    {target ? <p>目标评分点满分 {target.maximum} 分。原回答得 {result('reference')} 分，{!standard && <>等义改写得 {result('equivalent')} 分，</>}易错回答得 {result('mistake')} 分。</p> :
+      <p>试考将只替换一处表述，检查评分是否能识别关键误解。{!standard && '同时检查等义改写能否得分。'}</p>}
     {!!changes.length && <details>
       <summary>其他评分点也发生变化 · {changes.length} 处</summary>
       <p>试答只改了一处。请核对是否有重复扣分或评分波动。</p>
@@ -155,10 +164,10 @@ export function ContrastReview({ proof, document }: { proof: Proof; document: No
         <Text value={c.anchor} />
       </div>)}
     </details>}
-    <details><summary>对照三种表述</summary>
-      <dl>{[['原回答', pair.before], ['等义改写', pair.equivalent], ['故意写错', pair.mistake]].map(([label, value]) =>
+    <details><summary>查看试考对照</summary>
+      <dl>{[['原回答', pair.before], ...standard ? [] : [['等义改写', pair.equivalent]], ['故意写错', pair.mistake]].map(([label, value]) =>
         <div className="studio-excerpt" key={label}><dt>{label}</dt><dd><Text value={value} /></dd></div>)}</dl>
-      <small>技术审核的判分依据</small><Text value={pair.basis} />
+      <small>{proof.verification?.profile ? '审核模型的试考设计说明，仅供复核，实际按上方评分规则判分' : '技术审核的判分依据'}</small><Text value={pair.basis} />
       {proof.review.contrast && <><small>独立终审的判分依据</small><Text value={proof.review.contrast.basis} /></>}
     </details>
   </section>;

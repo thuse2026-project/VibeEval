@@ -16,7 +16,7 @@ export type Run = {
   can_resume?: boolean; question?: number | null; limit_question?: number | null;
   progress?: { sample?: string; sample_index?: string; review_questions?: string };
   repair_cycle?: number; repair_limit?: number;
-  id: string; item_key: string; revision: number; action: 'draft' | 'plan' | 'validate' | 'release' | 'discuss';
+  id: string; item_key: string; revision: number; trial_only?: boolean; action: 'draft' | 'plan' | 'validate' | 'release' | 'discuss';
   status: string; step: string; error_code: string | null; usage: Usage; created_at?: number; updated_at: number;
 };
 export type Item = {
@@ -25,7 +25,7 @@ export type Item = {
 };
 export type Task = { id: string; read_only?: boolean; items: Item[]; usage: Usage; model_usage?: (Usage & { name: string })[]; active: Run | null; sequence: number };
 export type Line = { path: string; start: number; end: number; quote: string };
-export type Review = { verdict: string; fields: string[]; refs: string[]; issues: string[]; conclusion: string;
+export type Review = { method?: string; verdict: string; fields: string[]; refs: string[]; issues: string[]; conclusion: string; warnings?: string[];
   contrast?: { basis: string } };
 export type Proposal = {
   title: string; id: string; summary: string; suggestion: string; question: string;
@@ -72,11 +72,11 @@ export type CallEvidence = { step: number; lines: Record<string, number[]>;
   arguments: Record<string, { changed: boolean; returned: boolean }> };
 export type Proof = {
   hash: string; image: string; release_hash: string; review: Review; question_version_id?: string;
-  verification?: { models: { solve: string; audit: string }; reused: string[];
+  verification?: { protocol?: string; profile?: 'standard' | 'expanded'; models: { solve?: string; audit: string }; reused: string[];
     questions: Record<string, QuestionEvidence>;
     contrast?: { question: string; anchor: string; before: string; equivalent: string; mistake: string; basis: string } | null };
   trial_contrast?: { criterion: string; maximum: number } | null;
-  risk_accepted?: boolean;
+  risk_accepted?: boolean; trial_preview?: boolean; trial_warning?: string | null;
   citations?: Record<string, { citation: Line; basis: string }>;
   assignments?: Record<string, { demand: string; alignment: string }>;
   published_at?: number; trials?: { sample: string; answers: number; total: number; objective: number | null;
@@ -120,7 +120,7 @@ export type Progress = {
   data: { step?: string; tool?: string; target?: string; code?: string; action?: string; count?: number; requests?: number } & NonNullable<Run['progress']>;
 };
 export type Change = Partial<Form> & { document?: Document; variants?: Variants; transfer?: string; restore?: number };
-export type Action = { resume_id?: string; discussion_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; trial_risk_hash?: string; auto_repair?: boolean; require_checks?: boolean; review_scope?: number[] };
+export type Action = { resume_id?: string; discussion_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; trial_risk_hash?: string; trial_only?: boolean; auto_repair?: boolean; require_checks?: boolean; review_scope?: number[] };
 export type Submit = (body: Action) => Promise<boolean>;
 export type Save = (changes: Change) => Promise<boolean>;
 
@@ -140,7 +140,7 @@ export const steps: Record<string, string> = {
   explanation: '核对答案中的源码引用和中间步骤',
   auto_draft: '按验证反馈修订', auto_validate: '重新验证修订稿',
   queued: '排队中', start: '准备隔离环境', resume: '恢复已记录的进度', plan: '阅读源码，整理方案',
-  clarify: '核实方案疑点', preliminary: '独立审核命题方案', draft: '起草题面和评分细则', snapshot: '核对源码，构建工作区',
+  preflight: '核对已确认的提纲和源码范围', clarify: '核实方案疑点', preliminary: '独立审核命题方案', draft: '起草题面和评分细则', snapshot: '核对源码，构建工作区',
   design_tests: '设计公开、私有和回归测试', solutions: '准备对照实现',
   controls: '运行基线、部分实现和参考实现', blind: '独立推演源码行为', observe: '执行核验并比对结果',
   repeat: '再次运行有分歧的用例', reconcile: '结合两次实测复核源码',
