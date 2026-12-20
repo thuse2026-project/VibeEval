@@ -227,6 +227,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
     else body.scrollTop += lastExchange.getBoundingClientRect().top - body.getBoundingClientRect().top - 8;
   }, [chat, showLast, last?.status, last?.id, last?.reply?.change, checking, current]);
   const failed = !item.trial_risk && item.job?.revision === item.revision && ['paused', 'failed', 'cancelled'].includes(item.job.status);
+  const planFormat = failed && item.job?.action === 'plan' && item.job.error_code === 'PROPOSAL_FORMAT';
   const resume = failed && item.job?.can_resume ? item.job : undefined;
   const formatIssue = resume?.error_code === 'PROPOSAL_FORMAT' && resume.step.startsWith('reconcile');
   const exampleIssue = resume?.step === 'probe' || resume?.step.startsWith('examples');
@@ -317,7 +318,8 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
             <p className="studio-preline">{entry.text}</p></article>)}</details>}
         {regroup && !current && <div className="studio-recommend" role="status">
           <h3>已保留你指定的考点和题号</h3>
-          <p>旧方案还没有按这些题号整理。重新整理后，你可以核对每一问，再确认命题。</p>
+          <p>重新整理时会保留你指定的题号，由 Agent 补齐其他考点。核对新方案后再确认命题。</p>
+          {!!item.requirements?.length && <p className="studio-note studio-preline">上次补充 · {item.requirements.at(-1)}</p>}
         </div>}
         {proposed && <details className="studio-proposal" open={!regroup && !data.document && !current && !failed && !notes.length}>
           <summary>{regroup ? '查看旧方案' : data.decision?.amend && data.decision.approved_revision === item.revision ? '原方案与本次调整' : data.decision ? '已确认的方案' : 'Agent 建议'}</summary>
@@ -368,15 +370,16 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
         <strong>{item.job.error_code === 'DISAGREEMENT' && checks.length ?
           retryBlind ? '仅独立推演与实测不符' : '第 ' + targets.join('、') + ' 问需要修订' :
           stepLabel(item.job.step) + (item.job.status === 'cancelled' ? ' · 已暂停' : ' · 未完成')}</strong>
-        {(!checks.length || item.job.error_code !== 'DISAGREEMENT') && <>
+        {planFormat ? <>
+          <p>已保存你的要求。重新分析时会按原题号整理方案，无需再输入。</p>
+          <details><summary>查看技术详情</summary><small>{item.job.error_code}</small>
+            {item.feedback && <p className="studio-preline">{item.feedback}</p>}</details>
+        </> : (!checks.length || item.job.error_code !== 'DISAGREEMENT') && <>
           {item.job.error_code && <p>{interrupted && item.job.error_code === 'MODEL_UNAVAILABLE'
             ? '这次修订未能完成。你的要求和上一份草稿都已保留。' : errorText(item.job.error_code)}</p>}
           {item.job.error_code === 'UNRESOLVED_CHECK' ? <details onToggle={revealDetails}><summary>查看复核疑点（未采信）</summary>
             <p className="studio-preline">{item.feedback}</p></details> : <>
-          {item.job.action === 'plan' && item.job.error_code === 'PROPOSAL_FORMAT' ?
-            <><p>已保存你的要求。重新分析时会按原题号整理方案，无需再输入。</p>
-              {item.feedback && <details><summary>查看技术详情</summary><p className="studio-preline">{item.feedback}</p></details>}</>
-            : item.feedback && <p className="studio-preline">{item.feedback}</p>}
+            {item.feedback && <p className="studio-preline">{item.feedback}</p>}
             {item.job.error_code && <small>原因编号 {item.job.error_code}</small>}
           </>}
         </>}
@@ -475,7 +478,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
         <span className="studio-row">{resume ? '修改要求（可选）' : needsAnswer ? '回复审核问题' : repair ? '修改命题要求（可选）' : data.document ? '要求 Agent 修订' : '补充要求（可选）'}
           <small aria-hidden="true">{message.length} / {messageLimit}</small></span>
         <textarea rows={5} maxLength={messageLimit} value={message} disabled={busy}
-          onChange={e => input.update({ text: e.target.value })} placeholder={draftIssue ? '只需说明想调整的地方，其余要求会保留。' : repair ?
+          onChange={e => input.update({ text: e.target.value })} placeholder={regroup || planFormat ? '留空沿用已保存的要求。如需调整，只写有变化的部分。' : draftIssue ? '只需说明想调整的地方，其余要求会保留。' : repair ?
             '留空沿用原要求。也可以写下新的考点、难度或限制，Agent 会结合验证反馈修订。' : interrupted && !checks.length ?
             '可在下方选择小问，继续上次修订。也可以在这里补充新的要求。' : actionHint(item)} />
       </label>
