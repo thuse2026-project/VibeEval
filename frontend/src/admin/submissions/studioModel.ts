@@ -85,6 +85,7 @@ export type Proof = {
     { mode: 'controls'; results: { score: number; observations?: Record<string, unknown>; groups: { key: string; passed: boolean; score: number; max: number; name: string }[] }[] } |
     { mode: 'observations'; results: { checks: { key: string; actual: unknown[]; matches: boolean }[] };
       predictions?: Record<string, unknown[]>;
+      reused_cases?: string[];
       execution?: Record<string, CallEvidence[]>;
       initial_expectations?: Record<string, unknown[]>;
       transitions?: Record<string, { step: number; call: string; input: string; parameter: string;

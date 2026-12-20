@@ -57,9 +57,15 @@ export function FactReview({ proof, content, index, select }: {
   const doc = content.document;
   const verified = proof.verification;
   if (!verified || !doc) return null;
+  const reused = verified.reused.filter(key => /^q[1-5]$/.test(key));
+  const changed = Object.keys(verified.questions).filter(key => !reused.includes(key));
+  const numbers = (keys: string[]) => keys.map(k => k.slice(1)).join('、');
+  const retained = proof.behavior.mode === 'observations' ? proof.behavior.reused_cases?.length : 0;
   if (verified.profile) return <section className="studio-review studio-facts" data-verdict={proof.review.verdict}>
-    <h3>独立审核<span>{proof.review.verdict}</span></h3>
-    <p>审核员已读取固定源码，核对 {Object.keys(verified.questions).length} 问的题意、答案、验证依据和评分规则。</p>
+    <h3>{reused.length ? '增量审核' : '独立审核'}<span>{proof.review.verdict}</span></h3>
+    {reused.length ? <p>{!!changed.length && <>本次独立审核第 {numbers(changed)} 问。</>}第 {numbers(reused)} 问的材料和要求未变，已核对并沿用审核记录。</p> :
+      <p>审核员已读取固定源码，核对 {Object.keys(verified.questions).length} 问的题意、答案、验证依据和评分规则。</p>}
+    {!!retained && <p>{retained} 组程序、源码与运行环境未变，已核对并沿用实测及复跑记录。</p>}
     {proof.review.issues.map((issue, i) => <Text key={i} value={issue} />)}
     {!!proof.review.warnings?.length && <details open><summary>供考官判断 · {proof.review.warnings.length} 条</summary>
       {proof.review.warnings.map((issue, i) => <Text key={i} value={issue} />)}</details>}
@@ -155,10 +161,10 @@ export function ContrastReview({ proof, document }: { proof: Proof; document: No
     {proof.risk_accepted && <p>考官已确认此项评分争议并保留本版，阅卷时请人工复核。</p>}
     <Text value={pair.anchor} />
     {target ? <p>目标评分点满分 {target.maximum} 分。原回答得 {result('reference')} 分，{!standard && <>等义改写得 {result('equivalent')} 分，</>}易错回答得 {result('mistake')} 分。</p> :
-      <p>试考将只替换一处表述，检查评分是否能识别关键误解。{!standard && '同时检查等义改写能否得分。'}</p>}
+      <p>试考将针对该评分点构造错答，检查评分是否能识别关键误解。{!standard && '同时检查等义改写能否得分。'}</p>}
     {!!changes.length && <details>
       <summary>其他评分点也发生变化 · {changes.length} 处</summary>
-      <p>试答只改了一处。请核对是否有重复扣分或评分波动。</p>
+      <p>请对照两份作答，核对是否有重复扣分或评分波动。</p>
       {changes.map(c => <div key={c.sample + c.key}>
         <strong>第 {c.question} 问 · 评分点 {c.number} · {c.sample === 'equivalent' ? '等义改写' : '易错回答'}从 {c.before} 分变为 {c.after} 分</strong>
         <Text value={c.anchor} />
