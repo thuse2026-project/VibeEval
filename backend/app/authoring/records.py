@@ -117,6 +117,7 @@ class Action(Strict):
     decision_id: str | None = Field(None, pattern="^[0-9a-f]{64}$")
     proof_hash: str | None = Field(None, pattern="^[0-9a-f]{64}$")
     trial_risk_hash: str | None = Field(None, pattern="^[0-9a-f]{64}$")
+    trial_only: bool = False
     confirm: bool = False
     auto_repair: bool = False
     require_checks: bool = False
@@ -590,6 +591,8 @@ def trial_risk(draft, job, proof):
     ):
         return None
     contrast = {k: issue[k] for k in ("criterion", "maximum", "digest")}
+    if issue.get("profile") == "standard":
+        contrast["profile"] = "standard"
     return dict(
         source=job.id,
         proof=proof.evidence_hash,
@@ -597,7 +600,8 @@ def trial_risk(draft, job, proof):
         criterion=issue["criterion"],
         maximum=issue["maximum"],
         scores={t["sample"]: t["scores"][issue["criterion"]] for t in trials},
-        reason=trials[-1].get("contrast_reason"),
+        reason="\n".join(t["review_note"] for t in trials if t.get("review_note"))
+        or trials[-1].get("contrast_reason"),
     )
 
 
@@ -755,6 +759,7 @@ def enqueue(db, owner, task, key, body):
             "discussion_id",
             "review_scope",
             "trial_risk_hash",
+            "trial_only",
         )
         if not getattr(body, name)
     }
@@ -780,6 +785,15 @@ def enqueue(db, owner, task, key, body):
     check(sources.visible_text(body.message), "请移除对话中的凭据", 422)
     job_id = "job_" + uuid4().hex
     action = body.action
+    if body.trial_only:
+        check(
+            action == "release"
+            and not body.confirm
+            and not body.trial_risk_hash
+            and not body.resume_id,
+            "仅试考不能同时确认入库",
+            422,
+        )
     risk_decision = None
     confirmed_at = int(time.time()) if body.confirm else None
     if body.trial_risk_hash:
@@ -1129,6 +1143,26 @@ def enqueue(db, owner, task, key, body):
                 )
                 if body.review_scope:
                     decision["review_proof"] = body.proof_hash
+        if body.proof_hash and message and not body.review_scope:
+            check(
+                body.auto_repair
+                and validation_record
+                and feedback
+                and validation_record.evidence_hash
+                == body.proof_hash
+                == digest(validation_record.evidence)
+                and validation_record.evidence["public"]
+                .get("verification", {})
+                .get("profile")
+                and feedback.get("verdict") == "需核实"
+                and not replacement
+                and not body.require_checks
+                and not body.discussion_id,
+                "请刷新后再补充本次审核的修订意见",
+            )
+            decision["retain_examples"] = True
+            decision["review_changes"] = True
+            feedback = {**feedback, "examiner_note": message}
         if suggestion:
             decision["suggestion"] = suggestion
         if replacement:
@@ -1138,7 +1172,11 @@ def enqueue(db, owner, task, key, body):
             data.pop("adjustment_receipt", None)
             feedback = None
             draft.session = {}
-        elif message and data["proposal"].get("outline"):
+        elif (
+            message
+            and not decision.get("retain_examples")
+            and data["proposal"].get("outline")
+        ):
             data.pop("amendment_outline", None)
             decision["amend"] = True
             if not body.question:
@@ -1151,6 +1189,8 @@ def enqueue(db, owner, task, key, body):
             # reinterpret existing receipts when a service is upgraded.
             data["review_assignment"] = True
             data["review_policy"] = "material-v1"
+        elif data["kind"] == "code_review":
+            data["review_policy"] = "source-review-2"
         data.pop("preliminary", None)
         # Resolve references such as "keep the same five topics" against
         # the proposal the examiner actually saw, before the author rewords it.
@@ -1206,11 +1246,18 @@ def enqueue(db, owner, task, key, body):
         check(
             (draft.status == "review" or risk_decision)
             and proof
-            and body.confirm
+            and (body.confirm or body.trial_only)
             and body.proof_hash == proof.evidence_hash,
             "请先核对并确认当前版本的验证结果",
         )
         check(releases_enabled(draft.kind), "此题型暂未开放试考发布，可先保留草稿", 403)
+        if body.trial_only:
+            check(
+                proof.evidence["public"].get("verification", {}).get("profile")
+                in ("standard", "expanded"),
+                "当前版本须按原协议试考",
+            )
+            check(not completed_trial(db, draft, proof), "本版已有试考结果，请刷新")
         check(not db.get(AuthoringItem, (task, key)), "题号已入库，请重新载入")
     elif action == "plan":
         check(not data["document"] or body.message, "请说明需要修改的范围")
@@ -1231,7 +1278,7 @@ def enqueue(db, owner, task, key, body):
             continue_review=bool(
                 action == "draft"
                 and body.auto_repair
-                and not message
+                and (not message or (data.get("decision") or {}).get("retain_examples"))
                 and feedback
                 and (
                     feedback.get("verdict") == "需核实"
@@ -1241,6 +1288,7 @@ def enqueue(db, owner, task, key, body):
             ),
             proof_hash=body.proof_hash,
             confirmed_at=confirmed_at,
+            **({"trial_only": True} if body.trial_only else {}),
             **({"risk_decision": risk_decision} if risk_decision else {}),
         ),
     )
@@ -1248,6 +1296,8 @@ def enqueue(db, owner, task, key, body):
 
 def _schedule(db, draft, owner, action, job_id, request_key, fingerprint, checkpoint):
     task, key = draft.task_id, draft.item_key
+    if checkpoint.get("auto_repair"):
+        checkpoint["repair_limit"] = cycle_limit(get_snapshot(db, draft))
     now = int(time.time())
     delay = db.scalar(
         select(func.max(AuthoringRun.available_at)).where(
@@ -1325,13 +1375,19 @@ def resumable(job):
     )
 
 
+def cycle_limit(snapshot):
+    from app.authoring import compact
+
+    return 2 if compact.enabled(snapshot) else MAX_REPAIRS
+
+
 def follow_up(db, draft, job, action, *, question=None, questions=None, feedback=None):
     """Called under the same task lock as the terminal event. Never impersonate an examiner."""
     assert job.status not in ACTIVE and action in ("draft", "validate")
     if not job.checkpoint.get("auto_repair"):
         return
     cycle = job.checkpoint.get("cycle", 0) + int(action == "draft")
-    if not 1 <= cycle <= MAX_REPAIRS:
+    if not 1 <= cycle <= job.checkpoint.get("repair_limit", MAX_REPAIRS):
         return
     scope = job.checkpoint.get("limit_question")
     if action == "draft" and scope and (question != scope or questions):
@@ -1378,7 +1434,9 @@ def follow_up(db, draft, job, action, *, question=None, questions=None, feedback
 def repair_validation(db, draft, job):
     if not job.checkpoint.get("auto_repair"):
         return
-    if job.checkpoint.get("cycle", 0) >= MAX_REPAIRS:
+    if job.checkpoint.get("cycle", 0) >= job.checkpoint.get(
+        "repair_limit", MAX_REPAIRS
+    ):
         return
     # Contract repairs happen inside the originating turn. A malformed
     # response must never authorize another full content/review cycle.
@@ -1460,11 +1518,12 @@ def job_info(row):
         revision=row.revision,
         action=row.action,
         can_resume=resumable(row),
+        trial_only=bool(row.checkpoint.get("trial_only")),
         question=row.checkpoint.get("question"),
         limit_question=row.checkpoint.get("limit_question"),
         questions=row.checkpoint.get("questions"),
         repair_cycle=row.checkpoint.get("cycle", 0),
-        repair_limit=MAX_REPAIRS,
+        repair_limit=row.checkpoint.get("repair_limit", MAX_REPAIRS),
         status=row.status,
         step=row.step,
         progress={
@@ -1520,6 +1579,53 @@ def recent_runs(task):
         .where(AuthoringRun.task_id == task)
         .order_by(AuthoringEvent.sequence.desc())
     )
+
+
+def completed_trial(db, draft, proof):
+    """A new seal, edit or different owner cannot inherit an earlier preview."""
+    source = db.scalar(
+        recent_runs(draft.task_id)
+        .where(
+            AuthoringRun.item_key == draft.item_key,
+            AuthoringRun.action == "release",
+            AuthoringRun.status == "done",
+            AuthoringRun.revision == draft.revision,
+            AuthoringRun.digest == draft.digest,
+            AuthoringRun.checkpoint["trial_only"].as_boolean().is_(True),
+        )
+        .limit(1)
+    )
+    if not source or source.checkpoint.get("proof_hash") != proof.evidence_hash:
+        return None
+    result = source.checkpoint.get("trial_result")
+    if (
+        not result
+        or result.get("proof") != proof.evidence_hash
+        or digest(result) != source.checkpoint.get("preview_hash")
+    ):
+        return None
+    return source
+
+
+def earlier_trial_warning(db, draft, proof):
+    # A later complete pair must not hide an earlier grading interruption.
+    # Keep the warning separate from the immutable preview and its scores.
+    failure = db.scalar(
+        recent_work(draft.task_id, draft.item_key)
+        .where(
+            AuthoringRun.action == "release",
+            AuthoringRun.revision == draft.revision,
+            AuthoringRun.digest == draft.digest,
+            AuthoringRun.status == "failed",
+            AuthoringRun.error_code == "TRIAL_FAILED",
+            AuthoringRun.step == "grading",
+            AuthoringRun.checkpoint["proof_hash"].astext == proof.evidence_hash,
+        )
+        .limit(1)
+    )
+    if failure:
+        return "本版此前有一次评分未能通过核验。当前回执来自后续完成的试考，建议对照判分依据人工复核易错回答。"
+    return None
 
 
 def recent_work(task, key):
@@ -1657,7 +1763,9 @@ def current(db, draft):
         "sequence": last_event(db, draft.task_id),
         "release_enabled": releases_enabled(draft.kind),
         "repair_limit": (
-            MAX_REPAIRS if carried or can_repair(db, draft, snapshot, latest) else 0
+            cycle_limit(snapshot)
+            if carried or can_repair(db, draft, snapshot, latest)
+            else 0
         ),
         "job": job_info(latest) if latest else None,
         "feedback": (
@@ -1696,6 +1804,16 @@ def current(db, draft):
             result["proof"] = dict(
                 hash=proof.evidence_hash, **proof.evidence.get("public", {})
             )
+            if draft.status == "review" and (
+                preview := completed_trial(db, draft, proof)
+            ):
+                receipt = preview.checkpoint["trial_result"]["receipt"]
+                result["proof"].update(
+                    trials=receipt["trials"],
+                    trial_contrast=receipt["contrast"],
+                    trial_preview=True,
+                    trial_warning=earlier_trial_warning(db, draft, proof),
+                )
             if result.get("trial_risk"):
                 result["proof"]["trials"] = source.checkpoint["trials"]
                 result["proof"]["trial_contrast"] = {

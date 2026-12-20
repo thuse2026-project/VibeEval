@@ -14,6 +14,88 @@ class InvalidCheck(ValueError):
     """The proposed setup is invalid. A failed sandbox is a different event."""
 
 
+def _observe(case, files, image, docker_url):
+    python = isinstance(case, native.PythonProbe)
+    args = (
+        {
+            "python": case.python,
+            "paths": {"/workspace/" + p: p for p in files if p.endswith(".py")},
+        }
+        if python
+        else {"steps": [step.model_dump() for step in case.steps]}
+    )
+    result = datasette.evaluate(
+        [dict(path=k, content=v) for k, v in files.items()],
+        {"baseline": files, "writable": []},
+        image,
+        docker_url,
+        runner=lambda channel: channel.call("observe", "claim", **args),
+        worker=native.DRIVER if python else scenarios.DRIVER,
+    )
+    proof = {}
+    if python and isinstance(result, dict):
+        if set(result) == {"setup_error", "line"}:
+            error = result["setup_error"]
+            if (
+                not isinstance(error, str)
+                or not re.fullmatch(scenarios.NAME, error)
+                or type(result["line"]) is not int
+            ):
+                raise ValueError("无效的运行报告")
+            line = result["line"]
+            lines = case.python.splitlines()
+            expr = lines[line - 1][:120] if 1 <= line <= len(lines) else ""
+            raise InvalidCheck(
+                f"{case.key} Python 第 {line} 行 {error}（{expr}）。检查实际类型，预期异常放在 print 内，写入可用 print(operator.setitem(obj,key,value))。"
+            )
+        if "visits" in result:
+            visits = result.pop("visits")
+            try:
+                native.check_visits(case, files, visits)
+            except ValueError as exc:
+                raise InvalidCheck(str(exc)) from None
+            proof = dict(
+                visits=visits,
+                driver=digest(native.DRIVER),
+                source=digest(files_hash(files)),
+            )
+            if not isinstance(result.get("observations"), list) or len(
+                result["observations"]
+            ) != len(native.parse(case.python)[2]):
+                raise InvalidCheck("原生 Python 输出数量不符")
+        elif "observations" in result:
+            raise InvalidCheck("缺少原生 Python 运行证据")
+    if isinstance(result, dict) and set(result) == {"setup_error"}:
+        name = result["setup_error"]
+        if not isinstance(name, str) or not re.fullmatch(scenarios.NAME, name):
+            name = "未知错误"
+        raise InvalidCheck(
+            f"检查 {case.key} 未能完成准备（{name}）。请核对模块、对象来源、参数、可序列化的返回值及 store 步骤。"
+        )
+    if (
+        not isinstance(result, dict)
+        or set(result) != {"observations"}
+        or len(scenarios.encode(result)) > 32768
+        or not sources.safe_material(result)
+    ):
+        raise ValueError("没有得到完整、安全的观测")
+    return result, proof
+
+
+def measure_probe(probe, files, image, docker_url, guard):
+    """Freeze a measured baseline. This is never a delivery verification."""
+    validate_files(files, ())
+    probe.check_modules(files)
+    guard()
+    result, _ = _observe(probe, files, image, docker_url)
+    try:
+        return native.PythonCase.model_validate(
+            {**probe.model_dump(), "expected": result["observations"]}
+        )
+    except ValueError as exc:
+        raise InvalidCheck("检查输出不符合完整用例格式") from exc
+
+
 def observations(checks, files, image, docker_url, *, guard=lambda: None):
     """Give each independent example a fresh filesystem and interpreter."""
     validate_files(files, ())
@@ -25,70 +107,7 @@ def observations(checks, files, image, docker_url, *, guard=lambda: None):
     rows = []
     for case in checks:
         guard()
-        python = isinstance(case, native.PythonCase)
-        args = (
-            {
-                "python": case.python,
-                "paths": {"/workspace/" + p: p for p in files if p.endswith(".py")},
-            }
-            if python
-            else {"steps": [step.model_dump() for step in case.steps]}
-        )
-        result = datasette.evaluate(
-            [dict(path=k, content=v) for k, v in files.items()],
-            {"baseline": files, "writable": []},
-            image,
-            docker_url,
-            runner=lambda channel: channel.call("observe", "claim", **args),
-            worker=native.DRIVER if python else scenarios.DRIVER,
-        )
-        proof = {}
-        if python and isinstance(result, dict):
-            if set(result) == {"setup_error", "line"}:
-                error = result["setup_error"]
-                if (
-                    not isinstance(error, str)
-                    or not re.fullmatch(scenarios.NAME, error)
-                    or type(result["line"]) is not int
-                ):
-                    raise ValueError("无效的运行报告")
-                line = result["line"]
-                lines = case.python.splitlines()
-                expr = lines[line - 1][:120] if 1 <= line <= len(lines) else ""
-                raise InvalidCheck(
-                    f"{case.key} Python 第 {line} 行 {error}（{expr}）。检查实际类型，预期异常放在 print 内，写入可用 print(operator.setitem(obj,key,value))。"
-                )
-            if "visits" in result:
-                visits = result.pop("visits")
-                try:
-                    native.check_visits(case, files, visits)
-                except ValueError as exc:
-                    raise InvalidCheck(str(exc)) from None
-                proof = dict(
-                    visits=visits,
-                    driver=digest(native.DRIVER),
-                    source=digest(files_hash(files)),
-                )
-                if not isinstance(result.get("observations"), list) or len(
-                    result["observations"]
-                ) != len(case.expected):
-                    raise InvalidCheck("原生 Python 输出数量不符")
-            elif "observations" in result:
-                raise InvalidCheck("缺少原生 Python 运行证据")
-        if isinstance(result, dict) and set(result) == {"setup_error"}:
-            name = result["setup_error"]
-            if not isinstance(name, str) or not re.fullmatch(scenarios.NAME, name):
-                name = "未知错误"
-            raise InvalidCheck(
-                f"检查 {case.key} 未能完成准备（{name}）。请核对模块、对象来源、参数、可序列化的返回值及 store 步骤。"
-            )
-        if (
-            not isinstance(result, dict)
-            or set(result) != {"observations"}
-            or len(scenarios.encode(result)) > 32768
-            or not sources.safe_material(result)
-        ):
-            raise ValueError("没有得到完整、安全的观测")
+        result, proof = _observe(case, files, image, docker_url)
         rows.append(
             dict(
                 key=case.key,

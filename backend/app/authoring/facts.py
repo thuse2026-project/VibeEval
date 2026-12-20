@@ -143,7 +143,7 @@ def extra_conditions(q):
         if tail := mark.anchor[start:].strip():
             parts.append(tail)
         for part in parts[1:]:
-            result[f"c{len(result)+1}"] = dict(mark=f"m{i}", text=part)
+            result[f"c{len(result) + 1}"] = dict(mark=f"m{i}", text=part)
     return result
 
 
@@ -199,7 +199,7 @@ def facts(doc, behavior, answers, replies=None):
         for c in q.checks:
             ids = []
             for i, v in enumerate(actual[c.key], 1):
-                oid = f"o{len(observations)+1}"
+                oid = f"o{len(observations) + 1}"
                 observations[oid] = dict(case=c.key, position=i, actual=v)
                 ids.append(oid)
             calls.append(
@@ -694,6 +694,11 @@ def contrast(doc, audit):
     part = sample_parts(q).get(probe.sample)
     if not link or not part or probe.sample not in link["items"]:
         raise ValueError("所选 m 和 s 编号必须属于同一问且有直接给分关系")
+    return variants_for(q, probe, part)
+
+
+def variants_for(q, probe, part):
+    """Apply exactly one unambiguous edit to the private reference submission."""
     mark = q.marks[int(probe.mark[1:]) - 1]
     answer = q.sample if not q.findings else [f.model_dump() for f in q.findings]
     parent = answer if not q.findings else answer[part["report"]][part["field"]]

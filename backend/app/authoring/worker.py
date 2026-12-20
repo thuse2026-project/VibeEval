@@ -10,7 +10,15 @@ import docker
 import httpx
 from fastapi import HTTPException
 
-from app.authoring import examples, jobs, prompts, records, revisions, verification
+from app.authoring import (
+    compact,
+    examples,
+    jobs,
+    prompts,
+    records,
+    revisions,
+    verification,
+)
 from app.authoring.agent import Agent, inputs
 from app.authoring.draft import Draft
 from app.authoring.opencode import EFFORTS, MODEL, MODELS, RunError
@@ -186,8 +194,14 @@ def compose(agent):
             if approved
             else subject.checkpoint.get("question")
         )
-        brief = prompts.review_prompt(approved or data, "preliminary", question=target)
-        review, receipt = assess("preliminary", brief)
+        if compact.enabled(data):
+            lease.step("preflight")
+            review, receipt = compact.preflight(data, subject.files), None
+        else:
+            brief = prompts.review_prompt(
+                approved or data, "preliminary", question=target
+            )
+            review, receipt = assess("preliminary", brief)
         resolved = None
         if review["verdict"] == "需核实" and subject.checkpoint.get("auto_repair"):
             # One independent attempt to resolve factual questions. It cannot

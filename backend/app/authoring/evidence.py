@@ -1,6 +1,6 @@
 """Worker-side proof construction and re-verification before a paid trial."""
 
-from app.authoring import constraints, facts, prompts, sources
+from app.authoring import compact, constraints, facts, prompts, sources
 from app.authoring.agent import audit_role, effort_of, require_tools
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import EFFORTS, MODEL, MODELS, RunError, effort_suffix
@@ -309,6 +309,8 @@ def final_files(doc, review):
 def inspect(agent, doc, behavior, packet):
     """A rejected evidence sheet can request changes but never create a pass."""
     data = agent.inputs.data
+    if compact.enabled(data):
+        return compact.inspect(agent, doc, behavior)
     solve = read(
         agent,
         "solve",
@@ -435,6 +437,8 @@ def verify(material, doc, evidence):
                     ):
                         raise ValueError("Python 实测证据与当前源码或复测记录不符")
                     native.check_visits(case, material.files, row["visits"])
+        if proof.get("protocol") == compact.PROTOCOL:
+            return compact.verify(material, doc, evidence)
         context = context_hash(material.source, data["skill"])
         answers = checked_read(
             proof["solve"],

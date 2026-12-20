@@ -8,21 +8,45 @@ from app.db.models import AuthoringProof, AuthoringRelease, AuthoringRun
 from app.exam_flow.types import digest
 
 ADMISSION = "evidence-trial-1"
+PAIR = "evidence-pair-2"
+PAIR_SAMPLES = ("reference", "mistake")
 TEXT_SAMPLES = ("reference", "partial", "blank", "equivalent", "mistake")
+
+
+def protocol(contrast):
+    return (
+        PAIR
+        if isinstance(contrast, dict) and contrast.get("profile") == "standard"
+        else ADMISSION
+    )
+
+
+def target(contrast):
+    check = dict(
+        criterion=contrast["criterion"],
+        maximum=contrast["maximum"],
+        digest=digest(contrast),
+    )
+    if protocol(contrast) == PAIR:
+        check["profile"] = "standard"
+    return check
 
 
 def contrast_outcome(trials, contrast):
     """Only a disagreement on a complete, otherwise valid trial can be acknowledged."""
     try:
+        pair = protocol(contrast) == PAIR
+        expected = PAIR_SAMPLES if pair else TEXT_SAMPLES
         if (
             not contrast["digest"]
-            or tuple(t["sample"] for t in trials) != TEXT_SAMPLES
-            or len({t["answers_hash"] for t in trials}) != len(TEXT_SAMPLES)
+            or tuple(t["sample"] for t in trials) != expected
+            or len({t["answers_hash"] for t in trials if t["answers_hash"]})
+            != len(expected)
         ):
             return None
         target = contrast["criterion"]
         maximum = contrast["maximum"]
-        ref, part, empty, positive, negative = trials
+        ref = trials[0]
         scores = [t["scores"][target] for t in trials]
         if not (
             type(maximum) in (float, int)
@@ -33,15 +57,24 @@ def contrast_outcome(trials, contrast):
                 for t in trials
             )
             and 80 <= ref["total"] <= 100
-            and 80 <= positive["total"] <= 100
-            and ref["total"] > part["total"] > empty["total"] == 0
-            and scores[2] == 0
         ):
             return None
+        if not pair:
+            _, part, empty, positive, _ = trials
+            if not (
+                80 <= positive["total"] <= 100
+                and ref["total"] > part["total"] > empty["total"] == 0
+                and scores[2] == 0
+            ):
+                return None
+        if any(t.get("review_note") for t in trials):
+            return "disputed"
+        if pair:
+            return "distinct" if scores[0] == maximum > scores[1] else "disputed"
         return (
             "distinct" if scores[0] == scores[3] == maximum > scores[4] else "disputed"
         )
-    except (KeyError, ValueError, TypeError, IndexError):
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError):
         return None
 
 
@@ -101,10 +134,14 @@ def compatible(archive, receipt):
     # Historical, already published releases retain their signed trial set.
     # New approvals require ADMISSION at promotion, never implicitly downgrade.
     if "protocol" in receipt:
-        if receipt["protocol"] != ADMISSION:
+        if receipt["protocol"] != (
+            ADMISSION if coding else protocol(receipt.get("contrast"))
+        ):
             return False
         if not coding:
-            expected = list(TEXT_SAMPLES)
+            expected = list(
+                PAIR_SAMPLES if receipt["protocol"] == PAIR else TEXT_SAMPLES
+            )
             outcome = contrast_outcome(trials, receipt.get("contrast"))
             if outcome is None or (
                 outcome == "disputed" and not accepted_risk(receipt)

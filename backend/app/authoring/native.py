@@ -186,25 +186,10 @@ def normalize_generated(code):
     return ast.unparse(Literals().visit(tree))
 
 
-class PythonCase(Strict):
+class PythonProbe(Strict):
     key: str = Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")
     name: str = Field(min_length=1, max_length=140)
     python: str = Field(min_length=1, max_length=6000)
-    expected: list[dict[str, JsonValue]] = Field(min_length=1, max_length=32)
-
-    @model_validator(mode="after")
-    def contract(self):
-        _, _, prints = parse(self.python)
-        if len(prints) != len(self.expected) or len(encode(self.model_dump())) > 32768:
-            raise ValueError("每次 print 对应一项 expected，程序和预期合计不超过 32 KB")
-        for v in self.expected:
-            if set(v) != {"value"} and not (
-                set(v) == {"raised"}
-                and isinstance(v["raised"], str)
-                and re.fullmatch(NAME, v["raised"])
-            ):
-                raise ValueError("预期须为 value 或 raised 对象")
-        return self
 
     def check_modules(self, files):
         parse(self.python, files)
@@ -229,6 +214,24 @@ class PythonCase(Strict):
             except (ValueError, TypeError, RecursionError, OverflowError):
                 continue
         return result
+
+
+class PythonCase(PythonProbe):
+    expected: list[dict[str, JsonValue]] = Field(min_length=1, max_length=32)
+
+    @model_validator(mode="after")
+    def contract(self):
+        _, _, prints = parse(self.python)
+        if len(prints) != len(self.expected) or len(encode(self.model_dump())) > 32768:
+            raise ValueError("每次 print 对应一项 expected，程序和预期合计不超过 32 KB")
+        for v in self.expected:
+            if set(v) != {"value"} and not (
+                set(v) == {"raised"}
+                and isinstance(v["raised"], str)
+                and re.fullmatch(NAME, v["raised"])
+            ):
+                raise ValueError("预期须为 value 或 raised 对象")
+        return self
 
 
 def scenario(row):

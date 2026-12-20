@@ -19,8 +19,9 @@ from sqlalchemy.orm import sessionmaker
 
 from app.admin.accounts import hash_password
 from app.admin.paper_binding import resolve_bound_versions
+from app.authoring import certificate, sources
 from app.authoring.certificate import (
-    ADMISSION,
+    PAIR_SAMPLES,
     TEXT_SAMPLES,
     TrialPermit,
     binding_hash,
@@ -459,7 +460,36 @@ def code_scores(compiled, answers, materials, suggestion, changes):
     return scores
 
 
-def grade(lease, app, admin, sid, receipt, version, compiled, answers, changes, sample):
+def reviewable_note(result, contrast):
+    suggestion = result.get("suggestion") or {}
+    note = suggestion.get("review_note")
+    if (
+        contrast
+        and contrast.get("profile") in ("standard", "expanded")
+        and result.get("status") == "needs_review"
+        and isinstance(note, str)
+        and note.strip()
+        and sources.safe_material(note)
+        and suggestion.get("marks")
+        and all(type(m.get("score")) in (int, float) for m in suggestion["marks"])
+    ):
+        return note
+    return None
+
+
+def grade(
+    lease,
+    app,
+    admin,
+    sid,
+    receipt,
+    version,
+    compiled,
+    answers,
+    changes,
+    sample,
+    contrast=None,
+):
     root = ADMIN + "submissions/" + receipt["id"] + "/four-stage/"
 
     def materials():
@@ -487,8 +517,13 @@ def grade(lease, app, admin, sid, receipt, version, compiled, answers, changes, 
         result = sealed["components"]["answers"]
         if result["status"] != "retryable":
             break
+    note = reviewable_note(result, contrast) if not compiled.draft.coding else None
     ensure(
-        result["status"] == "suggested" and not result["suggestion"].get("review_note"),
+        note
+        or (
+            result["status"] == "suggested"
+            and not result["suggestion"].get("review_note")
+        ),
         "真实评分建议与证据，样例需要人工复核",
     )
     ensure(sweep() == 0, "重复评分保护")
@@ -513,7 +548,9 @@ def grade(lease, app, admin, sid, receipt, version, compiled, answers, changes, 
     body = dict(
         revision=sealed["revision"],
         scores=editable,
-        reason="隔离试考核对分项、样例区间及原文依据后采纳建议",
+        reason="仅封存隔离试考分数供考官核对，评分疑点未解决，入库前必须人工确认"
+        if note
+        else "隔离试考核对分项、样例区间及原文依据后采纳建议",
     )
     if compiled.draft.coding:
         invalid = {**body, "scores": {**editable, next(iter(scores)): 0}}
@@ -547,6 +584,7 @@ def grade(lease, app, admin, sid, receipt, version, compiled, answers, changes, 
         rule=compiled.rule.fingerprint,
         worker_completed=True,
         suggestion_hash=digest(result["suggestion"]),
+        **({"review_note": note} if note else {}),
         attempts=result.get("attempts", []),
         answers=sum(scores.values()),
         scores=scores,
@@ -575,22 +613,42 @@ def retire(resources, sid, version):
 def accept_dispute(lease, compiled, version, contrast, decision, trials, trial_at):
     """Recheck the locked isolated submissions. No candidate or model runs here."""
     ensure(contrast and not compiled.draft.coding, "文字题评分对照")
-    check = dict(
-        criterion=contrast["criterion"],
-        maximum=contrast["maximum"],
-        digest=digest(contrast),
-    )
+    check = certificate.target(contrast)
     ensure(
         contrast_outcome(trials, check) == "disputed"
         and decision["hash"]
         == risk_hash(decision["source"], decision["proof"], trials, check),
         "考官确认的试考版本",
     )
+    seal = verify_locked(lease, compiled, version, contrast, trials)
+    return dict(
+        seal=seal,
+        proof=decision["proof"],
+        receipt=dict(
+            protocol=certificate.protocol(contrast),
+            contrast=check,
+            version=version,
+            worker=compiled.release["worker"],
+            release_hash=digest(compiled.release),
+            trials=trials,
+            at=trial_at,
+            risk_decision=decision,
+        ),
+    )
+
+
+def verify_locked(lease, compiled, version, contrast, trials, expected_seal=None):
     questions = compiled.phases[compiled.stage.phases[1].key]
     with trial_factory(lease.factory) as factory, factory() as db:
         archive = db.get(PaperVersionBinding, version)
         ensure(archive is not None, "隔离试考归档")
         seal = binding_hash(archive)
+        if expected_seal:
+            ensure(
+                expected_seal == seal
+                and distinguished(trials, certificate.target(contrast)),
+                "已完成的试考对照",
+            )
         for row in trials:
             sid = row["submission_id"]
             grade_job = db.get(StageGradingJob, sid)
@@ -609,7 +667,17 @@ def accept_dispute(lease, compiled, version, contrast, decision, trials, trial_a
                 grade_job.basis["question_version_id"] == version
                 and grade_job.basis["content_sha256"] == row["receipt"]
                 and digest(answers) == row["answers_hash"]
-                and graded["status"] == "suggested"
+                and (
+                    (
+                        graded["status"] == "suggested"
+                        and not row.get("review_note")
+                        and not suggestion.get("review_note")
+                    )
+                    or (
+                        row.get("review_note")
+                        and reviewable_note(graded, contrast) == row["review_note"]
+                    )
+                )
                 and digest(suggestion) == row["suggestion_hash"]
                 and grade_job.components["marking_rule_hash"]
                 == row["rule"]
@@ -621,46 +689,40 @@ def accept_dispute(lease, compiled, version, contrast, decision, trials, trial_a
                 and publication.record["total"] == review["final"] == row["total"],
                 "锁定的试考答卷和逐项得分",
             )
-    return dict(
-        seal=seal,
-        proof=decision["proof"],
-        receipt=dict(
-            protocol=ADMISSION,
-            contrast=check,
-            version=version,
-            worker=compiled.release["worker"],
-            release_hash=digest(compiled.release),
-            trials=trials,
-            at=trial_at,
-            risk_decision=decision,
-        ),
-    )
+    return seal
 
 
 def discriminate(lease, trials, contrast):
     """Only compare completed, locked trial submissions on the chosen point."""
-    ensure(
-        trials[0]["total"] > trials[1]["total"] > trials[2]["total"],
-        "三份试卷的得分区分度",
-    )
+    pair = certificate.protocol(contrast) == certificate.PAIR
     criterion = contrast["criterion"]
-    check = dict(
-        criterion=criterion, maximum=contrast["maximum"], digest=digest(contrast)
-    )
+    check = certificate.target(contrast)
+    ensure(contrast_outcome(trials, check) is not None, "试考答卷完整性和得分区间")
     if distinguished(trials, check):
         return check
     probe = contrast["probe"]
     scores = {t["sample"]: t["scores"][criterion] for t in trials}
     lease.save(contrast_failure=dict(**check, probe=probe, scores=scores))
+    comparison = "" if pair else f"等义表达得 {scores['equivalent']} 分，"
     raise Rejected(
         "TRIAL_CONTRAST",
         f"第 {probe['question'][1:]} 问第 {probe['mark'][1:]} 个评分点满分 {check['maximum']} 分。"
-        f"试考中参考答案得 {scores['reference']} 分，等义表达得 {scores['equivalent']} 分，"
-        f"关键误解得 {scores['mistake']} 分。前两份应在该点评满分，第三份应扣分。",
+        f"试考中参考答案得 {scores['reference']} 分，{comparison}"
+        f"关键误解得 {scores['mistake']} 分。正确答案应在该点评满分，关键误解应扣分。",
     )
 
 
-def run(lease, compiled, manifest, fingerprint, files, changes, contrast=None):
+def run(
+    lease,
+    compiled,
+    manifest,
+    fingerprint,
+    files,
+    changes,
+    contrast=None,
+    *,
+    retained=(),
+):
     username = "trial_" + uuid4().hex[:20]
     secret = secrets.token_urlsafe(32)
     root = Path(
@@ -687,7 +749,7 @@ def run(lease, compiled, manifest, fingerprint, files, changes, contrast=None):
         app.state.question_bank = TrialCatalogue(username, version)
         app.state.stage_resources.authoring_trial = TrialPermit(version, seal)
         # Only one application lifespan. Each candidate gets a clean cookie jar.
-        trials = []
+        trials = list(retained)
         with TestClient(app, headers=HEADERS) as admin:
             ok(
                 admin.post(
@@ -698,6 +760,33 @@ def run(lease, compiled, manifest, fingerprint, files, changes, contrast=None):
             )
             ensure(bool(contrast) != compiled.draft.coding, "当前版本的试考清单")
             samples = ["reference"] if compiled.draft.coding else list(TEXT_SAMPLES)
+            if certificate.protocol(contrast) == certificate.PAIR:
+                samples = list(PAIR_SAMPLES)
+                from app.grading.four_worker import blank_suggestion
+
+                questions = compiled.phases[compiled.stage.phases[1].key]
+                empty = sample_answers(compiled.draft, questions, "blank")
+                rules = [
+                    dict(key=c.key, answer_id=c.answer_id, maximum=c.maximum)
+                    for c in compiled.rule.criteria
+                ]
+                ensure(blank_suggestion(rules, empty) is not None, "空卷零分规则")
+            if retained:
+                ensure(
+                    contrast
+                    and [r["sample"] for r in retained] == samples[: len(retained)]
+                    and len(retained) < len(samples)
+                    and all(
+                        r.get("locked") and r.get("worker_completed") for r in retained
+                    ),
+                    "已完成试考的顺序",
+                )
+                ensure(
+                    verify_locked(lease, compiled, version, contrast, retained) == seal,
+                    "已完成试考的版本",
+                )
+                lease.save(trials=trials)
+                samples = samples[len(retained) :]
 
             def exercise(sample):
                 lease.check()
@@ -724,6 +813,7 @@ def run(lease, compiled, manifest, fingerprint, files, changes, contrast=None):
                         answers,
                         changes,
                         sample,
+                        contrast,
                     )
                     report.update(public_tests=exam.probes)
                     return report
@@ -750,7 +840,7 @@ def run(lease, compiled, manifest, fingerprint, files, changes, contrast=None):
                         lease.save(trials=trials)
         discrimination = discriminate(lease, trials, contrast) if contrast else None
         return seal, dict(
-            protocol=ADMISSION,
+            protocol=certificate.protocol(contrast),
             contrast=discrimination,
             version=version,
             worker=compiled.release["worker"],

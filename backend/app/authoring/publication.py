@@ -48,7 +48,7 @@ def approval(db, draft, job):
         or not checked.package
         or (not decision and draft.status != "review")
         or job.checkpoint.get("proof_hash") != checked.evidence_hash
-        or not job.checkpoint.get("confirmed_at")
+        or not (job.checkpoint.get("confirmed_at") or job.checkpoint.get("trial_only"))
         or checked.evidence_hash != digest(checked.evidence)
         or checked.evidence.get("draft") != draft.digest
         or checked.evidence["public"]["review"]["verdict"] != "通过"
@@ -105,6 +105,15 @@ def release(lease, cfg, material):
     with lease.transaction() as (db, job, draft):
         reviewed = approval(db, draft, job)
         decision = job.checkpoint.get("risk_decision")
+        preview = job.checkpoint.get("trial_only", False)
+        previous_trial = (
+            records.completed_trial(db, draft, reviewed) if not decision else None
+        )
+        cached = None
+        if previous_trial:
+            if preview or previous_trial.creator != job.creator:
+                raise RunError("STALE_APPROVAL")
+            cached = previous_trial.checkpoint["trial_result"]
         if decision:
             previous = db.get(AuthoringRun, decision["source"])
             trials = previous.checkpoint["trials"]
@@ -112,13 +121,43 @@ def release(lease, cfg, material):
         evidence = reviewed.evidence
         evidence_hash = reviewed.evidence_hash
         raw = reviewed.package
+        retained = []
+        if preview and not cached:
+            interrupted = db.scalar(
+                records.recent_work(lease.task, lease.item)
+                .where(
+                    AuthoringRun.action == "release",
+                    AuthoringRun.creator == job.creator,
+                    AuthoringRun.revision == draft.revision,
+                    AuthoringRun.digest == draft.digest,
+                    AuthoringRun.status == "failed",
+                    AuthoringRun.error_code == "TRIAL_FAILED",
+                )
+                .limit(1)
+            )
+            if (
+                interrupted
+                and interrupted.checkpoint.get("trial_only")
+                and interrupted.checkpoint.get("proof_hash") == evidence_hash
+            ):
+                retained = interrupted.checkpoint.get("trials") or []
     manifest, fingerprint, candidate, files, contrast = reconstruct(
         lease, material, raw, evidence
     )
     if cfg.sandbox.images.get(candidate.spec.image_ref).id != candidate.spec.image_ref:
         raise RunError("IMAGE_MISMATCH")
     # A lost attempt must never silently resubmit a candidate or repeat billing.
-    result = material.checkpoint.get("trial_result")
+    result = cached or material.checkpoint.get("trial_result")
+    if cached:
+        lease.step("trial_review")
+        trial.verify_locked(
+            lease,
+            candidate,
+            evidence["public"]["question_version_id"],
+            contrast,
+            cached["receipt"]["trials"],
+            cached["seal"],
+        )
     if decision:
         lease.step("trial_review")
         result = trial.accept_dispute(
@@ -143,20 +182,32 @@ def release(lease, cfg, material):
             files,
             material.data["variants"].get("reference", {}),
             contrast,
+            **({"retained": retained} if retained else {}),
         )
         result = dict(seal=seal, receipt=receipt, proof=evidence_hash)
         lease.save(trial_result=result)
     if (
         result["proof"] != evidence_hash
         or result["receipt"]["release_hash"] != evidence["public"]["release_hash"]
-        or result["receipt"].get("protocol") != certificate.ADMISSION
+        or result["receipt"].get("protocol") != certificate.protocol(contrast)
         or (
             contrast
-            and (result["receipt"].get("contrast") or {}).get("digest")
-            != digest(contrast)
+            and result["receipt"].get("contrast") != certificate.target(contrast)
         )
     ):
         raise RunError("CHECKPOINT_MISMATCH")
+    if preview:
+        with lease.transaction() as (db, job, draft):
+            if (
+                not job.checkpoint.get("trial_only")
+                or job.checkpoint.get("confirmed_at")
+                or approval(db, draft, job).evidence_hash != evidence_hash
+                or job.checkpoint.get("trial_result") != result
+            ):
+                raise RunError("STALE_APPROVAL")
+            job.checkpoint = {**job.checkpoint, "preview_hash": digest(result)}
+            lease.complete(db, job)
+        return
     lease.step("publication")
     try:
         promote(lease, cfg, candidate, manifest, fingerprint, evidence_hash, result)
@@ -180,7 +231,10 @@ def promote(lease, cfg, candidate, manifest, fingerprint, evidence_hash, result)
         receipt = result["receipt"]
         if (
             checked.evidence_hash != evidence_hash
-            or receipt.get("protocol") != certificate.ADMISSION
+            or not job.checkpoint.get("confirmed_at")
+            or job.checkpoint.get("trial_only")
+            or receipt.get("protocol")
+            != certificate.protocol((public.get("verification") or {}))
             or receipt.get("risk_decision") != job.checkpoint.get("risk_decision")
             or compiler.sha(checked.package) != public["checksum"]
             or manifest.task_id != draft.task_id

@@ -149,6 +149,8 @@ def request(data, feedback, question):
     )
     if (data.get("decision") or {}).get("marks_only"):
         scope += "本次仅允许修订该问 marks、refs 及 reference 中的评分说明，不能改变试考作答、题面或用例。"
+    if (data.get("decision") or {}).get("retain_examples"):
+        scope += "本次保留全部验证程序与输入，禁止提交 examples 或 checks。优先落实 feedback.examiner_note 的具体要求，结合实测修订解释、样卷和评分标准，保留未涉及的小问。"
     if limited := (data.get("decision") or {}).get("review_scope"):
         allowed = [question] if question else limited
         scope = (
@@ -188,6 +190,39 @@ examples 交原生 Python，如 "examples":[{"python":"from real_module import t
     )
 
 
+def allocate_marks(data, number, marks, total):
+    """Allocate positive relative weights within a fixed question total."""
+    weights = [m.get("points") for m in marks]
+    if (
+        not weights
+        or len(weights) > total
+        or any(type(n) is not int or not 1 <= n <= 100 for n in weights)
+    ):
+        return
+    if sum(weights) == total or (data.get("decision") or {}).get("marks_only"):
+        return
+    if data.get("review_policy") not in ("source-review-2", "material-v1"):
+        return
+    if constraints.for_question(data, number).get("mark_points") or any(
+        re.search(r"\d+\s*分(?!钟|之)|分值|配分|权重", text)
+        for text in [data["goal"], *prompts.requirements(data)]
+    ):
+        return
+    # Give every criterion a floor of one and conserve the approved total.
+    # Largest remainder, with ties resolved by the original mark order.
+    denominator = sum(weights)
+    allocations = [max(1, w * total // denominator) for w in weights]
+    while sum(allocations) != total:
+        sign = 1 if sum(allocations) < total else -1
+        index = max(
+            (i for i, v in enumerate(allocations) if sign == 1 or v > 1),
+            key=lambda i: sign * (weights[i] * total - allocations[i] * denominator),
+        )
+        allocations[index] += sign
+    for mark, points in zip(marks, allocations, strict=True):
+        mark["points"] = points
+
+
 def change_question(data, files, number, old, patch):
     if isinstance(patch, dict) and "weights" in patch:
         decision = data.get("decision") or {}
@@ -214,6 +249,8 @@ def change_question(data, files, number, old, patch):
             "checks 是只读展示，不能提交。若输入改变请同时提交 body、reference、marks、"
             "sample 或 findings 及含 python、expected 的 examples 数组。"
         )
+    if (data.get("decision") or {}).get("retain_examples") and "examples" in patch:
+        raise ValueError("本次仅修订材料，须保留现有验证程序")
     if "refs" in patch:
         refs = patch.pop("refs")
         if (
@@ -240,10 +277,15 @@ def change_question(data, files, number, old, patch):
     marks = patch.get("marks")
     if isinstance(marks, list) and all(isinstance(m, dict) for m in marks):
         total = sum(m["points"] for m in old["marks"])
+        allocate_marks(data, number, marks, total)
         points = [m.get("points") for m in marks]
-        if any(type(p) is not int or p < 1 for p in points) or sum(points) != total:
+        if any(type(p) is not int or p < 1 for p in points):
             raise ValueError(
                 f"每项 marks.points 必须为正整数，新增评分项须在本问原总分 {total} 内重新分配，不能写零分。"
+            )
+        if sum(points) != total:
+            raise ValueError(
+                f"本问分值 {points} 合计 {sum(points)} 分，应为 {total} 分。请按已确认的分值修正。"
             )
     return Question.model_validate({**old, **patch}).model_dump(mode="json")
 

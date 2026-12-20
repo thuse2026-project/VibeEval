@@ -2,7 +2,7 @@
 
 The writer cannot replace the calls or manufacture their observations. Submitted
 expectations remain distinct from execution results. Delivery still requires a
-fresh run, anonymous predictions, and independent review of the written answers.
+fresh execution and independent review of the written answers.
 """
 
 import re
@@ -79,7 +79,7 @@ def response_shape(keys):
     return (
         "\n一次交齐全部编号，每问独立，保留全部顶层键："
         + prompts.json_text(list(keys))
-        + "。每个值都是含 python 和 expected 的对象。"
+        + "。每个值只须提供 python。平台实测输出，无需预测 expected。"
     )
 
 
@@ -169,14 +169,14 @@ reviewed_scope 是起草前审核对考点的澄清，按其中核实的原意�
 每项观测独占一行顶层 print(表达式)，只接收一个源自仓库调用的 JSON 可序列化值，字典键用字符串。平台按当时值快照捕获，末行必须是 print。异常直接在 print 内触发，平台记录异常类名后继续。不得输出常量、复制预期、模拟实现或写断言。观察类型用 type(x).__name__。不要注释、私有属性、文件、网络、第三方库、动态代码、函数定义、try 或嵌套 print。
 只返回一个 JSON 对象，顶层键恰好是 """
         + prompts.json_text([f"q{i}" for i in numbers])
-        + r"""。每个键对应一个对象，例如 {"python":"from some_module import transform\nx = transform(3)\nprint(x)","expected":[{"value":4}]}。换成真实导入和输入。expected 是自己的独立预判，顺序和数量与 print 一致，每项是 {"value":JSON值} 或 {"raised":"异常类名"}。代码中的换行在 JSON 内写成 \n。不得输出其他格式或 Markdown。
+        + r"""。每个键对应一个对象，例如 {"python":"from some_module import transform\nx = transform(3)\nprint(x)"}。换成真实导入和输入。仅写 python，平台实测后冻结输出，交付前重新独立执行。代码中的换行在 JSON 内写成 \n。不得输出其他格式或 Markdown。
 只调评分或措辞而不变更原场景时，若有 previous 可以在本问写 {"reuse":true} 沿用原检查。
 """
         + prompts.json_text(packet)
     )
 
 
-def cases(data, files, number, value):
+def cases(data, files, number, value, *, designing=False):
     previous = data.get("document")
     old = previous["questions"][number - 1]["checks"] if previous else []
     if (
@@ -216,7 +216,12 @@ def cases(data, files, number, value):
                     and value != {"reuse": True}
                 ):
                     row["python"] = native.normalize_generated(row["python"])
-                case = PythonCase.model_validate(row)
+                model = (
+                    native.PythonProbe
+                    if designing and "expected" not in row
+                    else PythonCase
+                )
+                case = model.model_validate(row)
                 case.check_modules(files)
                 result.append(case)
                 continue
@@ -301,6 +306,7 @@ def prepare(agent, numbers):
     pending = [n for n in numbers if f"q{n}" not in retained]
     observations = {}
     repeated = {}
+    baselines = set()
 
     def run(case):
         report = verification.observations(
@@ -333,23 +339,30 @@ def prepare(agent, numbers):
                 errors[key] = "缺少本问的验证程序"
                 continue
             try:
-                parsed[key] = cases(data, files, i, row.get(key))
+                parsed[key] = cases(data, files, i, row.get(key), designing=True)
             except ValueError as exc:
                 errors[key] = str(exc)
         if sum(map(len, parsed.values())) > 20:
             raise ValueError("整题检查超过 20 条，请合并相关步骤")
         observations.clear()
         repeated.clear()
+        baselines.clear()
         disproved = []
         for key, group in parsed.items():
-            for case in group:
+            for index, case in enumerate(group):
                 stamp = digest(case.model_dump())
+                measuring = type(case) is native.PythonProbe
                 if stamp not in cache:
                     lease.step("probe", sample_index=case.key)
                     try:
-                        actual = run(case)
+                        if measuring:
+                            actual = verification.measure_probe(
+                                case, files, image, cfg.docker_url, lease.check
+                            ).expected
+                        else:
+                            actual = run(case)
                         repeat = None
-                        if encode(actual) != encode(case.expected):
+                        if not measuring and encode(actual) != encode(case.expected):
                             repeat = run(case)
                             if encode(actual) != encode(repeat):
                                 raise RunError("UNSTABLE_CHECK")
@@ -360,6 +373,11 @@ def prepare(agent, numbers):
                     except ValueError:
                         raise RunError("RUNTIME") from None
                 actual, repeat = cache[stamp]
+                if measuring:
+                    baselines.add(case.key)
+                    group[index] = PythonCase.model_validate(
+                        {**case.model_dump(), "expected": actual}
+                    )
                 observations[case.key] = actual
                 if repeat is not None:
                     repeated[case.key] = repeat
@@ -427,6 +445,7 @@ def prepare(agent, numbers):
     )
     prepared = dict(
         cases=designed,
+        measured_baselines=sorted(baselines),
         actual=observations,
         repeat=repeated,
         image=image,

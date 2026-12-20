@@ -815,6 +815,8 @@ class Agent:
             if step in ("solutions", "design_tests", "draft", "blind", "reconcile")
             else 2
         )
+        if step == "draft" and self.inputs.checkpoint.get("repair_limit") == 2:
+            attempts = 2
         proposal = None
         parts = None
         read_only = False

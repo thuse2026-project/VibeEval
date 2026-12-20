@@ -157,6 +157,20 @@ def unavailable_retry_after(component):
     return None
 
 
+def blank_suggestion(criteria, answers):
+    """Score a genuinely empty, complete text form without asking a model."""
+    if (
+        not criteria
+        or set(answers) != {c["answer_id"] for c in criteria}
+        or not all(isinstance(v, str) and not v.strip() for v in answers.values())
+    ):
+        return None
+    marks = [dict(key=c["key"], score=0, reason="未作答", quote="") for c in criteria]
+    return validate_text(
+        json.dumps(dict(marks=marks, review_note="")), criteria, answers
+    )
+
+
 def propose(loaded, client=None, *, retry_unavailable_after=None):
     meta, exported, resources, _, questions, answers, rubric, interview = loaded
     sid = meta["submission_id"]
@@ -194,6 +208,21 @@ def propose(loaded, client=None, *, retry_unavailable_after=None):
             )
         )
         system = TEXT_SYSTEM if text_only else SYSTEM
+        if text_only and not history and (blank := blank_suggestion(criteria, answers)):
+            component = dict(
+                status="suggested",
+                score=None,
+                suggestion=blank,
+                attempts=[],
+                worker_binding=dict(
+                    basis=digest(row.basis),
+                    input_hash=digest(context),
+                    prompt_version="empty-text-v1",
+                    model="platform",
+                ),
+            )
+            row.components = {**row.components, "answers": component}
+            return component
         if interview:
             cutoff = EvidenceCutoff.model_validate(
                 exported["content"]["artifact"]["evidence"]

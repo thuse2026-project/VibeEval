@@ -96,7 +96,13 @@ def discussion_evidence(public):
     evidence = dict(behavior=behavior, review=review)
     if behavior.get("reconciliation"):
         evidence["rechecked_cases"] = list(behavior["reconciliation"])
-    if verification := public.get("verification"):
+    verification = public.get("verification") or {}
+    if verification.get("profile"):
+        evidence["question_checks"] = {
+            key: dict(verdict=q["verdict"], issues=q.get("issues", []))
+            for key, q in verification["questions"].items()
+        }
+    elif verification:
         evidence["question_checks"] = {
             key: {
                 "verdict": q["verdict"],

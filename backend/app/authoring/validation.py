@@ -5,6 +5,7 @@ import time
 from app.admin.authoring_package import PackageError, question_version_id, read_package
 from app.authoring import (
     alignment,
+    compact,
     compiler,
     constraints,
     examples,
@@ -433,6 +434,18 @@ def verify_behavior(agent, compiled, files):
         )
     except ValueError as exc:
         raise RunError("RUNTIME") from exc
+    if compact.enabled(agent.inputs.data):
+        behavior = dict(
+            mode="observations",
+            execution=witness,
+            execution_driver=digest(execution.DRIVER),
+            results=report,
+        )
+        if traces:
+            behavior.update(
+                transitions=traces, transition_driver=digest(transitions.DRIVER)
+            )
+        return behavior
     checkpoint = agent.inputs.checkpoint
     prompt = prompts.predict_prompt(checks, retry=bool(checkpoint.get("cycle")))
     prior = prior_prediction(
@@ -502,7 +515,9 @@ def validate(agent):
     # A saved or manually edited document may predate a new check. Give the
     # editor all affected questions together, before spending calls on it.
     limits = constraints.input_limits(data)
-    interrupted = subject.checkpoint.get("interrupted_audit")
+    interrupted = (
+        None if compact.enabled(data) else subject.checkpoint.get("interrupted_audit")
+    )
     if limits or interrupted or data.get("kind") == "repository_understanding":
         existing = Draft.model_validate(data["document"])
         conflicts = constraints.input_conflicts(existing, limits)
@@ -545,6 +560,7 @@ def validate(agent):
             row["key"]: row["expected"]
             for group in prepared["cases"].values()
             for row in group
+            if row["key"] not in prepared.get("measured_baselines", ())
         }
     citations = compiled.release["source"]["citations"]
     packet = dict(
@@ -577,8 +593,18 @@ def validate(agent):
         lease.step("package")
         summary = "\n\n".join(
             [
-                "起草前独立审核通过。" + data["preliminary"]["conclusion"],
-                "独立解题与逐项核验记录 " + checks["grid_hash"],
+                (
+                    "起草前平台检查。"
+                    if data["preliminary"].get("method") == "platform"
+                    else "起草前独立审核通过。"
+                )
+                + data["preliminary"]["conclusion"],
+                (
+                    "独立审阅与实测记录 "
+                    if compact.enabled(data)
+                    else "独立解题与逐项核验记录 "
+                )
+                + checks["grid_hash"],
                 "交付前独立审核通过。" + review["conclusion"],
                 "验证方式 " + behavior["mode"] + " · 回执摘要 " + digest(packet),
                 "候选版本摘要 " + digest(compiled.release),
