@@ -465,7 +465,7 @@ def helium_delta(part, ids, signatures):
                 signatures.setdefault(ids[index], {}).update(extra)
 
 
-def _receive(response, channel, model, receipt, signatures):
+def _forward(response, channel, model, receipt, signatures):
     # A cancelled lease must not write a result. Drain only this response so
     # even the last usage frame can settle its already-existing reservation.
     total, ids = 0, {}
@@ -516,12 +516,23 @@ def _receive(response, channel, model, receipt, signatures):
                 channel.send(chunk=base64.b64encode((line + "\n").encode()).decode())
             except Exception as error:
                 disconnected = error
-    if (
-        (model == catalog.HELIUM or receipt.get("require_model"))
-        and not receipt.get("identified")
-        and bool(receipt["actual"])
-    ):
-        receipt["mismatch"] = True
+    return truncated, disconnected
+
+
+def _receive(response, channel, model, receipt, signatures):
+    try:
+        truncated, disconnected = _forward(
+            response, channel, model, receipt, signatures
+        )
+    finally:
+        # A transport/parser failure after the usage frame must not bypass
+        # model verification when the outer relay settles the receipt.
+        if (
+            (model == catalog.HELIUM or receipt.get("require_model"))
+            and not receipt.get("identified")
+            and receipt["actual"]
+        ):
+            receipt["mismatch"] = True
     if disconnected:
         raise disconnected
     if receipt["mismatch"]:
@@ -580,9 +591,8 @@ def relay(settings, channel, payload, usage, reserve, *, retry=True, signatures=
                     body = json.loads(response.read())
                     if isinstance(body, dict):
                         receipt["actual"] = metering.normalize(body.get("usage"))
-                        receipt["mismatch"] = (
-                            body.get("model", settings.model) != settings.model
-                        )
+                        if receipt["actual"] or "model" in body:
+                            receipt["mismatch"] = body.get("model") != settings.model
                 except (ValueError, TypeError):
                     pass
                 if not (

@@ -6,6 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+import httpx
 import test_authoring_studio as studio
 
 from app.authoring import (
@@ -19,7 +20,7 @@ from app.authoring import (
     worker,
 )
 from app.grading import four_worker
-from app.llm.client import error_receipt
+from app.llm.client import LLMClient, error_receipt
 from app.llm.config import LLMError, LLMSettings
 
 FLASH, PRO, HELIUM = catalog.FLASH, catalog.PRO, catalog.HELIUM
@@ -249,7 +250,9 @@ class ModelAdapters(unittest.TestCase):
             self.assertEqual(usage.call_args.args[0], metering.normalize(COUNTERS))
             channel.check.side_effect = None
             r.status_code = 503
-            r.read.return_value = json.dumps({"usage": COUNTERS}).encode()
+            r.read.return_value = json.dumps(
+                {"model": FLASH, "usage": COUNTERS}
+            ).encode()
             with self.assertRaisesRegex(opencode.RunError, "MODEL_UNAVAILABLE"):
                 opencode.relay(settings, channel, payload, usage, reserve)
             usage.assert_called_with(
@@ -264,6 +267,85 @@ class ModelAdapters(unittest.TestCase):
             usage.assert_called_with(
                 metering.normalize(COUNTERS), call_id="fourth", mismatch=True
             )
+
+    def test_http_error_with_usage_never_retries_or_assumes_the_returned_model(self):
+        with patch.object(opencode.httpx, "Client") as client:
+            stream = client.return_value.__enter__.return_value.stream
+            response = stream.return_value.__enter__.return_value
+            response.status_code = 503
+            response.read.return_value = json.dumps(dict(usage=COUNTERS)).encode()
+            usage = Mock()
+            reserve = Mock(return_value="attempt")
+            with self.assertRaisesRegex(opencode.RunError, "MODEL_UNAVAILABLE"):
+                opencode.relay(
+                    LLMSettings("http://localhost", "test", FLASH),
+                    Mock(),
+                    dict(model=FLASH, messages=[], stream=True),
+                    usage,
+                    reserve,
+                )
+            reserve.assert_called_once()
+            usage.assert_called_once_with(
+                metering.normalize(COUNTERS), call_id="attempt", mismatch=True
+            )
+
+    def test_transport_error_after_a_usage_frame_does_not_imply_a_model(self):
+        for model in (None, PRO, FLASH):
+
+            def dropped():
+                row = dict(usage=COUNTERS)
+                if model:
+                    row["model"] = model
+                yield "data: " + json.dumps(row)
+                raise httpx.ReadError("connection lost")
+
+            with patch.object(opencode.httpx, "Client") as client:
+                stream = client.return_value.__enter__.return_value.stream
+                response = stream.return_value.__enter__.return_value
+                response.status_code = 200
+                response.iter_lines.side_effect = dropped
+                usage = Mock()
+                with self.assertRaises(httpx.ReadError):
+                    opencode.relay(
+                        LLMSettings("http://localhost", "test", FLASH),
+                        Mock(),
+                        dict(model=FLASH, messages=[], stream=True),
+                        usage,
+                        Mock(return_value="request"),
+                    )
+                usage.assert_called_once_with(
+                    metering.normalize(COUNTERS),
+                    call_id="request",
+                    mismatch=model != FLASH,
+                )
+
+    def test_trial_http_errors_retain_counters_without_assuming_model_identity(self):
+        for model in (None, PRO, FLASH):
+            for code in (200, 400, 503):
+                reply = dict(error=dict(code="context_length_exceeded"), usage=COUNTERS)
+                if model:
+                    reply["model"] = model
+                client = LLMClient(
+                    LLMSettings("http://localhost", "test", FLASH),
+                    transport=httpx.MockTransport(
+                        lambda _: httpx.Response(code, json=reply)
+                    ),
+                )
+                meter = Mock()
+                meter.reserve.return_value = "trial"
+                resources = SimpleNamespace(authoring_trial=True, trial_meter=meter)
+                payload = dict(model=FLASH, max_tokens=256, messages=[])
+                with self.assertRaises(LLMError):
+                    four_worker._complete(resources, "sid", "trial", client, payload)
+                meter.meter.assert_called_once()
+                self.assertEqual(
+                    meter.meter.call_args.kwargs,
+                    dict(call_id="trial", mismatch=model != FLASH),
+                )
+                self.assertEqual(
+                    metering.normalize(meter.meter.call_args.args[0]),
+                    metering.normalize(COUNTERS),
+                )
 
     def test_interim_stream_counts_are_neither_summed_nor_final_on_disconnect(self):
         def frame(size, finish=None):

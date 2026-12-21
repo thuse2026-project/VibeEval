@@ -215,11 +215,12 @@ def _complete(resources, sid, phase, client, payload):
         result = asyncio.run(client.complete(payload))
         if isinstance(result, dict):
             usage = result.get("usage")
-            mismatch = result.get("model", payload["model"]) != payload["model"]
-            if mismatch:
+            mismatch = result.get("model") != payload["model"]
+            if mismatch and "model" in result:
                 raise LLMError(502, "试考返回模型不符", usage=usage)
         return result
     except LLMError as error:
+        mismatch = mismatch or error.model_mismatch
         usage = error.usage
         if error.usage_details:
             usage = {**(usage or {}), **error.usage_details}

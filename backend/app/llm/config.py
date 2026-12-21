@@ -27,6 +27,7 @@ class LLMError(Exception):
         self.uncertain = uncertain
         self.usage = usage
         self.usage_details = None
+        self.model_mismatch = False
         self.code = code
         self.diagnostic = diagnostic
 
