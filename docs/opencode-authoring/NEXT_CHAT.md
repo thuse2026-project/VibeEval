@@ -1,6 +1,6 @@
-# 新对话启动提示词 · 多模型、推理设置与参考费用
+# 历史任务说明 · 多模型、推理设置与参考费用
 
-复制下面的整段提示词到新对话，并在客户端开启持续模式。详见[交接日志](HANDOFF.md)顶部。上一个阶段的提示词保存在[交接前的版本](https://github.com/thuse2026-project/VibeEval/blob/ec65bbd0c4c500db8c4a9f6fcdd7006a3761f6cf/docs/opencode-authoring/NEXT_CHAT.md)。
+本轮开发和本机验收已完成。接续请先读[交接日志](HANDOFF.md)顶部并核对 [PR #20](https://github.com/thuse2026-project/VibeEval/pull/20)。以下保留启动时的原始需求和分支状态。上一个阶段的提示词保存在[交接前的版本](https://github.com/thuse2026-project/VibeEval/blob/ec65bbd0c4c500db8c4a9f6fcdd7006a3761f6cf/docs/opencode-authoring/NEXT_CHAT.md)。
 
 ```text
 请用持续模式接手 VibeEval 在线命题的下一轮优化。先简要说明现状和实现思路，然后直接开发、验证、修正，直到我能在本机浏览器体验。

@@ -1,11 +1,16 @@
-# VibeEval 在线命题交接 · 2026-12-21
+# VibeEval 在线命题交接 · 2026-12-22
 
 ## 从这里接续
 
-- 工作树为 `C:\Users\Virne\.codex\worktrees\opencode-authoring\AI Coding 平台`，分支为 `codex/opencode-authoring`。不要在原始项目目录、main 或 `examiner-paper` 工作树上开发。上一轮经用户授权，已推送[同名分支](https://github.com/thuse2026-project/VibeEval/tree/codex/opencode-authoring)并创建独立草稿 [PR #20](https://github.com/thuse2026-project/VibeEval/pull/20)。本轮在 99b16a4 之后只做本地提交。未推送、修改 PR、合并或更改共享部署。
+- 工作树为 `C:\Users\Virne\.codex\worktrees\opencode-authoring\AI Coding 平台`，分支为 `codex/opencode-authoring`。不要在原始项目目录、main 或 `examiner-paper` 工作树上开发。[草稿 PR #20](https://github.com/thuse2026-project/VibeEval/pull/20) 跟踪[同名分支](https://github.com/thuse2026-project/VibeEval/tree/codex/opencode-authoring)。本次授权限于推送当前工作并更新该 PR，未授权合并、修改依赖 PR 或变更共享部署。
 - 创建前和结束前均核对了 [PR #19](https://github.com/thuse2026-project/VibeEval/pull/19) 的 `refs/pull/19/head`，为 `e582de584718c9131ba5cd2be46edd3101c11c89`。核对后如有更新，先评估差异，保留本分支提交和本地验证材料。PR #19 创建分支时的源分支为 `codex/dynamic-paper-integration`。
 - [设计方案](design.md) 是已讨论的产品与技术方向，尤其看第 4、5、6、8 节。最新状态见下方接续点，第三轮记录及更早的运行环境信息仅作历史参考。原命题 Skill 五文件保持原样。提交 `cb84d6f` 为测试探针，`bec45d6` 为独立的动态探索页修正。
 - 考官首页已落地。保留下载 Skill、复制任务、上传 ZIP 和修订。命题与考试中考生使用的 Agent 分开。所有“考官确认”实测均为本机隔离测试身份操作。
+
+## 评审接续 · 2026-12-22 · 多模型与参考费用
+
+- 本轮增量从 `ec65bbd` 后开始，包含[模型目录、推理配置和计价](model-pricing.md)以及[隔离回归和真实请求验收](model-acceptance-2026-12-21.md)。提交前核对 #18 和 #19 的源提交分别为 `6311dae` 和 `e582de5`。后续以 [PR #20 的提交](https://github.com/thuse2026-project/VibeEval/pull/20/commits)和[检查结果](https://github.com/thuse2026-project/VibeEval/pull/20/checks)为准。下文旧提交号、推送状态和额度均为当时记录。
+- 考官随后自行完成了公开仓库命题、交流、单问修改、试考和入库。本机只读复核了版本差异、固定源码行为和试考评分。后续可评估输入区分度、连带错误的部分分以及咨询和局部修改的上下文成本。未修改原题，未增加付费实验。
 
 ## 本机体验补充 · 2026-12-21 · 从 GitHub 新建仓库理解题
 
