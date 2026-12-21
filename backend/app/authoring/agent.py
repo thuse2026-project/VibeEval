@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from app.authoring import (
     delivery,
+    native,
     opencode,
     probe_tool,
     prompts,
@@ -33,6 +34,7 @@ class Inputs:
     reference: dict
     session: dict
     checkpoint: dict
+    inventory: tuple[str, ...] = ()
 
     @property
     def source(self):
@@ -66,7 +68,7 @@ def inputs(lease):
                 raise RunError("SOURCE_DIGEST")
             reference = sources.selected(other, scope["writable"])
         checkpoint = deepcopy(job.checkpoint)
-        if lease.action == "plan" and data.get("probe_protocol") == "python-v2":
+        if lease.action == "plan" and data.get("probe_protocol") in native.PROTOCOLS:
             # A failed feasibility probe does not invalidate the author's
             # original outline. Reparse and run it, never import a verdict.
             previous = db.scalar(
@@ -116,7 +118,9 @@ def inputs(lease):
             from app.authoring.dialogue import context
 
             checkpoint["conversation_context"] = context(db, draft)
-        if lease.action == "draft" and (checkpoint.get("cycle") or 0) > 1:
+        if (lease.action == "draft" and (checkpoint.get("cycle") or 0) > 1) or (
+            lease.action == "validate" and (data.get("decision") or {}).get("question")
+        ):
             approved = (data.get("decision") or {}).get("approved_revision")
             if approved:
                 prior = records.get_snapshot(db, draft, approved)
@@ -157,6 +161,18 @@ def inputs(lease):
                     checkpoint.setdefault(
                         "prior_partial_examples", prior.checkpoint["partial_examples"]
                     )
+                    if prior.error_code == "PROBE_INCOMPLETE":
+                        checkpoint.setdefault(
+                            "prior_failed_probes",
+                            dict(
+                                job=prior.id,
+                                turns={
+                                    k: v
+                                    for k, v in turns.items()
+                                    if k.startswith("examples")
+                                },
+                            ),
+                        )
                 if prior.checkpoint.get("tested_examples"):
                     checkpoint.setdefault(
                         "prior_tested_examples", prior.checkpoint["tested_examples"]
@@ -428,7 +444,9 @@ def inputs(lease):
                         ).items()
                     },
                 }
-        return Inputs(data, files, reference, session, checkpoint)
+        return Inputs(
+            data, files, reference, session, checkpoint, tuple(source.manifest["files"])
+        )
 
 
 def same_prediction_inputs(prior, data):

@@ -12,6 +12,9 @@ from pydantic import Field, JsonValue, model_serializer, model_validator
 
 from app.grading.python_scenarios import NAME, Call, Scenario, Strict, encode
 
+CURRENT = "python-v3"
+PROTOCOLS = ("python-v2", CURRENT)
+
 BUILTINS = "abs all any bool bytes dict enumerate float int isinstance len list max min range reversed round set sorted str sum tuple type zip".split()
 
 
@@ -276,11 +279,11 @@ def parse(code, files=None):
 
 
 def normalize_generated(code, *, protocol=None):
-    """Resolve only unbound JSON constants, before sealing the generated program."""
+    """Prepare a proposed program before execution. Never edit a sealed case."""
     if protocol:
         from app.authoring import lab
 
-        tree, imports, _ = lab.parse(code)
+        tree, imports, _ = lab.parse(code, protocol=protocol)
     else:
         tree, imports, _ = parse(code)
     bound = set(imports) | {
@@ -304,14 +307,61 @@ def normalize_generated(code, *, protocol=None):
                 return ast.copy_location(ast.Constant(constants[node.id]), node)
             return node
 
+    if protocol == CURRENT:
+        normalize_reports(tree)
     return ast.unparse(Literals().visit(tree))
+
+
+def normalize_reports(tree):
+    """Publish and run the same type-only exception observations.
+
+    A diagnostic like print(str(exc)) is not a stable way to observe failure.
+    Never infer which handler will run or supply a literal exception name.
+    """
+    from app.authoring.probe_observers import exception_sites
+
+    reports = exception_sites(tree)
+    if not reports:
+        return
+    occupied = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    occupied.update(
+        n.name
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.ExceptHandler, ast.FunctionDef))
+    )
+    occupied.update(
+        n.asname or n.name.split(".")[0]
+        for n in ast.walk(tree)
+        if isinstance(n, ast.alias)
+    )
+    for handler in (n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)):
+        head = handler.body[0]
+        if head.lineno not in reports:
+            continue
+        if not handler.name:
+            name = "capturedError"
+            while name in occupied:
+                name += "X"
+            occupied.add(name)
+            handler.name = name
+        head.value.args = [
+            ast.Attribute(
+                value=ast.Call(
+                    func=ast.Name(id="type", ctx=ast.Load()),
+                    args=[ast.Name(id=handler.name, ctx=ast.Load())],
+                    keywords=[],
+                ),
+                attr="__name__",
+                ctx=ast.Load(),
+            )
+        ]
 
 
 class PythonProbe(Strict):
     key: str = Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")
     name: str = Field(min_length=1, max_length=140)
     python: str = Field(min_length=1, max_length=6000)
-    protocol: Literal["python-v2"] | None = None
+    protocol: Literal["python-v2", "python-v3"] | None = None
 
     @model_serializer(mode="wrap")
     def archive(self, handler):
@@ -325,7 +375,7 @@ class PythonProbe(Strict):
         if self.protocol:
             from app.authoring import lab
 
-            return lab.parse(self.python, files)
+            return lab.parse(self.python, files, protocol=self.protocol)
         return parse(self.python, files)
 
     def check_modules(self, files):
@@ -393,6 +443,8 @@ def driver(case):
         return DRIVER
     from app.authoring import lab
 
+    if version == CURRENT:
+        return lab.SUPERVISED_DRIVER
     if version != lab.PROTOCOL:
         raise ValueError("未知的 Python 验证协议")
     return lab.DRIVER
@@ -404,14 +456,27 @@ def driver_bundle(cases):
     return (DRIVER if DRIVER in versions else "") + "".join(sorted(versions - {DRIVER}))
 
 
-def outputs_by_line(code, origins):
+def outputs_by_line(code, origins, *, protocol=None):
     """Observation order follows the path that ran, not lexical print order."""
+    from app.authoring.probe_observers import exception_sites
+
+    tree = ast.parse(code)
+    reports = exception_sites(tree) if protocol == CURRENT else {}
     statements = {
-        n.lineno: ast.unparse(n)
-        for n in ast.walk(ast.parse(code))
-        if isinstance(n, ast.Expr)
+        n.lineno: ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Expr)
     }
-    return [dict(line=o["line"], expression=statements[o["line"]]) for o in origins]
+    return [
+        dict(
+            line=o["line"],
+            expression=statements[o["line"]],
+            **(
+                {"protected_operation": ast.unparse(reports[o["line"]])}
+                if o["line"] in reports
+                else {}
+            ),
+        )
+        for o in origins
+    ]
 
 
 def check_origins(case, row):
@@ -433,6 +498,13 @@ def check_origins(case, row):
     ):
         raise ValueError("缺少逐项观测来源")
     mandatory = {n.lineno for n in prints if n in tree.body}
+    loop_sites = {
+        n.lineno
+        for loop in ast.walk(tree)
+        if case.protocol == CURRENT and isinstance(loop, ast.For)
+        for n in ast.walk(loop)
+        if n in prints
+    }
     previous = 0
     for link in links:
         if (
@@ -440,7 +512,14 @@ def check_origins(case, row):
             or set(link) != {"line", "steps"}
             or type(link["line"]) is not int
             or link["line"] not in sites
-            or link["line"] <= previous
+            or (
+                link["line"] <= previous
+                and not (
+                    link["line"] in loop_sites
+                    and previous in loop_sites
+                    and sites[previous] == sites[link["line"]]
+                )
+            )
             or not isinstance(link["steps"], list)
             or not link["steps"]
             or not all(

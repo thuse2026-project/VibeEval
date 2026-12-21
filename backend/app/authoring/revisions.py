@@ -142,7 +142,7 @@ def repair_probes(data, feedback, question):
         key = f"q{i}"
         if i not in allowed or key not in targets or not part["checks"]:
             continue
-        if not any(c.get("protocol") == "python-v2" for c in part["checks"]):
+        if not any(c.get("protocol") in native.PROTOCOLS for c in part["checks"]):
             continue
         review[key] = dict(
             body=part["body"],
@@ -256,6 +256,7 @@ sources 仅放新证据，编号以 r 开头，不能重复提交或覆盖已有
         + (
             """
 verified_examples 是本轮唯一的固定操作和真实结果，逐项对照 measured 修正题面、参考、试答和判分。审核意见仅针对旧稿，和实测矛盾的地方必须以源码和实测为准。禁止提交 examples、checks 或 expected。平台会附上程序。
+以 printed 每行的 expression、actual 为一组核对。先独立核对所有涉及的原句，若列出的输出正确而解释相反，就改解释，不能保留与结果矛盾的推理。核对程序中每次赋值是否创建了新对象，不能假设所有变量都指向同一个对象。
 completed_without_exception 中的调用均已正常完成。不要把未执行的 except 或旧稿的假设写成事实。题面不暗示是否报错。考官约束优先于旧方案或旧稿，避免额外场景。
 changed_programs 中的每问必须交完整 body、reference、marks 和 sample（审阅题用 findings）。未改变程序时仅提交必要变更或有依据的 keep。不要把异常分支当作每次都会执行。
 """
@@ -306,8 +307,46 @@ def allocate_marks(data, number, marks, total):
         mark["points"] = points
 
 
+def inherit_partial_marks(original, patch):
+    """Resolve an unambiguous, under-total edit by existing rubric IDs.
+
+    A common response to a request to correct one criterion is a one-row
+    array with its original weight. Treating the row as a fresh set of
+    weights would silently give it the entire question. A full replacement
+    must describe the intended total or introduce genuinely new criteria.
+    """
+    rows = patch.get("marks")
+    if (
+        not isinstance(rows, list)
+        or not 0 < len(rows) < len(original)
+        or any(k in patch for k in ("mark_changes", "weights", "refs", "examples"))
+        or not all(isinstance(r, dict) and isinstance(r.get("key"), str) for r in rows)
+    ):
+        return
+    edits = {r["key"]: r for r in rows}
+    keys = {m["key"] for m in original}
+    if len(edits) != len(rows) or not edits.keys() < keys:
+        return
+    total = sum(m["points"] for m in original)
+    if (
+        all(type(r.get("points")) is int for r in rows)
+        and sum(r["points"] for r in rows) == total
+    ):
+        return
+    merged = [{**m, **edits.get(m["key"], {})} for m in original]
+    if (
+        any(type(m["points"]) is not int for m in merged)
+        or sum(m["points"] for m in merged) != total
+    ):
+        raise ValueError(
+            "评分点只返回了一部分且分数不平衡。请用 mark_changes 保留其余评分点，或提交总分正确的完整 marks。"
+        )
+    patch["marks"] = merged
+
+
 def change_question(data, files, number, old, patch):
     if isinstance(patch, dict):
+        inherit_partial_marks(old["marks"], patch)
         prompts.merge_marks(old["marks"], patch)
     if isinstance(patch, dict) and "weights" in patch:
         decision = data.get("decision") or {}

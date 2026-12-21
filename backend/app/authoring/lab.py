@@ -8,7 +8,7 @@ import ast
 import sys
 from pathlib import Path
 
-from app.authoring import native
+from app.authoring import native, probe_observers
 
 PROTOCOL = "python-v2"
 EXCEPTIONS = (
@@ -68,7 +68,7 @@ def optional_projection(node):
     return isinstance(value, ast.Name) and value.id == node.test.id
 
 
-def check_observations(tree, prints, excluded):
+def check_observations(tree, prints, excluded, reports):
     """Reject detached components even when a sibling called the repository.
 
     Runtime provenance is recorded per statement. A repository visit elsewhere
@@ -123,6 +123,9 @@ def check_observations(tree, prints, excluded):
         if statement.lineno in recorded:
             _reject(statement, "每行只允许一个观测点")
         recorded.add(statement.lineno)
+        if statement.lineno in reports:
+            # The interpreter substitutes the actual exception, never this text.
+            continue
         for expr in statement.value.args:
             validate(expr)
             if isinstance(expr, ast.Name) and expr.id in assignments:
@@ -136,7 +139,10 @@ def check_observations(tree, prints, excluded):
                     validate(source)
 
 
-def parse(code, files=None):
+def parse(code, files=None, *, protocol=PROTOCOL):
+    supervised = protocol == native.CURRENT
+    builtins = SUPERVISED_BUILTINS if supervised else BUILTINS
+    forbidden = FORBIDDEN - {"hasattr"} if supervised else FORBIDDEN
     try:
         if not isinstance(code, str) or not 0 < len(code) <= 6000:
             raise ValueError
@@ -178,10 +184,14 @@ def parse(code, files=None):
                 not mod
                 or name in imports
                 or name in helpers
-                or name in BUILTINS
-                or alias.name.startswith(("*", "_"))
+                or name in builtins
+                or alias.name.startswith("*")
+                or isinstance(node, ast.ImportFrom)
+                and alias.name.startswith("_")
                 or name.startswith("_")
-                or any(x.startswith("_") for x in mod.split("."))
+                or any(
+                    x.startswith("__" if supervised else "_") for x in mod.split(".")
+                )
             ):
                 _reject(node, "不能重复导入、覆盖内置名或导入私有名称")
             if mod in HELPERS:
@@ -209,10 +219,11 @@ def parse(code, files=None):
                 )
     if not imports:
         raise ValueError("需要导入已选源码并调用其公开 API")
-    reserved = set(BUILTINS) | imports.keys() | helpers.keys()
-    if funcs & (reserved | FORBIDDEN):
+    reserved = set(builtins) | imports.keys() | helpers.keys()
+    if funcs & (reserved | forbidden):
         raise ValueError("函数名不可覆盖内置、导入或保留名称")
     prints = []
+    reports = probe_observers.exception_sites(tree) if supervised else {}
     for node in nodes:
         parent = parents.get(node)
         if isinstance(node, ast.stmt) and not isinstance(
@@ -243,14 +254,26 @@ def parse(code, files=None):
             _reject(node, "请拆成普通调用和赋值")
         if isinstance(node, (ast.arg, ast.ExceptHandler)):
             key = node.arg if isinstance(node, ast.arg) else node.name
-            if key and (key.startswith("_") or key in reserved | funcs | FORBIDDEN):
+            if key and (key.startswith("_") or key in reserved | funcs | forbidden):
                 _reject(node, "参数或异常名不能覆盖导入、内置或保留名称")
         if isinstance(node, ast.ExceptHandler) and node.type is None:
             _reject(node, "明确捕获普通异常类型，不要使用裸 except")
         if isinstance(node, ast.Name):
             name = node.id
-            if name.startswith("_") and name != "_" or name in FORBIDDEN:
+            if name.startswith("_") and name != "_" or name in forbidden:
                 _reject(node, "禁止私有名称、文件、系统和动态调用")
+            if name == "hasattr" and not (
+                isinstance(parent, ast.Call)
+                and parent.func is node
+                and len(parent.args) == 2
+                and not parent.keywords
+                and isinstance(parent.args[1], ast.Constant)
+                and isinstance(parent.args[1].value, str)
+                and parent.args[1].value.isidentifier()
+                and not parent.args[1].value.startswith("_")
+                and parent.args[1].value not in FORBIDDEN
+            ):
+                _reject(node, "hasattr 只允许检查明确写出的公开属性名")
             if not isinstance(node.ctx, ast.Load) and name in reserved | funcs:
                 _reject(node, "不可覆盖导入、函数或内置名称")
             if name in helpers:
@@ -304,9 +327,11 @@ def parse(code, files=None):
                     ancestor = parent
                     while ancestor in parents:
                         ancestor = parents[ancestor]
-                        if isinstance(ancestor, (ast.FunctionDef, ast.Lambda, ast.For)):
-                            _reject(node, "回调和循环只更新数据，在外部 print 观测")
-                    if any(
+                        if isinstance(ancestor, (ast.FunctionDef, ast.Lambda)) or (
+                            not supervised and isinstance(ancestor, ast.For)
+                        ):
+                            _reject(node, "请在主程序中 print 观测，回调内只更新数据")
+                    if parent.lineno not in reports and any(
                         isinstance(
                             x,
                             (
@@ -326,7 +351,7 @@ def parse(code, files=None):
                     prints.append(parent)
     if not 1 <= len(prints) <= 32:
         raise ValueError("需用 1 到 32 个 print 记录仓库的真实结果")
-    check_observations(tree, prints, set(BUILTINS) | helpers.keys())
+    check_observations(tree, prints, set(builtins) | helpers.keys(), reports)
     return tree, imports, sorted(prints, key=lambda n: n.lineno)
 
 
@@ -339,3 +364,14 @@ DRIVER = (
     .read_text(encoding="utf-8")
     .replace("\r\n", "\n")
 )
+
+# Frozen v2 bytes above remain part of historical approval digests.
+SUPERVISED_BUILTINS = [*BUILTINS, "hasattr", "ascii", "format"]
+SUPERVISED_DRIVER = (
+    "ALLOWED = "
+    + repr(SUPERVISED_BUILTINS)
+    + "\n"
+    + Path(__file__).with_name("probe_observers.py").read_text(encoding="utf-8")
+    + "\n"
+    + Path(__file__).with_name("probe_runtime3.py").read_text(encoding="utf-8")
+).replace("\r\n", "\n")

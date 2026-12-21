@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.admin.authoring import PRIVATE, factory, owned_task, response
 from app.admin.router import current_session
-from app.authoring import preflight, records, sources
+from app.authoring import preflight, records, source_gate, sources
 from app.core.security import require_browser_header
 from app.db.models import AuthoringEvent, AuthoringSource
 
@@ -138,7 +138,12 @@ def check_source(
     with factory(request)() as db:
         row = records.source_for(db, owner, source_id)
         files = sources.selected(row, body.files)
-    return response(preflight.assess(body.kind, files, body.writable))
+        inventory = tuple(row.manifest["files"])
+    result = preflight.assess(body.kind, files, body.writable)
+    suggested = source_gate.suggestions(files, inventory)
+    if suggested:
+        result.update(suggested_files=suggested[:20], level="needs_input")
+    return response(result)
 
 
 @router.get("/sources/{source_id}/file")
@@ -320,7 +325,7 @@ async def events(
                 return
             for row in rows:
                 cursor = row["sequence"]
-                yield f"id: {cursor}\ndata: {json.dumps(row,ensure_ascii=False)}\n\n"
+                yield f"id: {cursor}\ndata: {json.dumps(row, ensure_ascii=False)}\n\n"
             if len(rows) < 100:
                 if tick % 5 == 0:
                     yield ": heartbeat\n\n"

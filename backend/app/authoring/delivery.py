@@ -4,7 +4,7 @@ This is a prompt attachment, never a synthetic tool event. Larger workspaces
 continue to use the interactive OpenCode reader and its existing read gate.
 """
 
-from app.authoring import prompts
+from app.authoring import native, prompts
 from app.authoring.skill import KIT_FILES, skill_digest, skill_files
 from app.exam_flow.types import digest
 
@@ -17,18 +17,30 @@ def prepare(material, step, request, *, legacy=False):
     data = material.data
     max_size = MAX_SOURCE
     if not legacy and (
-        data.get("probe_protocol") == "python-v2"
+        data.get("probe_protocol") in native.PROTOCOLS
         or step in ("examples", "draft", "plan")
         or (
             step == "final"
             and any(
-                case.get("protocol") == "python-v2"
+                case.get("protocol") in native.PROTOCOLS
                 for q in (data.get("document") or {}).get("questions", [])
                 for case in q.get("checks", [])
             )
         )
     ):
         max_size = 2 * MAX_SOURCE
+    modern = not legacy and (
+        data.get("probe_protocol") == native.CURRENT
+        or any(
+            case.get("protocol") == native.CURRENT
+            for q in (data.get("document") or {}).get("questions", [])
+            for case in q.get("checks", [])
+        )
+    )
+    if modern:
+        # Deliver one bounded, complete attachment instead of repeated tools
+        # for medium-sized repositories with several entry points.
+        max_size = 3 * MAX_SOURCE
     if step == "final" and not (data.get("proposal") or {}).get("outline"):
         # Legacy approval reconstruction requires interactive tool records.
         return request, None
@@ -38,7 +50,8 @@ def prepare(material, step, request, *, legacy=False):
         not in ("auto", "repository_understanding", "code_review", None)
         or not material.files
         or sum(len(s.encode()) for s in material.files.values()) > max_size
-        or sum(s.count("\n") + 1 for s in material.files.values()) > 1200
+        or sum(s.count("\n") + 1 for s in material.files.values())
+        > (3400 if modern else 1200)
         or data.get("skill") != skill_digest()
     ):
         return request, None

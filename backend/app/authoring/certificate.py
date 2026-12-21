@@ -32,6 +32,13 @@ def target(contrast):
     return check
 
 
+def target_scores_differ(scores, maximum):
+    """Explain the selected point independently of any grader review flags."""
+    return scores["reference"] == maximum > scores["mistake"] and (
+        "equivalent" not in scores or scores["equivalent"] == maximum
+    )
+
+
 def contrast_outcome(trials, contrast):
     """Only a disagreement on a complete, otherwise valid trial can be acknowledged."""
     try:
@@ -69,11 +76,8 @@ def contrast_outcome(trials, contrast):
                 return None
         if any(t.get("review_note") for t in trials):
             return "disputed"
-        if pair:
-            return "distinct" if scores[0] == maximum > scores[1] else "disputed"
-        return (
-            "distinct" if scores[0] == scores[3] == maximum > scores[4] else "disputed"
-        )
+        by_sample = dict(zip(expected, scores, strict=True))
+        return "distinct" if target_scores_differ(by_sample, maximum) else "disputed"
     except (KeyError, ValueError, TypeError, IndexError, AttributeError):
         return None
 

@@ -226,7 +226,7 @@ def cases(data, files, number, value, *, designing=False, recheck=False):
             row = {**deepcopy(raw), "key": key}
             if (
                 designing
-                and data.get("probe_protocol") == "python-v2"
+                and data.get("probe_protocol") in native.PROTOCOLS
                 and value != {"reuse": True}
                 and not ("python" in raw and set(raw) <= {"python", "name"})
             ):
@@ -243,7 +243,7 @@ def cases(data, files, number, value, *, designing=False, recheck=False):
                     and value != {"reuse": True}
                 ):
                     if designing and "expected" not in row:
-                        row["protocol"] = "python-v2"
+                        row["protocol"] = native.CURRENT
                     row["python"] = native.normalize_generated(
                         row["python"], protocol=row.get("protocol")
                     )
@@ -340,6 +340,65 @@ def sandbox_image(agent):
     return image
 
 
+def recover_probes(agent, pending, validate):
+    """Revalidate the last actual proposal on a runtime upgrade, never its verdict.
+
+    The loader has already checked owner, task, revision, digest and resume chain.
+    This is only called for the previous binding of this exact source and brief.
+    A rejected proposal is not replayed on every retry of an unchanged runtime.
+    """
+    from app.authoring.agent import require_tools
+
+    prior = agent.inputs.checkpoint.get("prior_failed_probes") or {}
+    turns = prior.get("turns") or {}
+    traces = [
+        turns[k]
+        for k in ("examples", "examples_repair", "examples_repair_repair")
+        if turns.get(k, {}).get("result")
+    ]
+    if not traces or any(
+        row.get("role") != "examples"
+        or not row.get("session")
+        or not row.get("scope")
+        or row.get("model") != agent.model_for("examples")
+        or row.get("effort", "none") != agent.effort
+        or not row.get("request")
+        for row in traces
+    ):
+        return
+    tools = [pair for row in traces for pair in row.get("tools", ())]
+    try:
+        batch, inspect = probe_tool.unwrap(probe_tool.parse(traces[-1]["result"]))
+        if inspect or not set(pending) <= batch.keys():
+            return
+        # Verify source delivery independently of the failed output. Inline
+        # traces have no read tools and require the original attachment hash.
+        refs = {v["path"] for v in agent.inputs.data["proposal"]["sources"].values()}
+        require_tools(tools, refs)
+        attempted = {key: batch[key] for key in pending}
+        agent.lease.step("recover_probes")
+        result = validate(attempted)
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+        return
+    trace = traces[-1]
+    return result, dict(
+        model=trace["model"],
+        effort=trace.get("effort", "none"),
+        input_hash=traces[0]["request"],
+        output_hash=digest(result),
+        session_hash=digest([trace["scope"], trace["session"]]),
+        tools=tools,
+        recovered_from=prior["job"],
+        sandbox_calls=[
+            dict(
+                programs=digest(attempted),
+                questions=sorted(pending),
+                result=digest(result),
+            )
+        ],
+    )
+
+
 def prepare(agent, numbers, *, review=None):
     """Reject broken fixtures within the design turn, before drafting prose."""
     files = agent.inputs.files
@@ -348,19 +407,28 @@ def prepare(agent, numbers, *, review=None):
     cfg = agent.cfg
     image = sandbox_image(agent)
     cache = {}
-    binding = digest(
-        [
-            request(data, numbers, review=review),
-            agent.source,
-            DRIVER,
-            native.DRIVER,
-            native.driver({"protocol": "python-v2"}),
-            cfg.base,
-        ]
-    )
+
+    def signature(protocol):
+        return digest(
+            [
+                request(data, numbers, review=review),
+                agent.source,
+                DRIVER,
+                native.DRIVER,
+                native.driver({"protocol": protocol}),
+                cfg.base,
+            ]
+        )
+
+    binding = signature(native.CURRENT)
     saved = agent.inputs.checkpoint.get("prior_partial_examples") or {}
     tested = agent.inputs.checkpoint.get("prior_tested_examples") or {}
-    retained = saved.get("rows", {}) if saved.get("binding") == binding else {}
+    upgrading = bool(
+        saved.get("binding") and saved["binding"] == signature("python-v2")
+    )
+    retained = (
+        saved.get("rows", {}) if saved.get("binding") == binding or upgrading else {}
+    )
     expected = {f"q{i}" for i in numbers}
     if not isinstance(retained, dict) or not set(retained) < expected:
         retained = {}
@@ -371,6 +439,7 @@ def prepare(agent, numbers, *, review=None):
     baselines = set()
     verified_rows = {}
     saved_rows = dict(retained)
+    preview = {}
 
     def run(case):
         report = verification.observations(
@@ -413,6 +482,15 @@ def prepare(agent, numbers, *, review=None):
                     designing=True,
                     recheck=bool(review and key in review),
                 )
+                preserved = constraints.preserved_comparison(
+                    agent.inputs.checkpoint.get("approved_brief") or data,
+                    i,
+                    [c.model_dump() for c in parsed[key]],
+                )
+                if preserved:
+                    parsed.pop(key)
+                    errors[key] = preserved
+                    continue
                 if (
                     review
                     and review[key].get("required")
@@ -431,6 +509,7 @@ def prepare(agent, numbers, *, review=None):
         repeated.clear()
         baselines.clear()
         verified_rows.clear()
+        preview.clear()
         disproved = []
         for key, group in parsed.items():
             for index, case in enumerate(group):
@@ -497,12 +576,25 @@ def prepare(agent, numbers, *, review=None):
             if key not in errors:
                 verified_rows[key] = row[key]
                 saved_rows[key] = row[key]
+                if len(group) == 1 and isinstance(group[0], PythonCase):
+                    case = group[0]
+                    item = dict(
+                        question=int(key[1:]),
+                        python=case.python,
+                        results=observations[case.key],
+                    )
+                    if len(encode(item)) <= 12288 and native.CURRENT == case.protocol:
+                        from app.authoring import sources
+
+                        if sources.safe_material(item):
+                            preview[key] = item
                 if len(encode(saved_rows)) <= 100000:
                     lease.save(
+                        probe_preview=list(preview.values()),
                         partial_examples={
                             "binding": binding,
                             "rows": deepcopy(saved_rows),
-                        }
+                        },
                     )
         if errors:
             # Save proposals, never actuals or approvals. A new worker must
@@ -511,6 +603,7 @@ def prepare(agent, numbers, *, review=None):
             if len(encode(kept)) > 100000:
                 kept = {}
             lease.save(
+                probe_preview=list(preview.values()),
                 partial_examples={"binding": binding, "rows": kept},
                 **(
                     {
@@ -530,6 +623,12 @@ def prepare(agent, numbers, *, review=None):
             k: [c.model_dump(mode="json") for c in group] for k, group in parsed.items()
         }
 
+    recovered = None
+    if upgrading:
+        recovered = recover_probes(agent, [f"q{i}" for i in pending], validate)
+        if not recovered and verified_rows and set(verified_rows) < expected:
+            retained = dict(verified_rows)
+            pending = [n for n in numbers if f"q{n}" not in retained]
     prompt = (
         request(
             data,
@@ -549,7 +648,9 @@ def prepare(agent, numbers, *, review=None):
         + "\n辅助模块仅按允许的接口调用。不要猜测不可见属性，无法公开观测的实现细节留给源码引用说明。"
         + PROBE_GUIDE.replace('"q1"', prompts.json_text(f"q{pending[0]}"))
     )
-    if (
+    if recovered:
+        designed, receipt = recovered
+    elif (
         tested.get("binding") == binding
         and set(tested.get("rows", {})) == expected
         and tested.get("receipt", {}).get("session_hash")
@@ -621,6 +722,22 @@ def prepare(agent, numbers, *, review=None):
     return prepared
 
 
+def observed_lines(row, prepared):
+    """Keep the actual beside its operation, even for branches and loops."""
+    key = row["key"]
+    lines = native.outputs_by_line(
+        row["python"], prepared["origins"][key], protocol=row.get("protocol")
+    )
+    if row.get("protocol") == native.CURRENT:
+        return [
+            dict(line, position=position, actual=fact)
+            for position, (line, fact) in enumerate(
+                zip(lines, prepared["actual"][key], strict=True), 1
+            )
+        ]
+    return lines
+
+
 def packet(prepared):
     # Keep all predictions in the archived preparation. Showing a disproved
     # value beside the measured one has led writers to copy it into answers.
@@ -639,9 +756,7 @@ def packet(prepared):
                 measured=prepared["actual"][row["key"]],
                 **(
                     {
-                        "printed": native.outputs_by_line(
-                            row["python"], prepared["origins"][row["key"]]
-                        ),
+                        "printed": observed_lines(row, prepared),
                         "completed_without_exception": observed_claims.completions(
                             row["python"], prepared["origins"][row["key"]]
                         ),

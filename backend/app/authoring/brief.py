@@ -129,7 +129,12 @@ def collect(data):
                 item.setdefault("updates", []).append(span)
         if (
             scope
-            and not scoped
+            and (
+                not scoped
+                or row.get("question")
+                and scope in result
+                and len(re.findall(r"[^。！？\n]+", text)) > 1
+            )
             and not text.endswith(("?", "？"))
             and not _DOUBT.match(text)
         ):

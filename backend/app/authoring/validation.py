@@ -551,6 +551,11 @@ def validate(agent):
         existing = Draft.model_validate(data["document"])
         conflicts = constraints.input_conflicts(existing, limits)
         conflicts.update(alignment.input_conflicts(existing))
+        conflicts.update(
+            constraints.comparison_conflicts(
+                subject.checkpoint.get("approved_brief"), data["document"]
+            )
+        )
         objections = gate.interrupted_objections(agent, existing, interrupted)
         if conflicts or objections:
             lease.step("explanation")

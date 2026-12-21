@@ -16,7 +16,7 @@ from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy import func, select
 
 from app.admin.authoring import owned_task
-from app.authoring import brief, certificate, constraints, preflight, sources
+from app.authoring import brief, certificate, constraints, native, preflight, sources
 from app.authoring.draft import KIND_NAMES, Draft, Strict, apply_coding_rules
 from app.authoring.opencode import MODELS, effort_suffix
 from app.authoring.skill import skill_digest
@@ -191,7 +191,7 @@ def scope_for(db, owner, selection, kind):
 
 def fresh(goal, kind, scope):
     return dict(
-        probe_protocol="python-v2",
+        probe_protocol=native.CURRENT,
         goal=goal,
         kind=kind,
         scope=scope,
@@ -467,7 +467,32 @@ def edit(db, owner, task, key, body):
                 and scope["version"] == data["scope"]["version"],
                 "补齐材料必须保留原题的题型、仓库和版本",
             )
-        data = fresh(body.goal or data["goal"], kind, scope)
+        before = data
+        data = fresh(body.goal or before["goal"], kind, scope)
+        prior = before.get("scope")
+        if (
+            prior
+            and scope
+            and prior["id"] == scope["id"]
+            and set(prior["files"]) <= set(scope["files"])
+            and prior["writable"] == scope["writable"]
+            and prior["reference"] == scope["reference"]
+            and kind == before["kind"]
+            and data["goal"] == before["goal"]
+        ):
+            # Adding files is not a change of direction. Keep examiner intent
+            # and the prior outline, never an approval or execution receipt.
+            data["conversation"] = [
+                row
+                for row in before["conversation"]
+                if row["role"] == "examiner" and not row.get("acknowledgement")
+            ]
+            if plan := before.get("proposal") or before.get("previous_plan"):
+                data["previous_plan"] = {**plan, **(before.get("adjustment") or {})}
+            if (before.get("decision") or {}).get("require_checks") or before.get(
+                "requested_checks"
+            ):
+                data["requested_checks"] = True
         if original:
             data["original"] = original
         status = "new" if scope else "source_required"
@@ -597,26 +622,33 @@ def trial_risk(draft, job, proof):
         contrast["profile"] = "standard"
     # Compare actual locked grades, independent of the grader's commentary.
     baseline = trials[0]["scores"]
-    collateral = sorted(
-        {
-            key.split(".")[0]
-            for row in trials
-            if row["sample"] in ("mistake", "equivalent")
-            for key, value in row["scores"].items()
-            if key != issue["criterion"]
-            and key in baseline
-            and value != baseline[key]
-            and re.fullmatch(r"q[1-5]", key.split(".")[0])
-        }
-    )
+    changes = [
+        dict(
+            question=int(key[1]),
+            sample=row["sample"],
+            before=baseline[key],
+            after=value,
+            criterion=key,
+        )
+        for row in trials
+        if row["sample"] in ("mistake", "equivalent")
+        for key, value in sorted(row["scores"].items())
+        if key != issue["criterion"]
+        and key in baseline
+        and value != baseline[key]
+        and re.fullmatch(r"q[1-5]", key.split(".")[0])
+    ]
+    scores = {t["sample"]: t["scores"][issue["criterion"]] for t in trials}
     return dict(
         source=job.id,
         proof=proof.evidence_hash,
         hash=certificate.risk_hash(job.id, proof.evidence_hash, trials, contrast),
-        other_changes=[int(key[1:]) for key in collateral],
+        other_changes=sorted({x["question"] for x in changes}),
+        changes=changes,
+        target_distinct=certificate.target_scores_differ(scores, issue["maximum"]),
         criterion=issue["criterion"],
         maximum=issue["maximum"],
-        scores={t["sample"]: t["scores"][issue["criterion"]] for t in trials},
+        scores=scores,
         reason="\n".join(t["review_note"] for t in trials if t.get("review_note"))
         or trials[-1].get("contrast_reason"),
     )
@@ -1599,6 +1631,8 @@ def job_info(row):
         revision=row.revision,
         action=row.action,
         can_resume=resumable(row),
+        source_issue=row.checkpoint.get("source_issue"),
+        probe_preview=row.checkpoint.get("probe_preview", []),
         trial_only=bool(row.checkpoint.get("trial_only")),
         question=row.checkpoint.get("question"),
         limit_question=row.checkpoint.get("limit_question"),

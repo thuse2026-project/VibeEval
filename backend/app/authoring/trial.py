@@ -713,11 +713,16 @@ def discriminate(lease, trials, contrast):
     scores = {t["sample"]: t["scores"][criterion] for t in trials}
     lease.save(contrast_failure=dict(**check, probe=probe, scores=scores))
     comparison = "" if pair else f"等义表达得 {scores['equivalent']} 分，"
+    explanation = (
+        "该评分点已区分两种回答。评分服务仍标记了需要人工复核的内容，请核对试考记录。"
+        if certificate.target_scores_differ(scores, check["maximum"])
+        else "正确答案应在该点评满分，关键误解应扣分。"
+    )
     raise Rejected(
         "TRIAL_CONTRAST",
         f"第 {probe['question'][1:]} 问第 {probe['mark'][1:]} 个评分点满分 {check['maximum']} 分。"
         f"试考中参考答案得 {scores['reference']} 分，{comparison}"
-        f"关键误解得 {scores['mistake']} 分。正确答案应在该点评满分，关键误解应扣分。",
+        f"关键误解得 {scores['mistake']} 分。{explanation}",
     )
 
 

@@ -18,7 +18,7 @@ INSTRUCTION = r"""
 def enabled(data):
     scope = data.get("scope") or {}
     return bool(
-        data.get("probe_protocol") == "python-v2"
+        data.get("probe_protocol") in native.PROTOCOLS
         and not data.get(
             "proposal"
         )  # Existing approval regrouping cannot change its inputs.
@@ -68,8 +68,8 @@ class Plan:
             probe = native.PythonProbe(
                 key=key + "_explore",
                 name="方案试跑",
-                protocol="python-v2",
-                python=native.normalize_generated(body, protocol="python-v2"),
+                protocol=native.CURRENT,
+                python=native.normalize_generated(body, protocol=native.CURRENT),
             )
             if len(probe.syntax(self.files)[2]) > 4:
                 raise ValueError("只试一个例子，最多四个输出")

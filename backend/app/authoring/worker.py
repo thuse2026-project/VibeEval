@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from app.authoring import (
     compact,
+    constraints,
     examples,
     exploration,
     jobs,
@@ -19,6 +20,7 @@ from app.authoring import (
     prompts,
     records,
     revisions,
+    source_gate,
     verification,
 )
 from app.authoring.agent import Agent, inputs
@@ -252,6 +254,19 @@ def compose(agent):
             repair_probes = (
                 revisions.repair_probes(data, notes, question) if editorial else {}
             )
+            if repair_probes and approved:
+                for key, message in constraints.comparison_conflicts(
+                    approved, data["document"]
+                ).items():
+                    if key in repair_probes:
+                        repair_probes[key]["required"] = message
+                        repair_probes[key]["original_programs"] = [
+                            c["python"]
+                            for c in approved["document"]["questions"][
+                                int(key[1:]) - 1
+                            ]["checks"]
+                            if "python" in c
+                        ]
             numbers = (
                 sorted(int(k[1:]) for k in repair_probes)
                 if editorial
@@ -424,7 +439,9 @@ def process(lease, cfg):
         raise RunError("INTERRUPTED")
     material = inputs(lease)
     if lease.action in ("plan", "draft"):
-        compose(Agent(lease, cfg, material))
+        agent = Agent(lease, cfg, material)
+        source_gate.check(agent)
+        compose(agent)
     elif lease.action == "discuss":
         from app.authoring.dialogue import discuss
 

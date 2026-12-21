@@ -295,6 +295,89 @@ def check_examples(data, number, cases):
     check_input_limit(number, cases, input_limits(data).get(number))
 
 
+def _method_inputs(code, names):
+    """Match direct, named calls, not tokens in comments or inert branches."""
+    result = {name: set() for name in names}
+    assigned = {}
+    for statement in ast.parse(code).body:
+        if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+            target = statement.targets[0]
+            if isinstance(target, ast.Name):
+                assigned[target.id] = statement.value
+        if not isinstance(statement, (ast.Expr, ast.Assign)):
+            continue
+        for call in ast.walk(statement.value):
+            if not (
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr in result
+                and call.args
+            ):
+                continue
+            first = call.args[0]
+            if isinstance(first, ast.Name):
+                first = assigned.get(first.id, first)
+            result[call.func.attr].add(ast.dump(first))
+    return result
+
+
+def preserved_comparison(approved, number, checks):
+    """An additive edit must retain a requested, already demonstrated comparison.
+
+    Apply only to an explicit pair of methods that used a common argument
+    before the edit. A different input or an entirely new scenario remains
+    an examiner choice. Complex programs are left to independent review.
+    """
+    if not approved or not approved.get("document"):
+        return
+    decision = approved.get("decision") or {}
+    text = decision.get("text", "")
+    if decision.get("question") != number or not re.search(r"保留|保持|沿用", text):
+        return
+    old = approved["document"]["questions"][number - 1]["checks"]
+    if not (
+        len(old) == len(checks) == 1
+        and old[0].get("python")
+        and checks[0].get("python")
+    ):
+        return
+    for clause in re.split(r"[，,。；;\n]", text):
+        if not re.search(r"比较|对照|对比|差异|区别", clause) or re.search(
+            r"取消|不再|无需|不要|分别改为", clause
+        ):
+            continue
+        names = set(re.findall(r"[A-Za-z][A-Za-z_0-9]*", clause))
+        if len(names) != 2:
+            continue
+        before = _method_inputs(old[0]["python"], names)
+        if not set.intersection(*before.values()):
+            continue
+        after = _method_inputs(checks[0]["python"], names)
+        if set.intersection(*after.values()):
+            continue
+        if re.search(r"\b(?:for|while|def)\b", checks[0]["python"]) and any(
+            not calls for calls in after.values()
+        ):
+            continue
+        pair = "、".join(sorted(names))
+        return f"考官明确保留 {pair} 的同输入比较。原程序中两种调用使用同一输入，新程序没有这一组对照。先保留原来的两组操作并分别读取结果，再用独立对象完成新增场景，不能只在后续辅助步骤调用其中一种方法。"
+
+
+def comparison_conflicts(approved, document):
+    n = ((approved or {}).get("decision") or {}).get("question")
+    if (
+        n
+        and document
+        and (
+            message := preserved_comparison(
+                approved, n, document["questions"][n - 1]["checks"]
+            )
+        )
+    ):
+        return {f"q{n}": message}
+    return {}
+
+
 def check_input_limit(number, cases, maximum):
     if maximum is None:
         return

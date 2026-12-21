@@ -32,12 +32,13 @@ PROTOCOL = "question-review-3"
 
 def runtime(source, image, doc=None):
     python = native.DRIVER
-    if doc is not None and any(
-        isinstance(case, native.PythonCase) and case.protocol
-        for q in doc.questions
-        for case in q.checks
-    ):
-        python += native.driver({"protocol": "python-v2"})
+    if doc is not None:
+        python += native.driver_bundle(
+            case
+            for q in doc.questions
+            for case in q.checks
+            if isinstance(case, native.PythonCase) and case.protocol
+        )
     return digest(
         [
             source,
@@ -179,7 +180,9 @@ def grid(material, doc, behavior, image):
                     call["completed_without_exception"] = normal
                 for obs, location in zip(
                     call["prints"],
-                    native.outputs_by_line(case.python, row["origins"]),
+                    native.outputs_by_line(
+                        case.python, row["origins"], protocol=case.protocol
+                    ),
                     strict=True,
                 ):
                     unit["observations"][obs].update(location)
@@ -246,10 +249,13 @@ def coverage(packet, issues, supplied):
         return {}
     if supplied is None:
         supplied = {}
-    if not isinstance(supplied, dict) or set(supplied) - refs.keys():
-        raise ValueError("coverage 只能引用本批有明确要求的题号")
+    if not isinstance(supplied, dict) or set(supplied) - packet["questions"].keys():
+        raise ValueError("coverage 只能引用当前审核批次中的题号")
     if set(refs) - blocked - supplied.keys():
         raise ValueError("请核对指定题号的考官原话和实际证据")
+    # An optional note on a peer is not a substitute for required evidence.
+    # Only keep explicit obligations. Findings are checked independently.
+    supplied = {k: v for k, v in supplied.items() if k in refs}
     for key, explanation in supplied.items():
         if not isinstance(explanation, str):
             raise ValueError("用一行文字说明考官要求与实际证据的关系")

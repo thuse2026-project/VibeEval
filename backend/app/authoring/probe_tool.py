@@ -19,7 +19,8 @@ GUIDE = r"""
 {"run_python":{"q1":{"python":"import example\nprint(example.convert('3'))"}}}
 平台将逐问在隔离的固定源码上实际运行。程序可运行且观测有效即自动交给起草阶段，无须再抄写输出。若需先核对效果再决定，顶层另加 "inspect":true，查看工具返回后交 {"submit":true} 或只重新提交要改的小问。失败只改被指出的编号。不可提供 expected、镜像、文件、命令或环境配置。
 只使用授权仓库和允许的标准库。可使用普通 def、lambda、局部容器、回调、try/except、datetime、functools.partial、collections、operator、math、json、copy。仅当必要时写回调；只需注册时直接传入合适的内置可调用对象（例如 str），不要额外执行。禁用网络、文件、进程、动态执行、私有属性、真实等待。不依赖当前时刻、随机值、对象地址或无序遍历。
-一次只验一个明确场景。每项观测用独立顶层 print(表达式)，最多 32 项。异常调用可直接放入 print，平台记录异常类型后在原环境继续。需要分支时可明确捕获异常。只打印来自源码的结果，优先长度、字段、成员关系、类型名和基础值。不要打印自定义对象、内置对照、手写答案、初始空容器、嵌套 print 或输出标签。回调可记录真实调用；打印前不要自行改写记录。模块名使用 available_modules。
+只验证提纲指定行为，每个场景保留最短的可复现步骤。每问最多 32 项观测，每项 print 一个仓库结果。优先公开包入口，也可从 available_modules 列出的实现模块导入公开接口。可用 hasattr(obj, '公开属性')。不要打印自定义对象、手写答案或输出标签。回调可记录真实调用，打印前不要自行改写记录。
+异常由平台记录实际类型：直接 print(obj.read(key)) 即可。只读写入用 import operator 和 print(operator.setitem(obj, key, value))。每项独立捕获异常后继续。也可以写普通 try/except，单个操作失败时 except 中用 print(exc) 报告，平台记录捕获的异常类型，不采信自写文字。不要手写 raise 来模拟异常。
 """
 
 
