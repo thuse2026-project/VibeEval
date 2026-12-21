@@ -371,6 +371,7 @@ export default function StudioMaterials({ item, save, disabled, edit, expire, al
   const data = item.content;
   const plan = !data.document && confirmedPlan(item);
   const scopeOnly = !data.document && !plan && !!data.scope;
+  const previews = item.job?.revision === item.revision && !data.document ? item.job.probe_preview ?? [] : [];
   return <section className="studio-panel studio-materials">
     <header className="studio-row">
       <h2>题目材料 <small>{data.document ? item.draft_count ? `已出稿 ${item.draft_count} 次` : '当前稿' : scopeOnly ? '版本已固定' : '待起草'}</small></h2>
@@ -382,6 +383,16 @@ export default function StudioMaterials({ item, save, disabled, edit, expire, al
     </div>
     <div className="studio-panel-body" key={tab}>
       {tab === 'public' && (plan ? <>
+        {!!previews.length && <section className="studio-measures">
+          <h3>已试跑 {previews.length} 问</h3>
+          <p>以下是固定源码的试跑记录，正式题面、参考答案和评分仍需核验。</p>
+          {previews.map(entry => <details key={entry.question}>
+            <summary>第 {entry.question} 问 · {entry.results.length} 项观测</summary>
+            <pre>{entry.python}</pre>
+            <ol>{entry.results.map((row, i) => <li key={i}><code>{'raised' in row
+              ? '抛出 ' + row.raised : JSON.stringify(row.value)}</code></li>)}</ol>
+          </details>)}
+        </section>}
         {item.needs_replan && <p className="studio-note">旧方案仅供对照，题号可能与要求不符。</p>}
         {data.decision && <p className="studio-note studio-preline">{item.retain_original_topics
           ? '已保留原提纲。每一问都将用固定源码实测。' : '最新要求 · ' + data.decision.text}</p>}

@@ -63,7 +63,7 @@ function LiveProgress({ job, events, cancel, pending, kind, standard }: { job: R
   const writing = target ? '修订第 ' + target + ' 问及相关材料' : repairing ? '按核验反馈修订' : '起草题目与评分细则';
   const stages = ['核对方案', writing, '验证源码与答案', '独立审核', '生成交付材料'];
   const position = job.action === 'draft'
-    ? ['draft', 'solutions', 'design_tests', 'examples', 'probe', 'reuse_examples', 'reuse_draft'].includes(phase) ? 1 : 0
+    ? ['draft', 'solutions', 'design_tests', 'examples', 'probe', 'recover_probes', 'reuse_examples', 'reuse_draft'].includes(phase) ? 1 : 0
     : phase === 'package' ? 4 : /^(reuse_)?(solve|final|audit[2-5]?)$/.test(phase) ? 3 : 2;
   const automatic = !!job.repair_cycle;
   const checking = job.action === 'validate';
@@ -130,16 +130,23 @@ function TrialRisk({ item, run, disabled }: { item: Detail; run: Submit; disable
   if (!risk || !pair) return null;
   const scores = risk.scores;
   return <section className="studio-recommend studio-risk" aria-label="试考评分风险">
-    <h3>评分风险 · 第 {pair.question.slice(1)} 问</h3>
-    <p>试考已完成。{risk.reason ? '评分服务要求人工复核，请先核对下方说明。' : '自动评分未能按预期区分以下回答，可能影响实际阅卷。'}</p>
-    {!!risk.other_changes?.length && <p>除目标评分点外，第 {risk.other_changes.join('、')} 问还有评分变化。请核对是否重复扣分，以及相同答案的得分是否稳定。</p>}
+    <h3>{risk.target_distinct ? '试考已完成 · 需复核评分' : `评分风险 · 第 ${pair.question.slice(1)} 问`}</h3>
+    <p>{risk.target_distinct ? `第 ${pair.question.slice(1)} 问的目标评分点已区分正确和错误回答。评分服务仍建议人工复核。`
+      : '自动评分未能按预期区分以下回答，可能影响实际阅卷。'}</p>
+    {!!risk.other_changes?.length && <p>第 {risk.other_changes.join('、')} 问还有其他评分变化。请核对相同答案的得分是否稳定，避免重复扣分。</p>}
+    {risk.changes?.map(change => {
+      const marks = item.content.document?.questions[change.question - 1]?.marks;
+      const index = marks?.findIndex(m => `q${change.question}.${m.key}` === change.criterion) ?? -1;
+      return <p key={change.sample + change.criterion}>第 {change.question} 问{index >= 0 ? `第 ${index + 1} 个评分点` : ''} · 原卷 {change.before} 分，{change.sample === 'equivalent' ? '等义卷' : '易错卷'} {change.after} 分</p>;
+    })}
+    {risk.reason && <p>评分模型的说明 · {risk.reason}</p>}
     <dl>{([['reference', '原回答', pair.before], ['equivalent', '等义改写', pair.equivalent],
       ['mistake', '预设错误', pair.mistake]] as const).filter(([key]) => typeof scores[key] === 'number').map(([key, label, value]) =>
       <div key={key}><dt>{label} · {scores[key]} / {risk.maximum} 分</dt>
         <dd dangerouslySetInnerHTML={renderMarkdown(value, true)} /></div>)}</dl>
     <details><summary>查看评分点和审核依据</summary>
       <div dangerouslySetInnerHTML={renderMarkdown(pair.anchor, true)} />
-      <p>{pair.basis}</p>{risk.reason && <p>评分模型的解释 · {risk.reason}</p>}
+      <p>{pair.basis}</p>
     </details>
     <p>可保留第 {item.revision} 版直接入库，阅卷时由考官复核此项。也可以暂不入库，继续交流。</p>
     <label className="studio-consent"><input type="checkbox" checked={ack} disabled={disabled}
@@ -252,8 +259,9 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
   const missing = data.document?.questions.flatMap((q, i) => q.checks?.length === 0 ? [i + 1] : []) ?? [];
   const needsAnswer = (item.proof?.review ?? data.advice)?.verdict === '需考官决定';
   const proposalNeedsScope = proposed && isCode(item.kind) && !data.scope?.writable.length;
+  const sourceIssue = failed && item.job?.error_code === 'SOURCE_INCOMPLETE' ? item.job.source_issue : undefined;
   const editable = !published && !localOnly && !readOnly;
-  const canCompose = editable && !current && !!data.scope && !proposalNeedsScope;
+  const canCompose = editable && !current && !!data.scope && !proposalNeedsScope && !sourceIssue;
   const runnable = canCompose && proposed && item.automatic && !needsAnswer && item.kind === 'repository_understanding' &&
     data.scope?.files.some(p => p.endsWith('.py') && !p.startsWith('tests/'));
   const staticTopics = runnable && item.stage === 'waiting' && !data.document && !resume && !data.decision &&
@@ -383,7 +391,15 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
           <ul>{explanations.map(x => <li key={x.question}>{x.message}</li>)}</ul>
         </details>
       </section>}
-      {!current && failed && !resume && !explanations.length && item.job && <div className={checks.length ? 'studio-checks' : 'studio-problem'} role="alert">
+      {!current && sourceIssue && <section className="studio-recommend" role="alert">
+        <h3>还缺少运行所需的源码</h3>
+        <p>隔离环境没能加载所选 Python 模块，本次已在调用模型前停止。你的要求已保存。</p>
+        <div className="studio-imports">{sourceIssue.files.map(path => <code key={path}>{path}</code>)}</div>
+        {sourceIssue.files.length ? <p>可在已有快照中补选这些文件，核对授权后继续分析。</p> :
+          <p>请核对仓库入口和本地依赖。隔离环境不能联网安装第三方包，也可以导出材料交给本地 Agent。</p>}
+        {editable && <button className="studio-primary" disabled={busy} onClick={revise}>调整源码范围</button>}
+      </section>}
+      {!current && !sourceIssue && failed && !resume && !explanations.length && item.job && <div className={checks.length ? 'studio-checks' : 'studio-problem'} role="alert">
         <strong>{item.job.error_code === 'DISAGREEMENT' && checks.length ?
           retryBlind ? '仅独立推演与实测不符' : '第 ' + targets.join('、') + ' 问需要修订' :
           stepLabel(item.job.step) + (item.job.status === 'cancelled' ? ' · 已暂停' : ' · 未完成')}</strong>
@@ -426,7 +442,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
         <p>下载草稿后交给本地 Agent，沿用本题编号 {item.item_key}。上传成功前可切回。</p>
         <div className="studio-actions"><a href={local} className="studio-primary">本地命题与上传</a>
           {!readOnly && <button disabled={busy} onClick={transfer}>切回在线</button>}</div></section>
-      : editable && !current && !canCompose && <div className="studio-recommend">
+      : editable && !current && !canCompose && !sourceIssue && <div className="studio-recommend">
           <p>{proposalNeedsScope ? '当前编程题仅能保存方案。可补选可编辑的 Python 文件重新确认范围，或导出草稿转交本地 Agent。' : '已有命题目标。选择源码，检查可见文件后开始分析。'}</p>
           <button className="studio-primary" disabled={busy} onClick={revise}>选择源码与范围</button>
         </div>}

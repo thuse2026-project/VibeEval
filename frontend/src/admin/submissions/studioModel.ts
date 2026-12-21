@@ -14,6 +14,8 @@ export type Original = { item_key: string; title: string; kind: string; reposito
 export type Usage = { requests: number; input: number; output: number; cached: number; uncertain: number };
 export type Run = {
   tested_questions?: number[];
+  source_issue?: { files: string[]; reason: 'missing' | 'dependency' };
+  probe_preview?: { question: number; python: string; results: ({value: unknown} | {raised: string})[] }[];
   can_resume?: boolean; question?: number | null; limit_question?: number | null;
   progress?: { sample?: string; sample_index?: string; review_questions?: string };
   repair_cycle?: number; repair_limit?: number;
@@ -104,7 +106,8 @@ export type Proof = {
 export type Detail = Item & {
   explored?: string | null;
   trial_risk?: { hash: string; proof: string; criterion: string; maximum: number;
-    scores: Record<string, number>; reason?: string | null; other_changes?: number[] };
+    scores: Record<string, number>; reason?: string | null; other_changes?: number[];
+    target_distinct?: boolean; changes?: {question: number; sample: string; criterion: string; before: number; after: number}[] };
   automatic?: boolean; draft_count?: number; retain_original_topics?: boolean;
   verified_summary?: string | null;
   discussions?: Discussion[]; requirements?: string[];
@@ -151,6 +154,7 @@ export const steps: Record<string, string> = {
   explanation: '核对答案中的源码引用和中间步骤',
   auto_draft: '按验证反馈修订', auto_validate: '重新验证修订稿',
   queued: '排队中', start: '准备隔离环境', resume: '恢复已记录的进度', plan: '阅读源码，整理方案',
+  source_check: '在隔离环境检查源码能否加载', recover_probes: '用新版沙箱复查已保存的程序',
   preflight: '核对已确认的提纲和源码范围', clarify: '核实方案疑点', preliminary: '独立审核命题方案', draft: '起草题面和评分细则', snapshot: '核对源码，构建工作区',
   design_tests: '设计公开、私有和回归测试', solutions: '准备对照实现',
   controls: '运行基线、部分实现和参考实现', blind: '独立推演源码行为', observe: '执行核验并比对结果',
@@ -198,6 +202,7 @@ const errors: Record<string, string> = {
   MATERIALS: '生成材料中的题面、用例或评分需要核对，可以交给 Agent 修订。',
   REVIEW_REQUIRED: '独立审核凭据不完整，请重新核对本版方案与材料。',
   SOURCE_DIGEST: '本次读取的源码与固定版本不一致，已停止处理。请重新选择并确认源码范围。',
+  SOURCE_INCOMPLETE: '当前源码无法在隔离环境加载，请检查运行所需的文件。',
   PACKAGE: '交付材料没有通过题包检查，请根据反馈修订本版。',
   UNSAFE_OUTPUT: '回复可能含有敏感信息，无法写入。请检查选取的文件和要求。',
   IMAGE_MISMATCH: '固定镜像不可用，请联系平台恢复对应版本。', RUNTIME: '隔离运行环境暂不可用，请稍后重试。',

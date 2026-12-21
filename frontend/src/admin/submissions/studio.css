@@ -123,6 +123,14 @@
 .studio-empty-source { color:var(--muted); padding-top:4px; }
 .studio-info { display:grid; gap:5px; font-size:var(--text-13); }
 .studio-info code { color:var(--accent); }
+.studio-imports { display:grid; justify-items:start; gap:6px; margin-block:10px; }
+.studio-imports code { overflow-wrap:anywhere; white-space:normal; text-align:left; }
+.studio-imports button { max-width:100%; }
+.studio-measures { margin-bottom:20px; padding-bottom:14px; border-bottom:1px solid var(--hairline); }
+.studio-measures p { color:var(--muted); margin:5px 0 10px; }
+.studio-measures summary { cursor:pointer; color:var(--accent); padding:5px 0; }
+.studio-measures pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:12px; background:var(--surface); }
+.studio-measures li { margin:4px 0 4px 20px; overflow-wrap:anywhere; }
 .studio-info small,.studio-info span { color:var(--muted); }
 .studio-switch { display:flex; gap:6px clamp(12px,2vw,28px); flex-wrap:wrap; border-bottom:1px solid var(--hairline); }
 .studio-column > .studio-switch { margin-top:-8px; }

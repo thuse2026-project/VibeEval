@@ -22,11 +22,11 @@ const hints: Record<string, string> = {
 const tabs = { github: 'GitHub', upload: '上传源码 ZIP', saved: '已有快照' };
 type Mode = keyof typeof tabs;
 
-type Assessment = { level: 'supported' | 'needs_input' | 'draft'; notes: string[] };
-const conclusions = { supported: '可准备考试材料', needs_input: '还需核对运行条件', draft: '当前仅可分析与保存方案' };
+type Assessment = { level: 'supported' | 'needs_input' | 'draft'; notes: string[]; suggested_files?: string[] };
+const conclusions = { supported: '文件检查完成', needs_input: '还需核对运行条件', draft: '当前仅可分析与保存方案' };
 
-function Preflight({ task, source, selection, expire }: {
-  task: string; source: string; selection: string; expire: () => void;
+function Preflight({ task, source, selection, expire, add, busy }: {
+  task: string; source: string; selection: string; expire: () => void; add: (files: string[]) => void; busy: boolean;
 }) {
   const [result, setResult] = useState<Assessment>();
   const [error, setError] = useState('');
@@ -44,11 +44,19 @@ function Preflight({ task, source, selection, expire }: {
     return () => { live = false; window.clearTimeout(timer); };
   }, [task, source, selection, expire]);
 
+  const suggestions = result?.suggested_files ?? [];
   return <div role="status" className={error || (result && result.level !== 'supported') ? 'studio-problem' : 'studio-info'}>
     <strong>环境预检 · {error ? '暂时无法判断' : result ? conclusions[result.level] : '正在检查所选文件…'}</strong>
     {error && <p>{error}</p>}
+    {!!suggestions.length && <div className="studio-imports">
+      <p>所选源码还引用了以下文件。若要实测这些功能，建议先补选并核对授权。</p>
+      {suggestions.map(path => <button type="button" className="studio-text" disabled={busy}
+        key={path} onClick={() => add([path])}>＋ 补选 <code>{path}</code></button>)}
+      {suggestions.length > 1 && <button type="button" className="studio-accent" disabled={busy}
+        onClick={() => add(suggestions)}>补选以上 {suggestions.length} 个文件</button>}
+    </div>}
     {result?.notes.map(note => <p key={note}>{note}</p>)}
-    <small>此处只检查文件和依赖线索，不调用模型或运行代码。是否可组卷还要通过验证和试考。</small>
+    <small>此处只检查文件。授权后，平台会在隔离环境核对 Python 运行条件。</small>
   </div>;
 }
 
@@ -179,7 +187,7 @@ export default function StudioSetup({ task, inputId, detail, original, sources, 
     <div className="studio-row">
       <div><h2>{detail ? '调整命题范围' : original ? '补齐考试材料' : '添加题目'}</h2>
         <p>{original ? '从已上传的原题生成新题号，保留原件。' :
-          detail ? '修改范围会保留历史版本，重新进行方案确认和验证。' : '从一个想法开始。选好源码后，Agent 会阅读仓库，和你一起确定考点。'}</p>
+          detail ? '保留历史版本。只在原快照补选文件时，会沿用你的命题要求，重新确认方案和验证。' : '从一个想法开始。选好源码后，Agent 会阅读仓库，和你一起确定考点。'}</p>
       </div>
       {cancel && <button type="button" disabled={busy} onClick={() => { input.clear(); cancel(); }}>取消</button>}
     </div>
@@ -287,7 +295,8 @@ export default function StudioSetup({ task, inputId, detail, original, sources, 
           <button disabled={busy || !fix.trim()} onClick={() => void fetchSource(true)}>读取修复对照</button>
         </div>}
       </div>}
-      {!!selected.length && <Preflight key={source.id + selection} task={task} source={source.id} selection={selection} expire={expire} />}
+      {!!selected.length && <Preflight key={source.id + selection} task={task} source={source.id} selection={selection} expire={expire}
+        busy={busy} add={paths => select([...new Set([...selected, ...paths])])} />}
       <label className="studio-consent"><input type="checkbox" disabled={busy || !selected.length} checked={consent} onChange={e => setConsent(e.target.checked)} />
         <span>我有权使用这些材料，已检查可见范围，同意将所选文件{original && '、原题私有材料'}和命题内容交给服务器上的 OpenCode 与 DeepSeek 处理。<small>选中的源码会对考生开放，避免选入参考实现、答案或私有测试。</small></span>
       </label>
