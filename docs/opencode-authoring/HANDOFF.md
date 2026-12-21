@@ -2,10 +2,18 @@
 
 ## 从这里接续
 
-- 工作树为 `C:\Users\Virne\.codex\worktrees\opencode-authoring\AI Coding 平台`，分支为 `codex/opencode-authoring`。不要在原始项目目录、main 或 `examiner-paper` 工作树上开发。经用户授权，已推送[同名分支](https://github.com/thuse2026-project/VibeEval/tree/codex/opencode-authoring)并创建独立草稿 [PR #20](https://github.com/thuse2026-project/VibeEval/pull/20)。未合并，未修改共享部署。
+- 工作树为 `C:\Users\Virne\.codex\worktrees\opencode-authoring\AI Coding 平台`，分支为 `codex/opencode-authoring`。不要在原始项目目录、main 或 `examiner-paper` 工作树上开发。上一轮经用户授权，已推送[同名分支](https://github.com/thuse2026-project/VibeEval/tree/codex/opencode-authoring)并创建独立草稿 [PR #20](https://github.com/thuse2026-project/VibeEval/pull/20)。本轮在 99b16a4 之后只做本地提交。未推送、修改 PR、合并或更改共享部署。
 - 创建前和结束前均核对了 [PR #19](https://github.com/thuse2026-project/VibeEval/pull/19) 的 `refs/pull/19/head`，为 `e582de584718c9131ba5cd2be46edd3101c11c89`。核对后如有更新，先评估差异，保留本分支提交和本地验证材料。PR #19 创建分支时的源分支为 `codex/dynamic-paper-integration`。
 - [设计方案](design.md) 是已讨论的产品与技术方向，尤其看第 4、5、6、8 节。最新状态见下方接续点，第三轮记录及更早的运行环境信息仅作历史参考。原命题 Skill 五文件保持原样。提交 `cb84d6f` 为测试探针，`bec45d6` 为独立的动态探索页修正。
 - 考官首页已落地。保留下载 Skill、复制任务、上传 ZIP 和修订。命题与考试中考生使用的 Agent 分开。所有“考官确认”实测均为本机隔离测试身份操作。
+
+## 本轮开发 · 2026-12-21 20:54 北京时间 · 多模型与参考费用验收完成
+
+- [本机体验](http://127.0.0.1:55884/admin/r2/authoring)已更新。看[模型能力与计价](model-pricing.md)和[实际验收](model-acceptance-2026-12-21.md)。默认 Flash 关闭思考。Pro 适合复杂边界，Helium 适合长材料及多步工具，使用前按题确认第三方处理范围。历史与后续模型设置分开，独立审核另开会话。试考沿用平台评分模型。
+- 当前只给出一个参考金额，含一次 10% 演示加价。1 美元折 7 元，单价、汇率、加价和日历均可配置。已知总输入输出而缓存不详时按较高输入单价保守估算。没有足够依据的旧调用待核对。平台不收费，真实请求仍消耗上游额度。两题验收为 ¥1.5239，只有第一题走完全程。
+- 后端 1,049 项全部通过，行覆盖率 85.4%，同时开启隔离数据库、四种题型试考、工作区和 gVisor。前端 16 项单元、85 项浏览器测试通过，另 3 项真实考试用例本轮单独跑通。Ruff、Black、前端 lint、生产构建、迁移检查及 Git 差异检查通过。现有 workspace 包仍有体积提醒。原 Skill 五文件未改。共享服务器未验证。
+- 本机专用凭据已按要求保存在 Windows 当前用户的凭据管理器，未写入仓库，勿清理。55882 为原 DeepSeek 中继，55885 为本机专用 Helium 中继，55883 / 55884 为本轮 API 与前端。原 55904 服务保留。临时测试中继和 55912 至 55914、55922 至 55924 均已关闭。WSL 进程需保持运行。若重启，先检查本机端口、数据库、在途任务和被忽略的 runtime/phase0/next/round4/rates10 本机启动材料。不要依据旧命令覆盖原体验数据。
+- 本轮联调到此结束，授权不自动延续。要扩大候选时先核实工具协议、缓存写入与长上下文溢价和发送授权。正式收费前需核对供应商实际账单、定价与汇率政策。不得自行推送、修改 PR、合并或操作共享部署。
 
 ## 本轮开发 · 2026-12-21 20:50 北京时间 · 迟到用量与调价验证
 
