@@ -1,5 +1,6 @@
 """Server-side authoring supervisor. No model credentials on the web tier."""
 
+import logging
 import os
 import re
 from contextlib import ExitStack, contextmanager
@@ -38,7 +39,7 @@ class Settings:
     docker_url: str
     cli: str
     base: str
-    llm: LLMSettings
+    llm: LLMSettings | None
     budget: jobs.Budget
     timeout: int = 600
     audit_model: str = MODEL
@@ -55,9 +56,16 @@ def model_settings(model=MODEL):
         raise RunError("MODEL_CONFIGURATION")
     url = os.environ.get(prefix + "BASE_URL", default).rstrip("/")
     token = os.environ.get(prefix + "API_KEY", "").strip()
-    endpoint = urlsplit(url)
+    try:
+        endpoint = urlsplit(url)
+        port = endpoint.port
+    except ValueError:
+        raise RunError("MODEL_CONFIGURATION") from None
     if (
         not endpoint.hostname
+        or port == 0
+        or any(c.isspace() for c in url)
+        or endpoint.path.endswith(("/models", "/chat/completions"))
         or endpoint.username
         or endpoint.password
         or endpoint.query
@@ -77,11 +85,26 @@ def model_settings(model=MODEL):
     return LLMSettings(url, token, model, 120, 8192)
 
 
+def provider_settings():
+    """Isolate a broken provider. Never silently reroute a selected model."""
+    enabled = {catalog.CAPABILITIES[m].provider for m in catalog.allowed()}
+    routes = {}
+    for provider, model in (("deepseek", MODEL), ("aihubmix", catalog.HELIUM)):
+        if provider in enabled:
+            try:
+                routes[provider] = model_settings(model)
+            except RunError:
+                logging.warning("Authoring provider unavailable: %s", provider)
+    if not routes:
+        raise RunError("MODEL_CONFIGURATION")
+    return routes.get("deepseek"), routes.get("aihubmix")
+
+
 @contextmanager
 def configured():
     if not records.enabled():
         raise RunError("DISABLED")
-    llm = model_settings()
+    llm, helium = provider_settings()
     audit_model = os.getenv("VIBEEVAL_AUTHORING_AUDIT_MODEL", MODEL)
     effort = os.getenv("VIBEEVAL_AUTHORING_REASONING_EFFORT", "none")
     if audit_model not in (MODEL, catalog.PRO) or not catalog.supported(
@@ -115,11 +138,7 @@ def configured():
             base,
             llm,
             budget,
-            helium=(
-                model_settings(catalog.HELIUM)
-                if catalog.HELIUM in catalog.allowed()
-                else None
-            ),
+            helium=helium,
             audit_model=audit_model,
             effort=effort,
         )

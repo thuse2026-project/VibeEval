@@ -731,9 +731,7 @@ class Agent:
     def turn(self, step, role, prompt, *, format_only=False, inline=False):
         lease = self.lease
         model = self.model_for(role)
-        if model not in catalog.allowed() or not catalog.supported(
-            model, self.effort, legacy=not self.profile
-        ):
+        if not catalog.selectable(model, self.effort, legacy=not self.profile):
             raise RunError("MODEL_CONFIGURATION")
         request = digest(prompt)
         trace = self.journal.setdefault(

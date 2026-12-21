@@ -4,6 +4,7 @@ Only adapters implemented and tested here may be enabled by an operator.
 Routes and credentials are resolved separately on the worker.
 """
 
+import json
 import os
 from dataclasses import dataclass
 
@@ -76,10 +77,38 @@ def supported(model, effort, *, legacy=False):
     )
 
 
+def offerings():
+    """Only narrow adapter capabilities. Keep policy out of sealed proof checks."""
+    configured = os.getenv("VIBEEVAL_AUTHORING_MODELS", f"{FLASH},{PRO}")
+    enabled = {model.strip() for model in configured.split(",")}
+    try:
+        limits = json.loads(os.getenv("VIBEEVAL_AUTHORING_EFFORTS", "{}"))
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(limits, dict) or limits.keys() - CAPABILITIES.keys():
+        return {}
+    result = {}
+    for model, spec in CAPABILITIES.items():
+        if model not in enabled:
+            continue
+        efforts = spec.efforts
+        if model in limits:
+            if not isinstance(limits[model], list):
+                continue
+            efforts = tuple(e for e in efforts if e in limits[model])
+        if efforts:
+            result[model] = efforts
+    return result
+
+
 def allowed():
-    """Narrow the allowlist, never add an unimplemented model or effort."""
-    configured = os.getenv("VIBEEVAL_AUTHORING_MODELS", f"{FLASH},{PRO}").split(",")
-    return tuple(key for key in CAPABILITIES if key in {m.strip() for m in configured})
+    return tuple(offerings())
+
+
+def selectable(model, effort, *, legacy=False):
+    if legacy and model in (FLASH, PRO) and effort == "medium":
+        effort = "high"
+    return effort in offerings().get(model, ())
 
 
 def default_profile():
@@ -97,13 +126,11 @@ def default_profile():
 
 
 def permitted(profile):
-    models = allowed()
+    models = offerings()
     author, reviewer, effort = (profile[k] for k in ("model", "audit_model", "effort"))
     return (
-        author in models
-        and reviewer in models
-        and supported(author, effort)
-        and supported(reviewer, effort)
+        effort in models.get(author, ())
+        and effort in models.get(reviewer, ())
         and CAPABILITIES[author].provider == CAPABILITIES[reviewer].provider
     )
 

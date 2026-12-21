@@ -27,6 +27,70 @@ COUNTERS = dict(prompt_tokens=100, completion_tokens=30, prompt_cache_hit_tokens
 
 
 class ModelAdapters(unittest.TestCase):
+    def test_operator_can_only_narrow_efforts_and_cannot_rewrite_old_proofs(self):
+        restrictions = {
+            FLASH: ["none", "low", "minimal"],
+            PRO: ["low"],
+            HELIUM: ["high", "none"],
+        }
+        with patch.dict(
+            os.environ,
+            {
+                "VIBEEVAL_AUTHORING_MODELS": ",".join((FLASH, PRO, HELIUM)),
+                "VIBEEVAL_AUTHORING_EFFORTS": json.dumps(restrictions),
+            },
+        ):
+            options = pricing.menu()["options"]
+            self.assertEqual([o["model"] for o in options], [FLASH, PRO])
+            self.assertEqual([e["id"] for e in options[0]["efforts"]], ["none", "low"])
+            self.assertEqual(options[1]["default_effort"], "low")
+            self.assertFalse(catalog.selectable(PRO, "medium", legacy=True))
+            self.assertFalse(
+                catalog.permitted(dict(model=PRO, audit_model=PRO, effort="high"))
+            )
+            self.assertTrue(catalog.supported(PRO, "high"))
+            self.assertTrue(
+                catalog.permitted(dict(model=PRO, audit_model=FLASH, effort="low"))
+            )
+            for invalid in ("broken", "[]", '{"typo":["low"]}'):
+                os.environ["VIBEEVAL_AUTHORING_EFFORTS"] = invalid
+                self.assertEqual(pricing.menu()["options"], [])
+
+    def test_broken_provider_does_not_disable_a_healthy_one_or_borrow_its_key(self):
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "VIBEEVAL_AUTHORING_MODELS": ",".join((FLASH, HELIUM)),
+                    "VIBEEVAL_AUTHORING_LLM_API_KEY": "author",
+                    "VIBEEVAL_AUTHORING_AIHUBMIX_API_KEY": "channel",
+                },
+                clear=True,
+            ),
+            self.assertLogs(level="WARNING") as log,
+        ):
+            for url in (
+                "https://[bad",
+                "https://base:bad",
+                "https://base/v1/models",
+                "https://base:0",
+                "https://a b",
+            ):
+                os.environ["VIBEEVAL_AUTHORING_AIHUBMIX_BASE_URL"] = url
+                normal, other = worker.provider_settings()
+                self.assertEqual(normal.model, FLASH)
+                self.assertIsNone(other)
+            del os.environ["VIBEEVAL_AUTHORING_AIHUBMIX_BASE_URL"]
+            del os.environ["VIBEEVAL_AUTHORING_LLM_API_KEY"]
+            normal, other = worker.provider_settings()
+            self.assertIsNone(normal)
+            self.assertEqual(other.model, HELIUM)
+            del os.environ["VIBEEVAL_AUTHORING_AIHUBMIX_API_KEY"]
+            with self.assertRaisesRegex(opencode.RunError, "MODEL_CONFIGURATION"):
+                worker.provider_settings()
+            self.assertNotIn("channel", str(log.output))
+            self.assertNotIn("https", str(log.output))
+
     def test_caps_and_upstream_parameter_matrix(self):
         for model, spec in catalog.CAPABILITIES.items():
             for effort in [
@@ -391,7 +455,13 @@ class ModelChoiceTests(unittest.TestCase):
         self.assertEqual(self.task()["fees"]["total"]["pending"], 1)
         self.assertEqual(self.task()["fees"]["total"]["amounts"], {})
         self.client.post(self.q + "/runs/" + first.id + "/cancel").raise_for_status()
-        self.assertEqual(self.task()["fees"]["total"]["unknown"], 1)
+        held = self.task()["fees"]["total"]
+        self.assertEqual(held["unknown"], 1)
+        self.assertEqual(
+            (held["unresolved_input"], held["unresolved_output"]), (2000, 8192)
+        )
+        self.assertEqual((held["reserved_input"], held["reserved_output"]), (0, 0))
+        self.assertFalse(held["amounts"])
         first.meter(COUNTERS, call_id=call)
         first.meter(COUNTERS, call_id=call)
         with self.assertRaises(opencode.RunError):
@@ -400,6 +470,9 @@ class ModelChoiceTests(unittest.TestCase):
             first.save(result=True)
         priced = self.task()["fees"]["total"]
         self.assertEqual((priced["requests"], priced["priced"]), (1, 1))
+        self.assertEqual(
+            (priced["unresolved_input"], priced["unresolved_output"]), (0, 0)
+        )
         with patch.object(pricing, "rates", return_value=None):
             self.assertEqual(priced, self.task()["fees"]["total"])
         added = (
