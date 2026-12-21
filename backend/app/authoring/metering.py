@@ -1,0 +1,237 @@
+"""Usage receipts and read-only statements for a task or a single question.
+
+A receipt belongs to a network attempt, not an event, a publication proof
+or an OpenCode turn. Sealed legacy trial reports are only read as a fallback.
+"""
+
+from collections import defaultdict
+from decimal import Decimal, localcontext
+
+from app.authoring import catalog, pricing
+from app.exam_flow.types import digest
+
+
+def _count(value):
+    return value if type(value) is int and 0 <= value < 2**53 else None
+
+
+def normalize(raw):
+    """Whitelist counters. Never persist a vendor payload, content or thought.
+
+    Both supported Chat Completions routes include cached reads in prompt
+    tokens and reasoning in completion tokens. Native Gemini usageMetadata
+    instead reports visible candidates and thoughts separately.
+    """
+    if not isinstance(raw, dict):
+        return {}
+
+    def number(*paths):
+        values = set()
+        for path in paths:
+            value = raw
+            for key in path.split("."):
+                value = value.get(key) if isinstance(value, dict) else None
+            if value is not None:
+                values.add(_count(value))
+        return values.pop() if len(values) == 1 else None
+
+    incoming = number("prompt_tokens", "input_tokens", "promptTokenCount")
+    cached = number(
+        "prompt_cache_hit_tokens",
+        "prompt_tokens_details.cached_tokens",
+        "input_tokens_details.cached_tokens",
+        "cachedContentTokenCount",
+    )
+    miss = number("prompt_cache_miss_tokens")
+    reasoning = number(
+        "completion_tokens_details.reasoning_tokens",
+        "output_tokens_details.reasoning_tokens",
+        "reasoning_tokens",
+        "thoughtsTokenCount",
+    )
+    outgoing = number("completion_tokens", "output_tokens")
+    total = number("total_tokens", "totalTokenCount")
+    if "candidatesTokenCount" in raw:
+        candidates = number("candidatesTokenCount")
+        if candidates is not None and (
+            reasoning is not None
+            or (incoming is not None and total == incoming + candidates)
+        ):
+            outgoing = candidates + (reasoning or 0)
+    if incoming is not None:
+        if cached is None and miss is not None and 0 <= miss <= incoming:
+            cached = incoming - miss
+        if cached is not None and (
+            cached > incoming or (miss is not None and cached + miss != incoming)
+        ):
+            cached = None
+        miss = incoming - cached if cached is not None else None
+    if outgoing is not None and (
+        (reasoning is not None and reasoning > outgoing)
+        or (incoming is not None and total is not None and incoming + outgoing != total)
+    ):
+        outgoing = None
+    counters = dict(
+        prompt_tokens=incoming,
+        completion_tokens=outgoing,
+        prompt_cache_hit_tokens=cached,
+        prompt_cache_miss_tokens=miss,
+        reasoning_tokens=reasoning,
+    )
+    return {k: v for k, v in counters.items() if v is not None}
+
+
+PHASES = {
+    "plan": "需求沟通",
+    "draft": "起草",
+    "verify": "验证",
+    "review": "独立审核",
+    "revise": "修订",
+    "discuss": "出稿后交流",
+    "trial": "隔离试考 · 答卷评分",
+    "process": "隔离试考 · 过程评分",
+    "other": "其他",
+}
+
+
+def stage(action, step, checkpoint):
+    role = (step or "").partition("_repair")[0]
+    if role in ("preliminary", "final", "reconcile") or role.startswith("audit"):
+        return "review"
+    if action == "validate" or role in ("solve", "blind"):
+        return "verify"
+    if action == "draft" and (
+        checkpoint.get("question")
+        or checkpoint.get("questions")
+        or checkpoint.get("continue_review")
+        or checkpoint.get("feedback_for_revision")
+        or (checkpoint.get("cycle") or 0) > 1
+        or checkpoint.get("revising")
+    ):
+        return "revise"
+    return action if action in PHASES else "other"
+
+
+def calls_for(jobs):
+    """Reconnect legacy trial attempts by submission, across resume/approval copies."""
+    seen, trials = set(), {}
+    for job in jobs:
+        for index, call in enumerate(job.calls):
+            key = call.get("id") or (job.id, index)
+            if key in seen:
+                continue
+            seen.add(key)
+            row = dict(call, item=job.item_key, revision=job.revision)
+            if not row.get("phase"):
+                row["phase"] = stage(job.action, call.get("role"), {})
+            if row.get("submission"):
+                trials[(job.item_key, row["submission"])] = None
+            if "closed_at" not in row and not row.get("actual"):
+                row["pending"] = job.status == "running" and job.attempts == row.get(
+                    "attempt"
+                )
+            yield row
+        if job.action == "release":
+            saved = job.checkpoint
+            for report in saved.get("trials") or []:
+                sid = report.get("submission_id") or report.get("receipt")
+                if sid:
+                    trials.setdefault((job.item_key, sid), (job.revision, report))
+    for (item, _), data in trials.items():
+        if data is None:
+            continue
+        revision, report = data
+        for attempt in report.get("attempts") or []:
+            yield dict(
+                item=item,
+                revision=revision,
+                phase="trial",
+                actual=normalize(attempt),
+                legacy=True,
+            )
+        if report.get("process") is not None:
+            # This proves a score existed, but no number of HTTP attempts.
+            yield dict(item=item, revision=revision, phase="process", legacy_gap=True)
+
+
+def summary(rows):
+    totals = defaultdict(Decimal)
+    counters = dict(
+        requests=0,
+        input=0,
+        output=0,
+        cached=0,
+        reasoning=0,
+        missing_cache=0,
+        missing_reasoning=0,
+        pending=0,
+        unknown=0,
+        unpriced=0,
+        priced=0,
+        gaps=0,
+        reserved_input=0,
+        reserved_output=0,
+    )
+    with localcontext() as ctx:
+        ctx.prec = 64
+        for row in rows:
+            if row.get("legacy_gap"):
+                counters["gaps"] += 1
+                continue
+            counters["requests"] += 1
+            used = row.get("actual") or {}
+            counters["input"] += used.get("prompt_tokens", 0)
+            counters["output"] += used.get("completion_tokens", 0)
+            counters["cached"] += used.get("prompt_cache_hit_tokens", 0)
+            counters["reasoning"] += used.get("reasoning_tokens", 0)
+            if row.get("pending"):
+                counters["pending"] += 1
+                counters["reserved_input"] += row.get("prompt_tokens", 0)
+                counters["reserved_output"] += row.get("completion_tokens", 0)
+                continue
+            if "prompt_cache_hit_tokens" not in used:
+                counters["missing_cache"] += 1
+            if "reasoning_tokens" not in used and row.get("effort") != "none":
+                counters["missing_reasoning"] += 1
+            _, fee = pricing.costs(row)
+            if fee is not None:
+                totals[row["rate"]["currency"]] += fee
+                counters["priced"] += 1
+            elif not (row.get("rate") or {}).get("platform") and used:
+                counters["unpriced"] += 1
+            else:
+                counters["unknown"] += 1
+    return dict(
+        **counters,
+        amounts={k: pricing.decimal_text(v) for k, v in sorted(totals.items())},
+    )
+
+
+def statement(jobs):
+    rows = list(calls_for(jobs))
+    per_item, groups = defaultdict(list), defaultdict(list)
+    for row in rows:
+        per_item[row["item"]].append(row)
+        rate = pricing.public_rate(row.get("rate"))
+        model, effort = row.get("model"), row.get("effort")
+        key = (row["item"], row["phase"], model, effort, digest(rate))
+        groups[key].append(row)
+    details = []
+    for (item, phase, model, effort, _), group in groups.items():
+        details.append(
+            dict(
+                item=item,
+                phase=phase,
+                label=PHASES[phase],
+                model=catalog.NAMES.get(model, "未记录型号"),
+                effort=catalog.EFFORT_NAMES.get(effort),
+                rate=pricing.public_rate(group[0].get("rate")),
+                **summary(group),
+            )
+        )
+    details.sort(key=lambda d: (d["item"], list(PHASES).index(d["phase"]), d["model"]))
+    return dict(
+        total=summary(rows),
+        items={k: summary(v) for k, v in per_item.items()},
+        details=details,
+    )
