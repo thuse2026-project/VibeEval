@@ -404,8 +404,8 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
       </div>}
       {!current && !resume && notes.length > 0 && <div className="studio-recommend">
         {chat && repair && !needsAnswer ? <>
-          <strong>{item.pending_review ? '修订前的核对中断了' : `审核发现 ${notes.length} 处需要核对`}</strong>
-          <p>{extend ? `第 ${extend} 问有待核实的内容，超出了上次允许修改的范围。确认后只处理这些小问的审核意见，其他小问保持原样。也可以先和 Agent 讨论。` : item.pending_review
+          <strong>{item.pending_review?.measured_conflict ? '材料与固定源码的运行结果不一致' : item.pending_review ? '修订前的核对中断了' : `审核发现 ${notes.length} 处需要核对`}</strong>
+          <p>{item.pending_review?.measured_conflict ? '原稿和实测记录已保留。继续后会核对有冲突的小问、修订材料并重新审核。' : extend ? `第 ${extend} 问有待核实的内容，超出了上次允许修改的范围。确认后只处理这些小问的审核意见，其他小问保持原样。也可以先和 Agent 讨论。` : item.pending_review
             ? `正文没有改动。第 ${item.pending_review.revision} 版的审核意见已保留，继续后会先核对现稿，再修订并复验。`
             : '草稿已保留。可让 Agent 按原要求修订，也可以先交流，再决定怎么改。'}</p>
           <details onToggle={revealDetails}><summary>查看审核意见</summary><ul>{notes.map((s, i) => <li key={i}>{s}</li>)}</ul></details>
@@ -437,10 +437,10 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
           {item.proof.trial_preview ? <p>已完成隔离试考，尚未入库。确认时将复核并沿用本版试考回执。</p> : <p>{item.proof.verification?.profile === 'standard' ? '将用参考答案和一份关键事实写错的答卷隔离试考。' : item.proof.verification?.contrast ? '将用五份答卷隔离试考，检查评分能否识别等义改写和关键误解。' : '确认后先隔离试考，用真实评分服务检查示例答卷。'}全部通过后将这一版写入私有题库。</p>}
           <label className="studio-consent">
             <input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />
-            <span>我已核对当前题面、源码、权限和私有评分材料。<small>验证凭据 {short(item.proof.hash)}</small></span>
+            <span>{item.proof.trial_preview_hash ? '我已核对题目和评分差异，接受本次试考风险。' : '我已核对当前题面、源码、权限和私有评分材料。'}<small>验证凭据 {short(item.proof.hash)}</small></span>
           </label>
           <button className="studio-primary" disabled={busy || !confirmed} onClick={() => void run({
-            action: 'release', proof_hash: item.proof!.hash, confirm: true,
+            action: 'release', proof_hash: item.proof!.hash, confirm: true, trial_preview_hash: item.proof!.trial_preview_hash,
           })}><WorkspaceIcon name="check" />{item.proof.trial_preview ? '确认入库' : '确认试考并入库'}</button>
           {item.proof.verification?.profile && !item.proof.trial_preview && <button className="studio-text" disabled={busy} onClick={() => void run({
             action: 'release', proof_hash: item.proof!.hash, trial_only: true,

@@ -935,22 +935,26 @@ class Agent:
             trace = self.turn(key, role, request, **options)
             tools.extend(trace["tools"])
             try:
-                row = prompts.parse(
-                    trace["result"],
-                    reconciliation=step == "reconcile",
-                    drafting=step == "draft" and not parts and not read_only,
-                    reviewing=audit_role(role)
-                    or step in ("preliminary", "clarify", "solve", "final"),
-                    question_titles=(
-                        [
-                            q["title"]
-                            for q in (self.inputs.data.get("document") or {}).get(
-                                "questions", []
-                            )
-                        ]
-                        if step == "draft"
-                        else None
-                    ),
+                row = (
+                    probe_tool.parse(trace["result"])
+                    if experiment
+                    else prompts.parse(
+                        trace["result"],
+                        reconciliation=step == "reconcile",
+                        drafting=step == "draft" and not parts and not read_only,
+                        reviewing=audit_role(role)
+                        or step in ("preliminary", "clarify", "solve", "final"),
+                        question_titles=(
+                            [
+                                q["title"]
+                                for q in (self.inputs.data.get("document") or {}).get(
+                                    "questions", []
+                                )
+                            ]
+                            if step == "draft"
+                            else None
+                        ),
+                    )
                 )
                 if read_only:
                     if (

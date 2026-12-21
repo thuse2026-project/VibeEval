@@ -114,6 +114,13 @@ def release(lease, cfg, material):
             if preview or previous_trial.creator != job.creator:
                 raise RunError("STALE_APPROVAL")
             cached = previous_trial.checkpoint["trial_result"]
+            if certificate.score_warning(cached["receipt"]) and (
+                job.checkpoint.get("trial_preview_hash")
+                != previous_trial.checkpoint["preview_hash"]
+            ):
+                raise RunError("STALE_APPROVAL")
+        elif job.checkpoint.get("trial_preview_hash"):
+            raise RunError("STALE_APPROVAL")
         if decision:
             previous = db.get(AuthoringRun, decision["source"])
             trials = previous.checkpoint["trials"]
@@ -196,16 +203,23 @@ def release(lease, cfg, material):
         )
     ):
         raise RunError("CHECKPOINT_MISMATCH")
-    if preview:
+    # Prior consent cannot cover a newly observed inversion. Preserve the
+    # original request and seal, then require a preview-bound decision.
+    requires_decision = bool(
+        not cached and not decision and certificate.score_warning(result["receipt"])
+    )
+    if preview or requires_decision:
         with lease.transaction() as (db, job, draft):
             if (
-                not job.checkpoint.get("trial_only")
-                or job.checkpoint.get("confirmed_at")
+                bool(job.checkpoint.get("trial_only")) != preview
+                or bool(job.checkpoint.get("confirmed_at")) == preview
                 or approval(db, draft, job).evidence_hash != evidence_hash
                 or job.checkpoint.get("trial_result") != result
             ):
                 raise RunError("STALE_APPROVAL")
             job.checkpoint = {**job.checkpoint, "preview_hash": digest(result)}
+            if requires_decision:
+                job.checkpoint = {**job.checkpoint, "confirm_after_trial": True}
             lease.complete(db, job)
         return
     lease.step("publication")

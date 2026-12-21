@@ -395,6 +395,13 @@ def verify_behavior(agent, compiled, files, *, prior=None):
     except ValueError:
         raise RunError("RUNTIME") from None
     lease.save(observations=report)
+    from app.authoring import observed_claims
+
+    mismatch = observed_claims.conflicts(doc.model_dump(mode="json"), report)
+    if not wrong and mismatch:
+        lease.step("explanation")
+        lease.save(explanation_conflicts=mismatch)
+        raise Rejected("MATERIALS", "\n".join(mismatch.values())[:1600])
     if wrong:
         repeat_checks(agent, compiled, files, wrong, report)
         lease.save(before_blind=True)

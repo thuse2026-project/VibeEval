@@ -19,6 +19,14 @@ def prepare(material, step, request, *, legacy=False):
     if not legacy and (
         data.get("probe_protocol") == "python-v2"
         or step in ("examples", "draft", "plan")
+        or (
+            step == "final"
+            and any(
+                case.get("protocol") == "python-v2"
+                for q in (data.get("document") or {}).get("questions", [])
+                for case in q.get("checks", [])
+            )
+        )
     ):
         max_size = 2 * MAX_SOURCE
     if step == "final" and not (data.get("proposal") or {}).get("outline"):

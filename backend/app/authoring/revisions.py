@@ -100,7 +100,61 @@ def required_examples(data, draft, targets):
     return replace
 
 
-def request(data, feedback, question):
+def has_fixed_evidence(agent, feedback, review):
+    """A proven mismatch in prose is not a reason to change the experiment."""
+    from app.authoring import observed_claims
+
+    data = agent.inputs.data
+    prior = data.get("preparation")
+    if (
+        not review
+        or feedback.get("stage") != "explanation"
+        or not prior
+        or prior.get("repeat")
+        or any(v.get("required") for v in review.values())
+        or not set(review) <= prior["cases"].keys()
+        or not examples.matches(prior, Draft.model_validate(data["document"]), agent)
+    ):
+        return False
+    verified = observed_claims.proposal_conflicts(data["document"], prior)
+    return all(
+        k in verified and verified[k] == feedback.get("conflicts", {}).get(k)
+        for k in review
+    )
+
+
+def repair_probes(data, feedback, question):
+    """Only behavioral issues in editable executable questions need a tool turn."""
+    decision = data.get("decision") or {}
+    if (
+        decision.get("marks_only")
+        or decision.get("retain_examples")
+        or feedback.get("stage") in ("permissions", "trial")
+    ):
+        return {}
+    doc = data["document"]
+    targets = review_targets(doc, feedback, question)
+    required = required_examples(data, Draft.model_validate(doc), targets)
+    allowed = decision.get("review_scope") or prompts.required_checks(data)
+    observations = feedback.get("measured") or {}
+    review = {}
+    for i, part in enumerate(doc["questions"], 1):
+        key = f"q{i}"
+        if i not in allowed or key not in targets or not part["checks"]:
+            continue
+        if not any(c.get("protocol") == "python-v2" for c in part["checks"]):
+            continue
+        review[key] = dict(
+            body=part["body"],
+            programs=[c["python"] for c in part["checks"] if "python" in c],
+            measured=observations.get(key, {}),
+            concerns=targets[key],
+            required=required.get(key),
+        )
+    return review
+
+
+def request(data, feedback, question, *, prepared=None):
     current = editable_document(data, question)
     # Keep the read-only display out of the editable representation. The
     # editor receives the same Python expressions as the independent reader.
@@ -141,6 +195,23 @@ def request(data, feedback, question):
     replace = required_examples(data, draft, packet["required_updates"])
     if replace:
         packet["replace_examples"] = replace
+    if prepared:
+        packet["verified_examples"] = examples.packet(prepared)
+        packet["changed_programs"] = [
+            key
+            for key, cases in prepared["cases"].items()
+            if cases != data["document"]["questions"][int(key[1:]) - 1]["checks"]
+        ]
+        # Do not send old outputs alongside the newly selected inputs.
+        packet["feedback"] = {
+            k: v
+            for k, v in feedback.items()
+            if k not in ("measured", "execution", "transitions")
+        }
+        packet["readonly_calls"] = {
+            k: v for k, v in calls.items() if k not in prepared["cases"]
+        }
+        packet.pop("replace_examples", None)
     scope = (
         f"本次只修订第 {question} 问，只能交 q{question} 和该问需要新增的 sources。"
         if question
@@ -181,9 +252,21 @@ sources 仅放新证据，编号以 r 开头，不能重复提交或覆盖已有
 优先仅交实际改动项，例如 {"q2":{"mark_changes":{"m1":{"anchor":"该项新判分条件"}}}}。按原评分键提交修改的 anchor、points 或 refs，其余继承。只改引文也可单独交 refs。增删评分项才交完整 marks 数组（含 key、anchor、points、refs）。三种方式仅选一种。
 必要时在 qN 中替换 body、reference、sample（代码审阅用 findings）。小问标题未变时省略 title，修改标题时写在 qN 内部。不得在顶层写 title。每项 marks.points 必须是正整数，增加评分项须在本问原总分内重新分配分数，禁止零分项。正文和试考作答不要堆砌判分说明。
 多问修订的结构为 {"q2":{"reference":"完整内容","sample":"完整内容"},"q3":{"reference":"完整内容"}}。正则或代码中的反斜杠一律转义为双反斜杠。只写有实际变动的字段。
+"""
+        + (
+            """
+verified_examples 是本轮唯一的固定操作和真实结果，逐项对照 measured 修正题面、参考、试答和判分。审核意见仅针对旧稿，和实测矛盾的地方必须以源码和实测为准。禁止提交 examples、checks 或 expected。平台会附上程序。
+completed_without_exception 中的调用均已正常完成。不要把未执行的 except 或旧稿的假设写成事实。题面不暗示是否报错。考官约束优先于旧方案或旧稿，避免额外场景。
+changed_programs 中的每问必须交完整 body、reference、marks 和 sample（审阅题用 findings）。未改变程序时仅提交必要变更或有依据的 keep。不要把异常分支当作每次都会执行。
+"""
+            if prepared
+            else """
 replace_examples 列出的每一问都必须更换操作，原检查违反考官约束，不能沿用。其他问仅当输入或行为本身有误、不能体现已确认的考点时才更换检查。
 确需替换操作时，必须在该问同时提交完整的 body、reference、marks、sample 或 findings 和 examples 数组。
 examples 交原生 Python，如 "examples":[{"python":"from real_module import transform\\nprint(transform(1))","expected":[{"value":2}]}]。用实际仓库完整模块名，每次顶层 print 只观测一个源自仓库的值，异常预期写 {"raised":"异常类名"}，平台捕获后继续。不得提交 checks、operations 或输出常量。减少输入数也须提交新 examples。
+"""
+        )
+        + """
 输出单个变更 JSON 对象，禁止输出 questions 数组。C1、C2、C4 和仓库理解 U2、U3 由平台维护。
 """
         + prompts.json_text(packet)
@@ -298,7 +381,7 @@ def required_changes(document, feedback):
     return {**feedback.get("conflicts", {}), **prompts.delivery_conflicts(document)}
 
 
-def reviewed_patch(data, files, row, question, feedback):
+def reviewed_patch(data, files, row, question, feedback, *, prepared=None):
     """A partial response must not consume a full validation cycle."""
     targets = review_targets(data["document"], feedback, question)
     public_errors = prompts.reading_conflicts(data["document"])
@@ -306,6 +389,37 @@ def reviewed_patch(data, files, row, question, feedback):
     retained = {}
     errors = {}
     mandatory = required_changes(data["document"], feedback)
+    if prepared:
+        if prepared["repeat"]:
+            raise ValueError("与原检查预期冲突，需重新核对验证输入")
+        for key, patch in changes.items():
+            if (
+                key.startswith("q")
+                and isinstance(patch, dict)
+                and ("examples" in patch or "checks" in patch)
+            ):
+                errors[key] = (
+                    "验证程序由平台保留，只交题目材料，不交 examples 或 checks"
+                )
+        for key, checks in prepared["cases"].items():
+            if checks == data["document"]["questions"][int(key[1:]) - 1]["checks"]:
+                continue
+            if key not in targets:
+                raise ValueError("实测程序超出本次审核范围")
+            edit = changes.get(key)
+            sample = "findings" if data["kind"] == "code_review" else "sample"
+            if (
+                not isinstance(edit, dict)
+                or not {"body", "reference", "marks", sample} <= edit.keys()
+            ):
+                errors[key] = (
+                    f"实测操作已更新，同步交完整 body、reference、marks、{sample}，禁止 keep 或自行写用例"
+                )
+                continue
+            edit["examples"] = deepcopy(checks)
+            examples.describe_observations(edit, checks)
+        if errors:
+            raise Parts(errors, {k: (k,) for k in errors})
     for key in targets:
         patch = changes.get(key)
         if not patch:

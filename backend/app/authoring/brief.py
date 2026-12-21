@@ -204,9 +204,12 @@ def preserve(data, details, target):
             details["static"][key] = previous["static"][key]
         else:
             details["static"].pop(key, None)
-    details["check_questions"] = [
-        i for i in range(1, 6) if str(i) not in details["static"]
-    ]
+    if details.get("check_questions") or previous.get("check_questions"):
+        details["check_questions"] = [
+            i
+            for i in range(1, len(previous["outline"]) + 1)
+            if str(i) not in details["static"]
+        ]
     details["changed_question"] = target
 
 

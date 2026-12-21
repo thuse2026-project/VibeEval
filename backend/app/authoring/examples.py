@@ -14,6 +14,7 @@ from app.authoring import (
     constraints,
     images,
     native,
+    observed_claims,
     probe_tool,
     prompts,
     transitions,
@@ -121,7 +122,7 @@ def operations(value):
     )
 
 
-def request(data, numbers, *, feedback=None, retained=None):
+def request(data, numbers, *, feedback=None, retained=None, review=None):
     plan = prompts.active_plan(data)
     focused = data.get("document") and (data.get("decision") or {}).get("question")
     packet = prompts.manuscript_context(data) if focused else prompts.context(data)
@@ -153,14 +154,22 @@ def request(data, numbers, *, feedback=None, retained=None):
             "上次检查未完成。previous_format_problem 仅是上次格式问题的记录，"
             "请在设计对应小问时消除矛盾，保留所有已确认考点和输入范围。"
         )
-    review = data.get("preliminary") or {}
+    preliminary = data.get("preliminary") or {}
     if (
-        review.get("verdict") == "通过"
-        and review.get("decision") == data["decision"].get("id")
-        and review.get("conclusion")
+        preliminary.get("verdict") == "通过"
+        and preliminary.get("decision") == data["decision"].get("id")
+        and preliminary.get("conclusion")
     ):
-        packet["reviewed_scope"] = review["conclusion"]
-    if data.get("document") and data["decision"].get("question"):
+        packet["reviewed_scope"] = preliminary["conclusion"]
+    if review:
+        packet["review"] = {k: review[k] for k in packet["topics"]}
+        packet["review_policy"] = (
+            "独立审核可能误读。分别对照已确认的原意、旧程序和实测。"
+            '旧程序已能覆盖考查行为且符合要求时直接交 {"reuse":true}，无需重写。'
+            "仅在操作有错、缺失、依赖不稳定或超出考官要求时，才改成最小公开 API 操作，"
+            "不把审核建议当成实测，不得按猜测写答案。只交 review 内指定编号。"
+        )
+    elif data.get("document") and data["decision"].get("question"):
         packet["previous"] = data["document"]["questions"][numbers[0] - 1]
     return (
         prompts.header("命题 Agent 的用例设计环节，独立查源码")
@@ -183,7 +192,7 @@ reviewed_scope 是起草前审核对考点的澄清，按其中核实的原意�
     )
 
 
-def cases(data, files, number, value, *, designing=False):
+def cases(data, files, number, value, *, designing=False, recheck=False):
     # Normalize only the proposal envelope. All AST, module and isolated
     # execution checks still apply. A deliverable must carry measured values.
     if designing and isinstance(value, str):
@@ -194,7 +203,7 @@ def cases(data, files, number, value, *, designing=False):
         value == {"reuse": True}
         and value["reuse"] is True
         and old
-        and data["decision"].get("question") == number
+        and (recheck or data["decision"].get("question") == number)
     ):
         rows = deepcopy(old)
     elif operations(value):
@@ -331,7 +340,7 @@ def sandbox_image(agent):
     return image
 
 
-def prepare(agent, numbers):
+def prepare(agent, numbers, *, review=None):
     """Reject broken fixtures within the design turn, before drafting prose."""
     files = agent.inputs.files
     data = agent.inputs.data
@@ -341,7 +350,7 @@ def prepare(agent, numbers):
     cache = {}
     binding = digest(
         [
-            request(data, numbers),
+            request(data, numbers, review=review),
             agent.source,
             DRIVER,
             native.DRIVER,
@@ -357,6 +366,7 @@ def prepare(agent, numbers):
         retained = {}
     pending = [n for n in numbers if f"q{n}" not in retained]
     observations = {}
+    origins = {}
     repeated = {}
     baselines = set()
     verified_rows = {}
@@ -366,6 +376,8 @@ def prepare(agent, numbers):
         report = verification.observations(
             [case], files, image, cfg.docker_url, guard=lease.check
         )
+        if isinstance(case, PythonCase) and case.protocol:
+            origins[case.key] = report["checks"][0]["origins"]
         return next(verification.measured([case], report))[1]
 
     def validate(row):
@@ -393,7 +405,23 @@ def prepare(agent, numbers):
                 errors[key] = "缺少本问的验证程序"
                 continue
             try:
-                parsed[key] = cases(data, files, i, row.get(key), designing=True)
+                parsed[key] = cases(
+                    data,
+                    files,
+                    i,
+                    row.get(key),
+                    designing=True,
+                    recheck=bool(review and key in review),
+                )
+                if (
+                    review
+                    and review[key].get("required")
+                    and row[key] == {"reuse": True}
+                ):
+                    parsed.pop(key)
+                    errors[key] = (
+                        "旧操作不满足平台检查，需按 required 更改输入后提交 python。"
+                    )
             except ValueError as exc:
                 errors[key] = str(exc)
         if sum(map(len, parsed.values())) > 20:
@@ -414,7 +442,12 @@ def prepare(agent, numbers):
                     try:
                         if measuring:
                             actual = verification.measure_probe(
-                                case, files, image, cfg.docker_url, lease.check
+                                case,
+                                files,
+                                image,
+                                cfg.docker_url,
+                                lease.check,
+                                trace=origins,
                             ).expected
                         else:
                             actual = run(case)
@@ -485,7 +518,9 @@ def prepare(agent, numbers):
             )
             if set(errors) & set(retained):
                 raise ValueError("已保存的操作复跑失败，请按原输入核对源码和执行环境")
-            raise ExampleParts(errors, {key: (key,) for key in errors})
+            problem = ExampleParts(errors, {key: (key,) for key in errors})
+            problem.executed = set(parsed) & errors.keys()
+            raise problem
         return {
             k: [c.model_dump(mode="json") for c in group] for k, group in parsed.items()
         }
@@ -495,10 +530,11 @@ def prepare(agent, numbers):
             data,
             pending,
             retained=retained,
+            review=review,
             feedback=(
                 {
                     "reason": agent.inputs.checkpoint.get("example_feedback"),
-                    "instruction": "每问交一个含 python 字段的对象。不单独输出纯内置运算的结果，保持一个最小例子，避免添加额外操作。",
+                    "instruction": "只验证最新要求的最小场景。沿用已有示例中确实可用的调用，删除无关或不存在的属性，不猜测新 API。比较同一对象的变化时，先后读取它的同一属性，不换对象。每问只交一个 python 字段。",
                 }
                 if agent.inputs.checkpoint.get("example_feedback")
                 else None
@@ -539,6 +575,11 @@ def prepare(agent, numbers):
         )
     prepared = dict(
         cases=designed,
+        **(
+            {"origins": {k: origins[k] for k in observations if k in origins}}
+            if origins
+            else {}
+        ),
         measured_baselines=sorted(baselines),
         actual=observations,
         repeat=repeated,
@@ -591,6 +632,18 @@ def packet(prepared):
                     row["expected"], prepared["actual"][row["key"]]
                 ),
                 measured=prepared["actual"][row["key"]],
+                **(
+                    {
+                        "printed": native.outputs_by_line(
+                            row["python"], prepared["origins"][row["key"]]
+                        ),
+                        "completed_without_exception": observed_claims.completions(
+                            row["python"], prepared["origins"][row["key"]]
+                        ),
+                    }
+                    if row["key"] in prepared.get("origins", {})
+                    else {}
+                ),
                 **(
                     {"transitions": prepared["transitions"][row["key"]]}
                     if row["key"] in prepared.get("transitions", {})

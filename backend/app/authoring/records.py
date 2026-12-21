@@ -117,6 +117,7 @@ class Action(Strict):
     decision_id: str | None = Field(None, pattern="^[0-9a-f]{64}$")
     proof_hash: str | None = Field(None, pattern="^[0-9a-f]{64}$")
     trial_risk_hash: str | None = Field(None, pattern="^[0-9a-f]{64}$")
+    trial_preview_hash: str | None = Field(None, pattern="^[0-9a-f]{64}$")
     trial_only: bool = False
     confirm: bool = False
     auto_repair: bool = False
@@ -658,6 +659,10 @@ def pending_review(db, draft, data, last):
     trial permission. Only the direct child of the exact rejected document
     may carry that work across this single review-only revision.
     """
+    if draft.status == "review" and data.get("document"):
+        from app.authoring import observed_claims
+
+        return observed_claims.pending(data, proof_for(db, draft, "validation"))
     if not (
         last
         and draft.status == "blocked"
@@ -775,6 +780,7 @@ def enqueue(db, owner, task, key, body):
             "discussion_id",
             "review_scope",
             "trial_risk_hash",
+            "trial_preview_hash",
             "trial_only",
         )
         if not getattr(body, name)
@@ -811,6 +817,16 @@ def enqueue(db, owner, task, key, body):
             422,
         )
     risk_decision = None
+    if body.trial_preview_hash:
+        check(
+            action == "release"
+            and body.confirm
+            and not body.resume_id
+            and not body.trial_only
+            and not body.trial_risk_hash,
+            "请单独确认本版试考回执",
+            422,
+        )
     confirmed_at = int(time.time()) if body.confirm else None
     if body.trial_risk_hash:
         check(
@@ -1255,6 +1271,12 @@ def enqueue(db, owner, task, key, body):
         draft.status = "draft"
     elif action == "release":
         proof = proof_for(db, draft, "validation")
+        from app.authoring import observed_claims
+
+        check(
+            not observed_claims.pending(data, proof),
+            "材料与实测记录冲突，请先按原要求修订并重新验证。",
+        )
         if body.trial_risk_hash:
             risk = trial_risk(draft, risk_source(db, draft, previous), proof)
             check(
@@ -1278,6 +1300,16 @@ def enqueue(db, owner, task, key, body):
             "请先核对并确认当前版本的验证结果",
         )
         check(releases_enabled(draft.kind), "此题型暂未开放试考发布，可先保留草稿", 403)
+        if not risk_decision and not body.trial_only:
+            preview = completed_trial(db, draft, proof)
+            warning = preview and certificate.score_warning(
+                preview.checkpoint["trial_result"]["receipt"]
+            )
+            check(
+                body.trial_preview_hash
+                == (preview.checkpoint["preview_hash"] if warning else None),
+                "请核对本版试考评分差异，确认后再入库",
+            )
         if body.trial_only:
             check(
                 proof.evidence["public"].get("verification", {}).get("profile")
@@ -1316,6 +1348,11 @@ def enqueue(db, owner, task, key, body):
             proof_hash=body.proof_hash,
             confirmed_at=confirmed_at,
             **({"trial_only": True} if body.trial_only else {}),
+            **(
+                {"trial_preview_hash": body.trial_preview_hash}
+                if body.trial_preview_hash
+                else {}
+            ),
             **({"risk_decision": risk_decision} if risk_decision else {}),
         ),
     )
@@ -1624,7 +1661,10 @@ def completed_trial(db, draft, proof):
             AuthoringRun.status == "done",
             AuthoringRun.revision == draft.revision,
             AuthoringRun.digest == draft.digest,
-            AuthoringRun.checkpoint["trial_only"].as_boolean().is_(True),
+            (
+                AuthoringRun.checkpoint["trial_only"].as_boolean().is_(True)
+                | AuthoringRun.checkpoint["confirm_after_trial"].as_boolean().is_(True)
+            ),
         )
         .limit(1)
     )
@@ -1824,6 +1864,9 @@ def current(db, draft):
         result["pending_review"] = dict(
             revision=latest.revision, issues=carried["issues"]
         )
+        if carried.get("stage") == "explanation":
+            result.update(stage="blocked", status="blocked", release_enabled=False)
+            result["pending_review"]["measured_conflict"] = True
     source = risk_source(db, draft, latest)
     if source and source.error_code == "TRIAL_CONTRAST":
         risk = trial_risk(draft, source, proof_for(db, draft, "validation"))
@@ -1831,7 +1874,9 @@ def current(db, draft):
             result["trial_risk"] = risk
             result["repair_limit"] = 0
             result["feedback"] = None
-    if draft.status in ("published", "review", "blocked") or result.get("trial_risk"):
+    if (
+        draft.status in ("published", "review", "blocked") or result.get("trial_risk")
+    ) and not (carried and carried.get("stage") == "explanation"):
         proof = proof_for(
             db, draft, "publication" if draft.status == "published" else "validation"
         )
@@ -1851,6 +1896,15 @@ def current(db, draft):
                     trial_preview=True,
                     trial_warning=earlier_trial_warning(db, draft, proof),
                 )
+                if warning := certificate.score_warning(receipt):
+                    result["proof"].update(
+                        trial_preview_hash=preview.checkpoint["preview_hash"],
+                        trial_warning=" ".join(
+                            filter(
+                                None, [warning, result["proof"].get("trial_warning")]
+                            )
+                        ),
+                    )
             if result.get("trial_risk"):
                 result["proof"]["trials"] = source.checkpoint["trials"]
                 result["proof"]["trial_contrast"] = {

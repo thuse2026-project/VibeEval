@@ -81,7 +81,7 @@ export type Proof = {
     questions: Record<string, QuestionEvidence>;
     contrast?: { question: string; anchor: string; before: string; equivalent: string; mistake: string; basis: string } | null };
   trial_contrast?: { criterion: string; maximum: number } | null;
-  risk_accepted?: boolean; trial_preview?: boolean; trial_warning?: string | null;
+  risk_accepted?: boolean; trial_preview?: boolean; trial_warning?: string | null; trial_preview_hash?: string;
   citations?: Record<string, { citation: Line; basis: string }>;
   assignments?: Record<string, { demand: string; alignment: string }>;
   published_at?: number; trials?: { sample: string; answers: number; total: number; objective: number | null;
@@ -109,7 +109,7 @@ export type Detail = Item & {
   needs_replan?: boolean;
   repair_limit?: number;
   review_scope?: number[];
-  pending_review?: { revision: number; issues: string[] };
+  pending_review?: { revision: number; issues: string[]; measured_conflict?: boolean };
   content: Content; sequence: number; release_enabled?: boolean; feedback?: string; job: Run | null; proof?: Proof;
   validation_issues?: { question: number; revise: boolean; message: string }[];
   disputed_checks?: { key: string; predicted: unknown[]; actual: unknown[]; repeated: unknown[] }[];
@@ -128,7 +128,7 @@ export type Progress = {
   data: { step?: string; tool?: string; target?: string; code?: string; action?: string; count?: number; requests?: number } & NonNullable<Run['progress']>;
 };
 export type Change = Partial<Form> & { document?: Document; variants?: Variants; transfer?: string; restore?: number };
-export type Action = { resume_id?: string; discussion_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; trial_risk_hash?: string; trial_only?: boolean; auto_repair?: boolean; require_checks?: boolean; review_scope?: number[] };
+export type Action = { resume_id?: string; discussion_id?: string; action: Run['action']; message?: string; confirm?: boolean; decision_id?: string; question?: number; proof_hash?: string; trial_risk_hash?: string; trial_preview_hash?: string; trial_only?: boolean; auto_repair?: boolean; require_checks?: boolean; review_scope?: number[] };
 export type Submit = (body: Action) => Promise<boolean>;
 export type Save = (changes: Change) => Promise<boolean>;
 
@@ -144,6 +144,7 @@ export const steps: Record<string, string> = {
   examples: '编写逐问验证程序', probe: '在隔离沙箱试跑固定源码', explore: '试跑关键考点，核对方案可行性',
   reuse_adjustment: '已核对当前执行方案', reuse_examples: '已核对并复跑本版用例',
   reuse_draft: '已复跑用例，恢复上次起草的材料',
+  reuse_inputs: '保留已核验的程序，按实测修订材料',
   permissions: '核对评分依据与考生权限',
   explanation: '核对答案中的源码引用和中间步骤',
   auto_draft: '按验证反馈修订', auto_validate: '重新验证修订稿',

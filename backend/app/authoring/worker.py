@@ -15,12 +15,14 @@ from app.authoring import (
     examples,
     exploration,
     jobs,
+    observed_claims,
     prompts,
     records,
     revisions,
     verification,
 )
 from app.authoring.agent import Agent, inputs
+from app.authoring.corrections import Parts
 from app.authoring.draft import Draft
 from app.authoring.opencode import EFFORTS, MODEL, MODELS, RunError
 from app.llm.config import LLMSettings
@@ -247,8 +249,27 @@ def compose(agent):
             if resolved:
                 notes = {**(notes or {}), "source_clarification": resolved}
             editorial = revisions.applicable(data, notes, subject.checkpoint)
-            numbers = [] if editorial else examples.targets(data, subject.checkpoint)
-            prepared = examples.prepare(agent, numbers) if numbers else None
+            repair_probes = (
+                revisions.repair_probes(data, notes, question) if editorial else {}
+            )
+            numbers = (
+                sorted(int(k[1:]) for k in repair_probes)
+                if editorial
+                else examples.targets(data, subject.checkpoint)
+            )
+            if repair_probes and revisions.has_fixed_evidence(
+                agent, notes, repair_probes
+            ):
+                # Only keep the bound input. As for every editorial edit,
+                # formal validation will check both text and behavior again.
+                prepared = data["preparation"]
+                lease.step("reuse_inputs")
+            elif numbers:
+                prepared = examples.prepare(
+                    agent, numbers, review=repair_probes or None
+                )
+            else:
+                prepared = None
             if prepared and (notes or {}).get("stage", "").startswith(
                 ("draft", "examples")
             ):
@@ -284,9 +305,13 @@ def compose(agent):
 
             def prepare(row):
                 if editorial:
-                    return revisions.reviewed_patch(
-                        data, subject.files, row, question, notes
+                    edited = revisions.reviewed_patch(
+                        data, subject.files, row, question, notes, prepared=prepared
                     )
+                    problems = observed_claims.proposal_conflicts(edited[0], prepared)
+                    if problems:
+                        raise Parts(problems, {k: (k,) for k in problems})
+                    return edited
                 raw = row
                 row = prompts.question_patch(raw, question)
                 if prepared:
@@ -313,13 +338,24 @@ def compose(agent):
                         observed=verification.repair_values(issues, question),
                     )
                 verification.require_correction(document, issues, question)
+                problems = observed_claims.proposal_conflicts(document, prepared)
+                if problems:
+                    if question and row is raw:
+                        raise ValueError(" ".join(problems.values()))
+                    raise Parts(
+                        problems,
+                        {
+                            k: prefix if question else ("questions", int(k[1:]) - 1)
+                            for k in problems
+                        },
+                    )
                 return document, variants
 
             result, receipt = agent.ask(
                 "draft",
                 "author",
                 (
-                    revisions.request(data, notes, question)
+                    revisions.request(data, notes, question, prepared=prepared)
                     if editorial
                     else prompts.draft_prompt(
                         data,

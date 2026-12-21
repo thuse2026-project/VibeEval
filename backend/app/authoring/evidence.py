@@ -416,7 +416,7 @@ def verify(material, doc, evidence):
         behavior = evidence["behavior"]
         public = evidence["public"]
         review = public["review"]
-        from app.authoring import native
+        from app.authoring import native, observed_claims
         from app.authoring.images import files_hash
 
         for q in doc.questions:
@@ -438,6 +438,10 @@ def verify(material, doc, evidence):
                         raise ValueError("Python 实测证据与当前源码或复测记录不符")
                     native.check_visits(case, material.files, row["visits"])
                     native.check_origins(case, row)
+        if observed_claims.conflicts(
+            doc.model_dump(mode="json"), behavior.get("results") or {}
+        ):
+            raise ValueError("题稿与实测表达式的值冲突")
         if proof.get("protocol") == incremental.PROTOCOL:
             return incremental.verify(material, doc, evidence)
         if proof.get("protocol") == compact.PROTOCOL:

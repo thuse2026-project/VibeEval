@@ -82,6 +82,27 @@ def distinguished(trials, contrast):
     return contrast_outcome(trials, contrast) == "distinct"
 
 
+def score_warning(receipt):
+    """Report aggregate variance separately from target discrimination."""
+    if receipt.get("protocol") != PAIR:
+        return None
+    trials, target = receipt.get("trials"), receipt.get("contrast")
+    if not distinguished(trials, target):
+        return None
+    ref, other = trials
+    if ref["total"] > other["total"]:
+        return None
+    criterion = target["criterion"]
+    others = sum(
+        v != other["scores"].get(k) for k, v in ref["scores"].items() if k != criterion
+    )
+    return (
+        f"评分波动 · 目标评分点 {criterion} 的参考答案得 {ref['scores'][criterion]:g} 分，"
+        f"易错答案得 {other['scores'][criterion]:g} 分。另有 {others} 个评分点得分不同，"
+        "易错卷总分不低于参考卷。请核对评分明细，决定是否入库。"
+    )
+
+
 def risk_hash(source, proof, trials, contrast):
     return digest(["trial-risk-v1", source, proof, trials, contrast])
 

@@ -24,12 +24,25 @@ def _observe(case, files, image, docker_url):
         if python
         else {"steps": [step.model_dump() for step in case.steps]}
     )
+
+    def observe(channel):
+        try:
+            return channel.call("observe", "claim", **args)
+        except datasette.CandidateFailure:
+            if not python or not case.protocol:
+                raise
+            # The driver has already answered its health check. A program
+            # timeout, process exit or malformed frame is never a result.
+            raise InvalidCheck(
+                f"{case.key} 程序超时、退出或输出过大，请缩小输入并检查递归和循环。"
+            ) from None
+
     result = datasette.evaluate(
         [dict(path=k, content=v) for k, v in files.items()],
         {"baseline": files, "writable": []},
         image,
         docker_url,
-        runner=lambda channel: channel.call("observe", "claim", **args),
+        runner=observe,
         worker=native.driver(case) if python else scenarios.DRIVER,
     )
     proof = {}
@@ -49,6 +62,11 @@ def _observe(case, files, image, docker_url):
                 raise InvalidCheck(
                     f"{case.key} 第 {line} 行 {expr} 输出了对象或过大结果。请观测对象的公开字段、"
                     "列表长度、是否同一个对象或 type(x).__name__；不要直接打印对象或对象列表。"
+                )
+            if case.protocol and error == "AttributeError":
+                raise InvalidCheck(
+                    f"{case.key} Python 第 {line} 行 AttributeError（{expr}）。"
+                    "实际对象不支持该属性或方法。回到源码和已有成功调用核对，删除猜测的链式调用，保留最短路径，不把错误当成预期结果。"
                 )
             if error == "UnrelatedOutput":
                 raise InvalidCheck(
@@ -99,12 +117,14 @@ def _observe(case, files, image, docker_url):
     return result, proof
 
 
-def measure_probe(probe, files, image, docker_url, guard):
+def measure_probe(probe, files, image, docker_url, guard, *, trace=None):
     """Freeze a measured baseline. This is never a delivery verification."""
     validate_files(files, ())
     probe.check_modules(files)
     guard()
-    result, _ = _observe(probe, files, image, docker_url)
+    result, proof = _observe(probe, files, image, docker_url)
+    if trace is not None and probe.protocol:
+        trace[probe.key] = proof["origins"]
     try:
         return native.PythonCase.model_validate(
             {**probe.model_dump(), "expected": result["observations"]}

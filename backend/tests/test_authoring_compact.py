@@ -197,6 +197,23 @@ class TrialTests(TestCase):
         self.trials[1]["answers_hash"] = self.trials[0]["answers_hash"]
         self.assertIsNone(certificate.contrast_outcome(self.trials, self.check))
 
+    def test_aggregate_drift_is_not_a_target_dispute(self):
+        receipt = dict(
+            protocol=certificate.PAIR, contrast=self.check, trials=self.trials
+        )
+        self.assertIsNone(certificate.score_warning(receipt))
+        self.trials[0]["total"] = 95
+        self.trials[0]["scores"]["q2.m1"] = 0
+        self.trials[1]["scores"]["q2.m1"] = 5
+        self.assertIn("另有 1 个", certificate.score_warning(receipt))
+        self.trials[0]["total"] = 96
+        self.assertTrue(certificate.score_warning(receipt))
+        self.assertIsNone(
+            certificate.score_warning(dict(receipt, trials=self.trials[:1]))
+        )
+        self.trials[0]["scores"]["q1.m1"] = 0
+        self.assertIsNone(certificate.score_warning(receipt))
+
     def test_never_accept_an_incomplete_or_invalid_trial_as_a_risk(self):
         for trials in [
             [],

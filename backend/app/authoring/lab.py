@@ -53,6 +53,21 @@ def _reject(node, message):
     raise ValueError(f"Python 第 {getattr(node, 'lineno', '?')} 行 {message}")
 
 
+def optional_projection(node):
+    """A guarded read may represent missing data, never an alternative answer."""
+    if not (
+        isinstance(node, ast.IfExp)
+        and isinstance(node.test, ast.Name)
+        and isinstance(node.orelse, ast.Constant)
+        and node.orelse.value is None
+    ):
+        return False
+    value = node.body
+    while isinstance(value, (ast.Subscript, ast.Attribute)):
+        value = value.value
+    return isinstance(value, ast.Name) and value.id == node.test.id
+
+
 def parse(code, files=None):
     try:
         if not isinstance(code, str) or not 0 < len(code) <= 6000:
@@ -234,6 +249,7 @@ def parse(code, files=None):
                                 ast.Lambda,
                             ),
                         )
+                        and not optional_projection(x)
                         for x in node.args
                     ):
                         _reject(

@@ -13,6 +13,7 @@ from app.authoring import (
     examples,
     lab,
     native,
+    observed_claims,
     probe_tool,
     verification,
 )
@@ -187,7 +188,72 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(brief.collect(data), {})
 
 
+class ObservedClaimTests(unittest.TestCase):
+    def setUp(self):
+        self.case = dict(
+            key="q1_case1",
+            protocol=lab.PROTOCOL,
+            python="import events\ntry:\n    events.parse('1')\nexcept ValueError as e:\n    print(str(e))\nprint(len(events.rows()))",
+        )
+        self.result = dict(
+            key=self.case["key"],
+            origins=[dict(line=6, steps=[1])],
+            actual=[dict(value=1)],
+        )
+
+    def check(self, text, field="reference"):
+        question = dict(body="", checks=[self.case])
+        question[field] = text
+        return observed_claims.conflicts(
+            dict(questions=[question]), dict(checks=[self.result])
+        )
+
+    def test_direct_answer_and_exception_preconditions(self):
+        self.assertIn("q1", self.check("`len(events.rows())` 为 0。"))
+        self.assertIn(
+            "q1", self.check("`events.parse('1')` 会抛出 ValueError。", "body")
+        )
+        self.assertEqual({}, self.check("`len(events.rows())` 为 1。"))
+        self.assertEqual({}, self.check("如果 `len(events.rows())` 为 0。"))
+        self.assertEqual({}, self.check("`len(events.rows())` 为 0.5。"))
+        self.assertEqual(
+            {},
+            self.check("`len(events.rows())` 为 0，之后 `len(events.rows())` 为 1。"),
+        )
+        self.result["origins"].insert(0, dict(line=5, steps=[1]))
+        self.result["actual"].insert(0, dict(value="error"))
+        self.assertEqual({}, self.check("`events.parse('1')` 抛出 ValueError。"))
+
+    def test_ambiguous_and_legacy_evidence_cannot_block(self):
+        self.case["python"] += "\nprint(len(events.rows()))"
+        self.result["origins"].append(dict(line=7, steps=[1]))
+        self.result["actual"].append(dict(value=2))
+        self.assertEqual({}, self.check("`len(events.rows())` 为 3。"))
+        self.case.pop("protocol")
+        self.assertEqual({}, self.check("`events.parse('1')` 抛出 ValueError。"))
+        self.assertEqual(
+            [],
+            observed_claims.completions(
+                "try:\n    events.parse('1')\nexcept Exception:\n    pass",
+                self.result["origins"],
+            ),
+        )
+
+
 class ToolTests(unittest.TestCase):
+    def test_outer_delimiter_and_guarded_access(self):
+        row = {
+            "run_python": {"q2": {"python": "import events\nprint(events.parse(5))"}}
+        }
+        self.assertEqual(probe_tool.parse(json.dumps(row)[:-1]), row)
+        for cut in (2, 3, 4):
+            with self.assertRaises(ValueError):
+                probe_tool.parse(json.dumps(row)[:-cut])
+        program("x=[events.parse(1)]\nprint(x[0] if x else None)").check_modules(FILES)
+        for code in ("print(23 if x else None)", "print(x[0] if x else 42)"):
+            with self.assertRaises(ValueError):
+                program("x=[events.parse(1)]\n" + code).check_modules(FILES)
+
     def test_bad_envelope_does_not_pollute_next_invocation(self):
         runner = Mock(side_effect=[ValueError("bad envelope"), {"q1": []}])
         tool = probe_tool.Tool(runner)

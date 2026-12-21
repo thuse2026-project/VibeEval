@@ -404,6 +404,16 @@ def driver_bundle(cases):
     return (DRIVER if DRIVER in versions else "") + "".join(sorted(versions - {DRIVER}))
 
 
+def outputs_by_line(code, origins):
+    """Observation order follows the path that ran, not lexical print order."""
+    statements = {
+        n.lineno: ast.unparse(n)
+        for n in ast.walk(ast.parse(code))
+        if isinstance(n, ast.Expr)
+    }
+    return [dict(line=o["line"], expression=statements[o["line"]]) for o in origins]
+
+
 def check_origins(case, row):
     if not case.protocol:
         return

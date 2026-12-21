@@ -7,6 +7,7 @@ into the agent's container. A successful run can be submitted in the same
 turn. An inspection-only run comes back to the agent before submission.
 """
 
+import json
 from copy import deepcopy
 
 from app.authoring import sources
@@ -20,6 +21,28 @@ GUIDE = r"""
 只使用授权仓库和允许的标准库。可使用普通 def、lambda、局部容器、回调、try/except、datetime、functools.partial、collections、operator、math、json、copy。仅当必要时写回调；只需注册时直接传入合适的内置可调用对象（例如 str），不要额外执行。禁用网络、文件、进程、动态执行、私有属性、真实等待。不依赖当前时刻、随机值、对象地址或无序遍历。
 一次只验一个明确场景。每项观测用独立顶层 print(表达式)，最多 32 项。异常调用可直接放入 print，平台记录异常类型后在原环境继续。需要分支时可明确捕获异常。只打印来自源码的结果，优先长度、字段、成员关系、类型名和基础值。不要打印自定义对象、内置对照、手写答案、初始空容器、嵌套 print 或输出标签。回调可记录真实调用；打印前不要自行改写记录。模块名使用 available_modules。
 """
+
+
+def parse(raw):
+    from app.authoring.prompts import parse as decode
+
+    try:
+        return decode(raw)
+    except json.JSONDecodeError as exc:
+        text = raw.strip()
+        if (
+            exc.msg != "Expecting ',' delimiter"
+            or exc.pos != len(text)
+            or not text.endswith("}}")
+        ):
+            raise
+        # Only restore the missing outer delimiter of an intact tool
+        # command. Never synthesize code, strings, records or a submit.
+        row = decode(text + "}")
+        if set(row) != {"run_python"}:
+            raise
+        unwrap(row)
+        return row
 
 
 def unwrap(row):
@@ -62,6 +85,7 @@ class Tool:
         self.seen = set()
         self.calls = []
         self.progress = False
+        self.ran = set()
 
     def invoke(self, raw):
         if isinstance(raw, dict) and set(raw) == {"submit"} and raw["submit"] is True:
@@ -93,7 +117,12 @@ class Tool:
             previous = (
                 self.errors if self.errors is not None else set(self.inputs) | failures
             )
-            self.progress = failures < previous
+            # Even a single program can move from parse rejection to a
+            # concrete error inside runsc. Never reward a changed string or
+            # a different error at the same stage with another turn.
+            executed = set(getattr(exc, "executed", ()))
+            self.progress = failures < previous or bool(executed - self.ran)
+            self.ran.update(executed)
             self.errors = failures
             receipt["failed"] = sorted(failures)
             raise

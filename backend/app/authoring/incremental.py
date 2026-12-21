@@ -13,6 +13,7 @@ from app.authoring import (
     execution,
     facts,
     native,
+    observed_claims,
     prompts,
     records,
     sources,
@@ -29,12 +30,19 @@ from app.grading import python_scenarios as scenarios
 PROTOCOL = "question-review-3"
 
 
-def runtime(source, image):
+def runtime(source, image, doc=None):
+    python = native.DRIVER
+    if doc is not None and any(
+        isinstance(case, native.PythonCase) and case.protocol
+        for q in doc.questions
+        for case in q.checks
+    ):
+        python += native.driver({"protocol": "python-v2"})
     return digest(
         [
             source,
             image,
-            native.DRIVER,
+            python,
             scenarios.DRIVER,
             execution.DRIVER,
             transitions.DRIVER,
@@ -66,7 +74,10 @@ def previous(agent, image):
         proof = ev.get("checks", {})
         if (
             proof.get("protocol") != PROTOCOL
-            or proof.get("runtime") != runtime(agent.source, image)
+            or proof.get("runtime")
+            != runtime(
+                agent.source, image, Draft.model_validate(agent.inputs.data["document"])
+            )
             or record.evidence_hash != digest(ev)
             or record.digest != ev.get("draft")
             or record.revision != ev["public"]["revision"]
@@ -139,7 +150,7 @@ def grid(material, doc, behavior, image):
         fields=fields,
         plan=data["proposal"]["id"],
         skill=data["skill"],
-        runtime=runtime(material.source, image),
+        runtime=runtime(material.source, image, doc),
         checks=sorted(prompts.required_checks(data)),
         instructions=[d["text"] for d in directions if not d.get("question")],
         sources={
@@ -149,12 +160,29 @@ def grid(material, doc, behavior, image):
         rules=packet["review_rules"],
     )
     questions = {}
+    results = {
+        row["key"]: row
+        for row in behavior.get("results", {}).get("checks", [])
+        if row.get("origins")
+    }
     for key, q in facts.numbered(doc).items():
         n = int(key[1:])
         unit = packet["questions"][key]
         # Raw execution lines are preserved for replay. A reviewer receives
         # the indexed functions, observations and exact Python statements.
         for call in unit["calls"]:
+            if row := results.get(call["case"]):
+                case = next(c for c in q.checks if c.key == call["case"])
+                native.check_origins(case, row)
+                normal = observed_claims.completions(case.python, row["origins"])
+                if normal:
+                    call["completed_without_exception"] = normal
+                for obs, location in zip(
+                    call["prints"],
+                    native.outputs_by_line(case.python, row["origins"]),
+                    strict=True,
+                ):
+                    unit["observations"][obs].update(location)
             if call["case"] in packet["source_steps"]:
                 call["execution"] = packet["source_steps"][call["case"]]
         questions[key] = dict(
@@ -435,6 +463,9 @@ def inspect(agent, doc, behavior, image, prior):
                 "实测执行位置按文件路径归组，仅组内按行首次到达排序，不能据此推断跨文件调用顺序。"
                 "decision 必须用 quote 和额外的 conflict 分别逐字引用 instructions 的两条互斥原话。"
                 "环境和技术判断不由考官决定。对无反证的假设不要报错，有实际风险则用 risk。"
+                "observations 中 expression 和 actual 是同一次实测的输出语句和结果。"
+                "未进入的异常或条件分支没有输出。不要按程序中 print 的书写次序重排结果。"
+                "平台实测与考生只读作答是不同的权限，禁止考生运行不限制平台核验。"
             ),
         )
         result, receipt = agent.ask(
@@ -466,7 +497,7 @@ def inspect(agent, doc, behavior, image, prior):
         grid_hash=digest(current),
         batches=batches,
         result=result,
-        runtime=runtime(agent.source, image),
+        runtime=runtime(agent.source, image, doc),
         behavior_hash=digest(behavior),
     )
     return checks, table, review, batches[-1]["receipt"]
@@ -533,7 +564,7 @@ def verify(material, doc, evidence, *, approved=True):
     if (
         not compact.enabled(material.data)
         or (approved and review["verdict"] != "通过")
-        or proof["runtime"] != runtime(material.source, public["image"])
+        or proof["runtime"] != runtime(material.source, public["image"], doc)
         or proof["grid_hash"] != digest(current)
         or proof["behavior_hash"] != digest(behavior)
         or digest(proof["result"]) != digest(result)
