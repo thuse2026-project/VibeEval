@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { RateNote } from './StudioModels';
-import { amountLabel, effortLabel, tokenLabel, type Breakdown, type Fees, type Overview, type Summary } from './studioPricing';
+import { amountLabel, effortLabel, periods, tokenLabel, type Breakdown, type Fees, type Overview, type Summary } from './studioPricing';
 
 const count = (value: number) => value.toLocaleString('zh-CN');
 function Counters({ row }: { row: Summary }) {
@@ -30,17 +30,31 @@ function Pending({ row }: { row: Summary }) {
   </>;
 }
 
+const timestamp = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+
+function rateSuffix(row: Breakdown, details: Breakdown[]) {
+  const peers = details.filter(x => x.phase === row.phase && x.model === row.model && x.effort === row.effort);
+  if (peers.length < 2) return '';
+  if (!row.rate) return ' · 缺少单价';
+  if (peers.filter(x => x.rate?.period === row.rate?.period).length === 1) return ' · ' + periods[row.rate.period] + '价';
+  return ' · 费率 ' + (peers.indexOf(row) + 1);
+}
+
 function PhaseRows({ details }: { details: Breakdown[] }) {
   return details.map(row => <details className="studio-fee-line"
     key={JSON.stringify([row.item, row.phase, row.model, row.effort, row.rate])}>
     <summary>
-      <span>{row.label}<small>{row.model}{row.effort && ' · ' + effortLabel(row.effort)}</small></span>
+      <span>{row.label}{rateSuffix(row, details)}<small>{row.model}{row.effort && ' · ' + effortLabel(row.effort)}</small></span>
       <span>{row.requests ? count(row.requests) + ' 次' : '—'}</span>
       <span>{amountLabel(row)}</span>
     </summary>
     <div>
       <Counters row={row} />
       <Pending row={row} />
+      {row.first_at != null && <small>{row.requests > 1 ? '首次调用' : '调用时间'} · {timestamp.format(row.first_at * 1000)}（北京时间）</small>}
       {row.rate && <RateNote rate={row.rate} />}
       {row.revisions?.length === 1
         ? <small>发起于第 {row.revisions[0].revision} 版</small>
@@ -135,7 +149,7 @@ export default function StudioFees({ fees, currency, item, items, refresh, stale
       </>}
       <footer>
         <small>含历史版本、隔离试考及失败或暂停时已用的模型资源。不含正式考试评分，纯本地源码验证不产生模型费用。</small>
-        <small>展开各行查看 Token 和单价。缓存计入输入，推理计入输出。“—”表示缺少记录。金额汇总后四舍五入。</small>
+        <small>不同单价分行列出。展开查看用量和单价。缓存计入输入，推理计入输出。“—”表示缺少记录。金额汇总后四舍五入。</small>
       </footer>
     </div>
   </div>;

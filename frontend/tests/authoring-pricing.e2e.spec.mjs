@@ -174,3 +174,30 @@ test('reservations, settlement after interruption and partial cache data never a
   await expect(panel).toContainText('中强度思考');
   await expect(panel).not.toContainText('已核实参考费用');
 });
+
+test('one phase spanning tariffs distinguishes rates, periods and request times without repricing', async ({ page }) => {
+  const state = await fixture(page, [q1]);
+  const meter = page.locator('.studio-cost > button');
+  await expect(meter).toContainText('¥1.4655');
+  const record = { ...fees.details[0], requests: 1, priced: 1, revisions: [], first_at: 1797855180, input: 10000,
+    cached: 2000, output: 1500, amounts: { CNY: '0.01755' },
+    rate: { ...rate, platform: { input: '1.25', cached: '0.025', output: '5' } } };
+  const records = [
+    record,
+    { ...record, first_at: record.first_at + 30, cached: 0, amounts: { CNY: '0.0176' },
+      rate: { ...rate, version: 'next', platform: { input: '1.1', cached: '0.022', output: '4.4' } } },
+    { ...record, first_at: record.first_at + 72000, cached: 0, output: 0, rate: { ...rate, period: 'peak' }, amounts: { CNY: '0.02' } },
+  ];
+  const total = { ...a, requests: 3, priced: 3, input: 30000, cached: 2000, output: 3000, amounts: { CNY: '0.05515' } };
+  state.fees = { total, items: { q1: total }, details: records };
+  await meter.click();
+  const panel = page.locator('.studio-fees');
+  await expect(panel.locator('.studio-fee-top strong')).toHaveText('¥0.0552');
+  const rows = panel.locator('.studio-fee-line > summary');
+  await expect(rows.nth(0)).toContainText('起草 · 费率 1');
+  await expect(rows.nth(1)).toContainText('起草 · 费率 2');
+  await expect(rows.nth(2)).toContainText('起草 · 高峰价');
+  await rows.nth(1).click();
+  await expect(panel.getByText(/调用时间.*20:13:30.*北京时间/)).toBeVisible();
+  await expect(panel.getByText(/费率版本 next/)).toBeVisible();
+});
