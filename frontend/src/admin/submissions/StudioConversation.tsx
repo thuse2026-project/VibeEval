@@ -139,21 +139,23 @@ function TrialRisk({ item, run, disabled }: { item: Detail; run: Submit; disable
       const index = marks?.findIndex(m => `q${change.question}.${m.key}` === change.criterion) ?? -1;
       return <p key={change.sample + change.criterion}>第 {change.question} 问{index >= 0 ? `第 ${index + 1} 个评分点` : ''} · 原卷 {change.before} 分，{change.sample === 'equivalent' ? '等义卷' : '易错卷'} {change.after} 分</p>;
     })}
-    {risk.reason && <p>评分模型的说明 · {risk.reason}</p>}
     <dl>{([['reference', '原回答', pair.before], ['equivalent', '等义改写', pair.equivalent],
       ['mistake', '预设错误', pair.mistake]] as const).filter(([key]) => typeof scores[key] === 'number').map(([key, label, value]) =>
       <div key={key}><dt>{label} · {scores[key]} / {risk.maximum} 分</dt>
         <dd dangerouslySetInnerHTML={renderMarkdown(value, true)} /></div>)}</dl>
-    <details><summary>查看评分点和审核依据</summary>
+    <details><summary>查看评分点、审核依据和评分说明</summary>
       <div dangerouslySetInnerHTML={renderMarkdown(pair.anchor, true)} />
       <p>{pair.basis}</p>
+      {risk.reason && <p>评分模型的说明 · {risk.reason}</p>}
     </details>
-    <p>可保留第 {item.revision} 版直接入库，阅卷时由考官复核此项。也可以暂不入库，继续交流。</p>
-    <label className="studio-consent"><input type="checkbox" checked={ack} disabled={disabled}
-      onChange={e => setAck(e.target.checked)} />我已核对评分争议，接受本版风险</label>
-    <button className="studio-primary" disabled={!ack || disabled} onClick={() => void run({
-      action: 'release', confirm: true, proof_hash: risk.proof, trial_risk_hash: risk.hash,
-    })}>保留第 {item.revision} 版并入库</button>
+    <p>可继续讨论修改。若保留本版，请在正式阅卷时复核以上分差。</p>
+    <div className="studio-actions studio-risk-confirm">
+      <label className="studio-consent"><input type="checkbox" checked={ack} disabled={disabled}
+        onChange={e => setAck(e.target.checked)} />我已核对评分争议，接受本版风险</label>
+      <button className="studio-primary" disabled={!ack || disabled} onClick={() => void run({
+        action: 'release', confirm: true, proof_hash: risk.proof, trial_risk_hash: risk.hash,
+      })}>保留第 {item.revision} 版并入库</button>
+    </div>
   </section>;
 }
 

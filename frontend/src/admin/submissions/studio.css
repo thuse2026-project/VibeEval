@@ -220,6 +220,8 @@
 .studio-risk dt { font-weight:600; }
 .studio .studio-risk dd { margin:0; overflow-wrap:anywhere; }
 .studio-risk details { margin-bottom:12px; }
+.studio-risk .studio-risk-confirm { margin-top:12px; justify-content:space-between; padding-bottom:6px; }
+.studio-risk-confirm .studio-consent { margin:0; }
 .studio-recommend > p { margin-top:5px; }
 .studio-recovery { gap:20px; margin:16px 0 12px; }
 .studio-recommend > details { margin-top:10px; overflow-wrap:anywhere; }
