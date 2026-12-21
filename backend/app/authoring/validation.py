@@ -302,7 +302,7 @@ def reconcile(agent, compiled, files, issues, behavior, *, replays=None):
     behavior["reconciliation_receipt"] = receipt
 
 
-def prior_prediction(checks, files, prompt, prior, *, effort="none"):
+def prior_prediction(checks, files, prompt, prior, *, effort="none", model=MODEL):
     """Only replay a complete, sealed read of this exact blind prompt."""
     if not prior:
         return None
@@ -311,7 +311,7 @@ def prior_prediction(checks, files, prompt, prior, *, effort="none"):
         if (
             not receipt["session_hash"]
             or receipt["input_hash"] != digest(prompt)
-            or receipt.get("model", MODEL) != MODEL
+            or receipt.get("model", MODEL) != model
             or receipt.get("effort", "none") != effort
         ):
             return None
@@ -478,7 +478,12 @@ def verify_behavior(agent, compiled, files, *, prior=None):
     checkpoint = agent.inputs.checkpoint
     prompt = prompts.predict_prompt(checks, retry=bool(checkpoint.get("cycle")))
     prior = prior_prediction(
-        checks, files, prompt, checkpoint.get("prior_blind"), effort=effort_of(agent)
+        checks,
+        files,
+        prompt,
+        checkpoint.get("prior_blind"),
+        effort=effort_of(agent),
+        model=(checkpoint.get("profile") or {}).get("model", MODEL),
     )
     if prior:
         lease.step("reuse_blind")
@@ -681,6 +686,8 @@ def validate(agent):
         preliminary=digest(data["preliminary"]),
         decision=digest(data["decision"]),
     )
+    if checkpoint.get("profile"):
+        evidence["model_profile"] = checkpoint["profile"]
     if raw:
         gate.verify(subject, doc, evidence)
     with lease.transaction() as (db, job, draft):

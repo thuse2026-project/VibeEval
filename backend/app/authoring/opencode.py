@@ -22,13 +22,14 @@ from uuid import uuid4
 import docker
 import httpx
 
+from app.authoring import catalog, metering
 from app.authoring.skill import skill_digest, skill_files
 from app.exam_flow.types import digest
 
 NAME = "vibeeval-question-authoring"
-MODEL = "deepseek-flash"
-MODELS = {MODEL: "DeepSeek Flash", "deepseek-v4-pro": "DeepSeek Pro"}
-EFFORTS = {"none": "none", "low": "low", "medium": "high", "high": "high", "max": "max"}
+MODEL = catalog.FLASH
+MODELS = catalog.NAMES
+EFFORTS = {k: ("high" if k == "medium" else k) for k in catalog.EFFORT_NAMES}
 GUEST = Path(__file__).with_name("guest.py")
 LIMIT = 2 * 1024 * 1024
 
@@ -45,20 +46,55 @@ def effort_suffix(record):
     effort = record.get("effort", "none")
     if effort == "none" or effort not in EFFORTS:
         return ""
-    if effort == "medium":
+    if effort == "medium" and record.get("model") != catalog.HELIUM:
         return " · 思考 medium（按 high 执行）"
     return " · 思考 " + effort
 
 
-def effort_options(payload, effort):
+def effort_options(payload, effort, *, model=MODEL, signatures=None):
     """Only the worker can select the upstream thinking mode.
 
     The native OpenCode variant governs tool-history serialization. At the
     DeepSeek boundary preserve the requested alias (medium maps to high).
     Never log, extract or persist reasoning text in a job or its receipts.
     """
-    if effort not in EFFORTS:
+    if not catalog.supported(model, effort, legacy=True):
         raise RunError("MODEL_CONFIGURATION")
+    if model == catalog.HELIUM:
+        # Only a host-controlled reasoning_effort crosses this adapter.
+        request = {
+            key: payload[key]
+            for key in (
+                "model",
+                "stream",
+                "tools",
+                "tool_choice",
+                "response_format",
+                "max_tokens",
+            )
+            if key in payload
+        }
+        messages = []
+        for message in payload["messages"]:
+            row = {
+                k: v
+                for k, v in message.items()
+                if k in ("role", "name", "content", "tool_calls", "tool_call_id")
+            }
+            if row.get("tool_calls"):
+                row["tool_calls"] = [
+                    {
+                        **{
+                            k: v
+                            for k, v in call.items()
+                            if k in ("id", "function", "type")
+                        },
+                        **(signatures or {}).get(call.get("id"), {}),
+                    }
+                    for call in row["tool_calls"]
+                ]
+            messages.append(row)
+        return dict(**request, messages=messages, reasoning_effort=effort)
     request = dict(payload)
     request.pop("reasoning_effort", None)
     if effort == "none":
@@ -83,6 +119,31 @@ def effort_options(payload, effort):
 def policy(model=MODEL):
     if model not in MODELS:
         raise RunError("MODEL_CONFIGURATION")
+    local = "http://127.0.0.1:4097/v1"
+    spec = catalog.CAPABILITIES[model]
+    if model == catalog.HELIUM:
+        provider = {
+            "name": "AIHubMix",
+            "package": "@opencode/ai/providers/openai-compatible",
+            "settings": {"baseURL": local, "apiKey": "{env:VIBE_LOCAL_TOKEN}"},
+            "models": {
+                model: {
+                    "name": spec.name,
+                    "modelID": model,
+                    "capabilities": {
+                        "tools": True,
+                        "input": ["text"],
+                        "output": ["text"],
+                    },
+                    "limit": {"context": spec.context, "output": 8192},
+                }
+            },
+        }
+    else:
+        provider = {
+            "settings": {"baseURL": local},
+            "models": {model: {"name": spec.name}},
+        }
     return {
         "permissions": [
             dict(action="*", resource="*", effect="deny"),
@@ -95,12 +156,7 @@ def policy(model=MODEL):
             dict(action="skill", resource="*", effect="deny"),
             dict(action="skill", resource=NAME, effect="allow"),
         ],
-        "providers": {
-            "deepseek": {
-                "settings": {"baseURL": "http://127.0.0.1:4097/v1"},
-                "models": {model: {"name": MODELS[model]}},
-            }
-        },
+        "providers": {spec.provider: provider},
     }
 
 
@@ -385,7 +441,82 @@ class TurnProgress:
         self.remaining -= 1
 
 
-def relay(settings, channel, payload, usage, reserve, *, retry=True):
+def helium_delta(part, ids, signatures):
+    """Keep opaque function signatures only in the worker's session memory."""
+    for choice in part.get("choices") or []:
+        delta = choice.get("delta") or {}
+        for field in (
+            "reasoning",
+            "reasoning_content",
+            "reasoning_details",
+            "thoughts",
+        ):
+            delta.pop(field, None)
+        for tool in delta.get("tool_calls") or []:
+            index = tool.get("index", 0)
+            if tool.get("id"):
+                ids[index] = tool["id"]
+            extra = {
+                k: tool.pop(k)
+                for k in ("extra_content", "thought_signature", "thoughtSignature")
+                if k in tool
+            }
+            if extra and index in ids:
+                signatures.setdefault(ids[index], {}).update(extra)
+
+
+def _receive(response, channel, model, receipt, signatures):
+    # A cancelled lease must not write a result. Drain only this response so
+    # even the last usage frame can settle its already-existing reservation.
+    total, ids = 0, {}
+    truncated = False
+    disconnected = None
+    try:
+        channel.send(status=200, mime="text/event-stream")
+    except OSError as error:
+        disconnected = error
+    for line in response.iter_lines():
+        total += len(line)
+        if total > 4 * LIMIT:
+            raise RunError("MODEL_SIZE")
+        if line.startswith("data:") and line[5:].strip() != "[DONE]":
+            part = json.loads(line[5:])
+            if part.get("model"):
+                if part["model"] != model:
+                    receipt["mismatch"] = True
+                receipt["identified"] = True
+            if any(
+                c.get("finish_reason") == "length" for c in part.get("choices") or []
+            ):
+                truncated = True
+            if part.get("usage"):
+                receipt["actual"] = metering.normalize(part["usage"])
+            if model == catalog.HELIUM:
+                helium_delta(part, ids, signatures)
+                line = "data: " + json.dumps(part, ensure_ascii=False)
+        if not disconnected and not receipt["mismatch"]:
+            try:
+                channel.check()
+                channel.send(chunk=base64.b64encode((line + "\n").encode()).decode())
+            except Exception as error:
+                disconnected = error
+    if disconnected:
+        raise disconnected
+    if receipt["mismatch"] or (
+        model == catalog.HELIUM and not receipt.get("identified")
+    ):
+        receipt["mismatch"] = True
+        raise RunError("MODEL_MISMATCH")
+    if (
+        not receipt["actual"].get("prompt_tokens")
+        or "completion_tokens" not in receipt["actual"]
+    ):
+        raise RunError("MODEL_USAGE")
+    channel.send(done=True)
+    return truncated
+
+
+def relay(settings, channel, payload, usage, reserve, *, retry=True, signatures=None):
     if (
         settings.model not in MODELS
         or payload.get("model") != settings.model
@@ -394,81 +525,67 @@ def relay(settings, channel, payload, usage, reserve, *, retry=True):
         raise RunError("MODEL_CONFIGURATION")
     if not payload.get("stream") or not isinstance(payload.get("messages"), list):
         raise RunError("MODEL_PROTOCOL")
-    # Reasoning tokens share the output window with the final JSON. Charge
-    # the entire window before transmission, including any tool follow-ups.
     limit = 12288 if payload.get("thinking") == {"type": "enabled"} else 8192
     payload["max_tokens"] = min(int(payload.get("max_tokens", limit)), limit)
     if payload["max_tokens"] < 1:
         raise RunError("MODEL_PROTOCOL")
     payload["stream_options"] = {"include_usage": True}
     raw = json.dumps(payload, ensure_ascii=False).encode()
-    reserve(len(raw), payload["max_tokens"])
     headers = {
         "Authorization": "Bearer " + settings.api_key,
         "Content-Type": "application/json",
     }
-    # Retry connection setup or an explicit temporary refusal only. Never
-    # replay an interrupted stream or a request with an unknown outcome.
-    with httpx.Client(
-        trust_env=False,
-        timeout=120,
-        transport=httpx.HTTPTransport(retries=1, trust_env=False),
-    ) as client:
-        with client.stream(
-            "POST",
-            settings.base_url + "/chat/completions",
-            headers=headers,
-            content=raw,
-        ) as response:
-            if retry and response.status_code == 503:
-                response.close()
-                time.sleep(1)
-                channel.check()
-                return relay(settings, channel, payload, usage, reserve, retry=False)
-            if response.status_code != 200:
-                codes = {
-                    401: "MODEL_CONFIGURATION",
-                    402: "MODEL_QUOTA",
-                    403: "MODEL_FORBIDDEN",
-                    429: "MODEL_LIMIT",
-                }
-                raise RunError(codes.get(response.status_code, "MODEL_UNAVAILABLE"))
-            channel.send(status=200, mime="text/event-stream")
-            total = 0
-            meter = None
-            truncated = False
-            for line in response.iter_lines():
-                channel.check()
-                total += len(line)
-                if total > 4 * LIMIT:
-                    raise RunError("MODEL_SIZE")
-                if line.startswith("data:") and line[5:].strip() != "[DONE]":
-                    part = json.loads(line[5:])
-                    if part.get("model") and part["model"] != settings.model:
-                        raise RunError("MODEL_MISMATCH")
-                    if any(
-                        c.get("finish_reason") == "length"
-                        for c in part.get("choices") or []
-                    ):
-                        truncated = True
-                    if part.get("usage"):
-                        meter = part["usage"]
-                channel.send(chunk=base64.b64encode((line + "\n").encode()).decode())
-            if not meter:
-                raise RunError("MODEL_USAGE")
-            usage(
-                {
-                    field: int(meter.get(field, 0))
-                    for field in (
-                        "prompt_tokens",
-                        "completion_tokens",
-                        "prompt_cache_hit_tokens",
-                        "prompt_cache_miss_tokens",
+    if signatures is None:
+        signatures = {}
+    # Every transmitted request, including an explicit 503 retry, gets its own
+    # immutable rate and receipt. Never replay a stream of uncertain outcome.
+    call_id = reserve(len(raw), payload["max_tokens"])
+    receipt = dict(actual={}, mismatch=False)
+    try:
+        with httpx.Client(
+            trust_env=False,
+            timeout=120,
+            transport=httpx.HTTPTransport(retries=1, trust_env=False),
+        ) as client:
+            with client.stream(
+                "POST",
+                settings.base_url + "/chat/completions",
+                headers=headers,
+                content=raw,
+            ) as response:
+                if response.status_code == 200:
+                    return _receive(
+                        response, channel, settings.model, receipt, signatures
                     )
-                }
-            )
-            channel.send(done=True)
-            return truncated
+                try:
+                    body = json.loads(response.read())
+                    if isinstance(body, dict):
+                        receipt["actual"] = metering.normalize(body.get("usage"))
+                        receipt["mismatch"] = (
+                            body.get("model", settings.model) != settings.model
+                        )
+                except (ValueError, TypeError):
+                    pass
+                if not (
+                    retry and response.status_code == 503 and not receipt["actual"]
+                ):
+                    codes = {
+                        401: "MODEL_CONFIGURATION",
+                        402: "MODEL_QUOTA",
+                        403: "MODEL_FORBIDDEN",
+                        429: "MODEL_LIMIT",
+                    }
+                    raise RunError(codes.get(response.status_code, "MODEL_UNAVAILABLE"))
+    finally:
+        if isinstance(call_id, str):
+            usage(receipt["actual"], call_id=call_id, mismatch=receipt["mismatch"])
+        elif receipt["actual"]:
+            usage(receipt["actual"])
+    time.sleep(1)
+    channel.check()
+    return relay(
+        settings, channel, payload, usage, reserve, retry=False, signatures=signatures
+    )
 
 
 def completed_tools(messages):
@@ -538,9 +655,13 @@ def run_turn(
     timeout=600,
     complete=None,
     effort="none",
+    signatures=None,
 ):
-    if effort not in EFFORTS:
+    model = settings.model if settings is not None else MODEL
+    if not catalog.supported(model, effort, legacy=True):
         raise RunError("MODEL_CONFIGURATION")
+    if signatures is None:
+        signatures = {}
     if not re.fullmatch("[A-Za-z0-9_-]{1,128}", key) or (recover and not session):
         raise RunError("TURN_ID")
     end = time.monotonic() + timeout
@@ -551,7 +672,6 @@ def run_turn(
         check()
 
     guard()
-    model = settings.model if settings is not None else MODEL
     with isolated(engine, image, scope, files, source, model) as connection:
         channel = Channel(connection, guard)
         channel.send(
@@ -560,7 +680,7 @@ def run_turn(
             session=session,
             recover=recover,
             model=model,
-            variant=EFFORTS[effort],
+            variant=effort if model == catalog.HELIUM else EFFORTS[effort],
         )
         ready = False
         current = None
@@ -589,9 +709,14 @@ def run_turn(
                     raise RunError("INTERRUPTED")
                 progress.before(event["payload"])
                 payload = effort_options(
-                    structured_delivery(event["payload"], complete), effort
+                    structured_delivery(event["payload"], complete),
+                    effort,
+                    model=model,
+                    signatures=signatures,
                 )
-                truncated = relay(settings, channel, payload, usage, reserve)
+                truncated = relay(
+                    settings, channel, payload, usage, reserve, signatures=signatures
+                )
                 if truncated:
                     progress.truncated += 1
             elif kind == "tool" and current:

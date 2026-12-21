@@ -7,6 +7,7 @@ from dataclasses import replace
 from sqlalchemy import select
 
 from app.authoring import (
+    catalog,
     compact,
     constraints,
     delivery,
@@ -453,7 +454,7 @@ def parse(doc, packet, row):
     return result
 
 
-def carry(current, prior, effort):
+def carry(current, prior, effort, model=MODEL):
     if not prior:
         return []
     selected = []
@@ -466,6 +467,7 @@ def carry(current, prior, effort):
         packet = batch["packet"]
         if (
             digest(packet["shared"]) != digest(current["shared"])
+            or batch["receipt"].get("model", MODEL) != model
             or batch["receipt"].get("effort", "none") != effort
         ):
             return []
@@ -521,7 +523,7 @@ def combine(doc, current, batches, revision):
             probe=probe,
         ),
     )
-    table, review = compact.present(current, result)
+    table, review = compact.present(current, result, batches[-1]["receipt"]["model"])
     for key, explanation in coverage(current, issues, aligned).items():
         table["questions"][key]["alignment"] = explanation
     table.update(protocol=PROTOCOL, reused=sorted(reused))
@@ -531,7 +533,8 @@ def combine(doc, current, batches, revision):
 def inspect(agent, doc, behavior, image, prior):
     current = grid(agent.inputs, doc, behavior, image)
     revision = agent.lease.revision
-    batches = carry(current, prior, agent.effort)
+    profile = agent.inputs.checkpoint.get("profile") or {}
+    batches = carry(current, prior, agent.effort, profile.get("audit_model", MODEL))
     reused = {k for b in batches for k in b["active"]}
     pending = sorted(current["questions"].keys() - reused)
     if pending:
@@ -638,7 +641,7 @@ def verify(material, doc, evidence, *, approved=True):
         if alignment:
             normalized["coverage"] = alignment
         if (
-            receipt["model"] != MODEL
+            not catalog.bound_receipt(evidence, receipt)
             or receipt.get("delivery") != attachment
             or receipt["input_hash"] != digest(prompt)
             or receipt["output_hash"] != digest(result)

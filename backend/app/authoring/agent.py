@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from pydantic import ValidationError
 
 from app.authoring import (
+    catalog,
     delivery,
     native,
     opencode,
@@ -152,6 +153,7 @@ def inputs(lease):
                     and prior.digest == lease.digest
                     and prior.action == "draft"
                     and records.resumable(prior)
+                    and prior.checkpoint.get("profile") == checkpoint.get("profile")
                     and prior.checkpoint.get("question") == checkpoint.get("question")
                     and prior.checkpoint.get("questions") == checkpoint.get("questions")
                 ):
@@ -283,6 +285,7 @@ def inputs(lease):
                 group = previous.step.partition("_repair")[0]
                 resuming = (
                     checkpoint.get("resumed_from") == previous.id
+                    and cached.get("profile") == checkpoint.get("profile")
                     and previous.revision == lease.revision
                     and previous.digest == lease.digest
                     and records.resumable(previous)
@@ -573,7 +576,15 @@ def repair_note(error):
 
 
 def recovered_draft(
-    prior, prompt, validate, references, *, effort="none", attachment=None, paths=()
+    prior,
+    prompt,
+    validate,
+    references,
+    *,
+    effort="none",
+    model=opencode.MODEL,
+    attachment=None,
+    paths=(),
 ):
     """Replay a rejected draft and its last metadata supplement, never a review.
 
@@ -592,7 +603,7 @@ def recovered_draft(
             or not 1 <= len(turns) <= 3
             or any(
                 t["role"] != "author"
-                or t.get("model", opencode.MODEL) != opencode.MODEL
+                or t.get("model", opencode.MODEL) != model
                 or t.get("effort", "none") != effort
                 or t["scope"] != first["scope"]
                 or t["session"] != first["session"]
@@ -626,7 +637,7 @@ def recovered_draft(
             require_tools(tools, references(result))
         return result, dict(
             **({"delivery": attachment} if attachment else {}),
-            model=opencode.MODEL,
+            model=model,
             effort=effort,
             input_hash=first["request"],
             output_hash=digest(result),
@@ -691,16 +702,26 @@ class Agent:
     def __init__(self, lease, settings, material):
         self.lease = lease
         self.cfg = settings
-        self.effort = effort_of(settings) if settings is not None else "none"
+        self.profile = material.checkpoint.get("profile")
+        if self.profile:
+            if not catalog.permitted(self.profile):
+                raise RunError("MODEL_CONFIGURATION")
+            self.effort = self.profile["effort"]
+        else:
+            self.effort = effort_of(settings) if settings is not None else "none"
         self.inputs = material
         self.source = material.source
         self.files = {p: v.encode() for p, v in material.files.items()}
         self.journal = deepcopy(material.checkpoint.get("turns", {}))
         self.sessions = {}
-        if material.session:
+        self.signatures = {}
+        if material.session and material.session.get("model") != catalog.HELIUM:
             self.sessions["author"] = material.session
 
     def model_for(self, role):
+        if self.profile:
+            review = audit_role(role) or role in ("reconcile", "preliminary", "final")
+            return self.profile["audit_model" if review else "model"]
         return (
             self.cfg.audit_model
             if audit_role(role) or role == "reconcile"
@@ -710,7 +731,9 @@ class Agent:
     def turn(self, step, role, prompt, *, format_only=False, inline=False):
         lease = self.lease
         model = self.model_for(role)
-        if model not in opencode.MODELS or self.effort not in opencode.EFFORTS:
+        if model not in catalog.allowed() or not catalog.supported(
+            model, self.effort, legacy=not self.profile
+        ):
             raise RunError("MODEL_CONFIGURATION")
         request = digest(prompt)
         trace = self.journal.setdefault(
@@ -775,10 +798,13 @@ class Agent:
 
         if lease.attempt > 1:
             opencode.reap(self.cfg.engine, self.cfg.cli, scope, self.source)
+        llm = self.cfg.helium if model == catalog.HELIUM else self.cfg.llm
+        if not llm or (model == catalog.HELIUM and llm.model != model):
+            raise RunError("MODEL_CONFIGURATION")
         answer = opencode.run_turn(
             self.cfg.engine,
             self.cfg.cli,
-            replace(self.cfg.llm, model=model),
+            replace(llm, model=model),
             scope=scope,
             files=self.files,
             source=self.source,
@@ -792,6 +818,11 @@ class Agent:
             effort=self.effort,
             usage=lease.meter,
             timeout=self.cfg.timeout,
+            **(
+                {"signatures": self.signatures.setdefault(scope, {})}
+                if model == catalog.HELIUM
+                else {}
+            ),
             # All selected source bytes are already delivered in inline mode.
             complete=(
                 (lambda _: True)
@@ -848,6 +879,7 @@ class Agent:
                 validate,
                 references,
                 effort=self.effort,
+                model=self.model_for(role),
                 attachment=attachment,
                 paths=self.inputs.files,
             )

@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
 from app.admin.authoring import owned_task
+from app.authoring import metering, pricing
 from app.authoring.opencode import RunError
 from app.authoring.records import active_run, event, get_draft, repair_validation, usage
 from app.db.models import AuthoringRun as Run
@@ -43,7 +44,7 @@ class Budget:
 
     def reserve(self, calls, size, limit):
         def tokens(row, field):
-            return row["actual"][field] if "actual" in row else row[field]
+            return row.get("actual", {}).get(field, row[field])
 
         if (
             len(calls) >= self.requests
@@ -212,29 +213,94 @@ class Lease:
 
     def capacity(self, db, size, limit):
         rows = db.scalars(select(Run.calls).where(Run.task_id == self.task))
-        return self.budget.reserve([c for row in rows for c in row], size, limit)
+        # Trial grading has its own bounded grading protocol. Do not let a
+        # copied trial or its budget change the authoring safety limit.
+        return self.budget.reserve(
+            [c for row in rows for c in row if not c.get("submission")], size, limit
+        )
 
-    def reserve(self, size, limit, *, model=None, effort="none"):
+    def reserve(
+        self, size, limit, *, model=None, effort="none", submission=None, phase=None
+    ):
         with self.transaction() as (db, job, _):
-            charge = self.capacity(db, size, limit)
+            if submission:
+                charge = dict(prompt_tokens=size, completion_tokens=limit)
+            else:
+                charge = self.capacity(db, size, limit)
+            now = int(time.time())
+            call_id = uuid4().hex
             job.calls = [
                 *job.calls,
-                dict(**charge, role=job.step, model=model, effort=effort),
+                dict(
+                    **charge,
+                    id=call_id,
+                    attempt=self.attempt,
+                    at=now,
+                    role=job.step,
+                    model=model,
+                    effort=effort,
+                    phase=phase or metering.stage(job.action, job.step, job.checkpoint),
+                    rate=pricing.snapshot(model, now, pricing.rates()),
+                    **({"submission": submission} if submission else {}),
+                ),
             ]
             self.record(db, job, "request", dict(count=len(job.calls)))
+            return call_id
 
-    def meter(self, actual):
-        if (
-            any(type(v) is not int or v < 0 for v in actual.values())
-            or not actual.get("prompt_tokens")
-            or "completion_tokens" not in actual
+    def meter(self, actual, *, call_id=None, mismatch=False):
+        """Close only the identified reservation, even after a cancellation.
+
+        A delayed network receipt can settle this attempt's counters, never
+        update a draft, change a lease, resume a job or authorize another call.
+        Parallel trial requests may complete in any order.
+        """
+        counters = metering.normalize(actual)
+        if not call_id and (
+            not counters.get("prompt_tokens") or "completion_tokens" not in counters
         ):
             raise RunError("MODEL_USAGE")
-        with self.transaction() as (db, job, _):
-            if not job.calls or "actual" in job.calls[-1]:
+        with self.factory.begin() as db:
+            owned_task(db, self.task, self.owner, lock=True)
+            job = db.get(Run, self.id)
+            if not job or (job.task_id, job.creator, job.item_key) != (
+                self.task,
+                self.owner,
+                self.item,
+            ):
+                raise Stale()
+            if not call_id and (
+                self.lost.is_set() or job.lease != self.token or job.status != "running"
+            ):
+                raise Stale()
+            calls = list(job.calls)
+            index = (
+                next((i for i, c in enumerate(calls) if c.get("id") == call_id), None)
+                if call_id
+                else len(calls) - 1
+            )
+            if (
+                index is None
+                or index < 0
+                or calls[index].get("attempt") != self.attempt
+            ):
                 raise RunError("MODEL_USAGE")
-            job.calls = [*job.calls[:-1], {**job.calls[-1], "actual": actual}]
-            self.record(db, job, "usage", usage(job.calls))
+            row = calls[index]
+            if "closed_at" in row:
+                if (
+                    call_id
+                    and row.get("actual", {}) == counters
+                    and bool(row.get("mismatch")) == mismatch
+                ):
+                    return
+                raise RunError("MODEL_USAGE")
+            row = {**row, "closed_at": int(time.time())}
+            if counters:
+                row["actual"] = counters
+            if mismatch:
+                row.update(rate=None, mismatch=True)
+            calls[index] = row
+            job.calls = calls
+            event(db, self.task, self.item, "usage", usage(calls), self.id)
 
     def complete(self, db, job):
         job.status = "done"

@@ -192,6 +192,38 @@ def passage_grader(db, resources, meta):
     return (receipt or {}).get("worker", {}).get("prompt") == answer_passages.VERSION
 
 
+def _complete(resources, sid, phase, client, payload):
+    # Only the disposable in-process trial app installs this observer. It
+    # follows each attempt, including provider errors and invalid proposals,
+    # without extending the sealed submission or the official scoring record.
+    meter = getattr(resources, "trial_meter", None)
+    if not meter or not getattr(resources, "authoring_trial", None):
+        return asyncio.run(client.complete(payload))
+    call = meter.reserve(
+        len(json.dumps(payload, ensure_ascii=False).encode()),
+        payload["max_tokens"],
+        model=payload["model"],
+        effort=payload.get("reasoning_effort", "none"),
+        submission=sid,
+        phase=phase,
+    )
+    usage = None
+    mismatch = False
+    try:
+        result = asyncio.run(client.complete(payload))
+        if isinstance(result, dict):
+            usage = result.get("usage")
+            mismatch = result.get("model", payload["model"]) != payload["model"]
+            if mismatch:
+                raise LLMError(502, "试考返回模型不符", usage=usage)
+        return result
+    except LLMError as error:
+        usage = error.usage
+        raise
+    finally:
+        meter.meter(usage, call_id=call, mismatch=mismatch)
+
+
 def propose(loaded, client=None, *, retry_unavailable_after=None):
     meta, exported, resources, _, questions, answers, rubric, interview = loaded
     sid = meta["submission_id"]
@@ -338,7 +370,7 @@ def propose(loaded, client=None, *, retry_unavailable_after=None):
                 max_tokens=8192,
                 **reasoning_options(settings),
             )
-            result = asyncio.run(client.complete(payload))
+            result = _complete(resources, sid, "trial", client, payload)
             usage = result.get("usage") or {}
             raw = result["choices"][0]["message"]["content"]
             if not isinstance(raw, str):
@@ -453,18 +485,20 @@ def propose_process(loaded, client=None):
         "有分时至少一条判断。证据不足给 null，并在 review_note 说明。"
     )
     try:
-        result = asyncio.run(
-            (client or LLMClient(settings)).complete(
-                dict(
-                    model=settings.model,
-                    messages=[
-                        dict(role="system", content=system),
-                        dict(role="user", content=payload),
-                    ],
-                    max_tokens=4096,
-                    **reasoning_options(settings),
-                )
-            )
+        result = _complete(
+            resources,
+            sid,
+            "process",
+            client or LLMClient(settings),
+            dict(
+                model=settings.model,
+                messages=[
+                    dict(role="system", content=system),
+                    dict(role="user", content=payload),
+                ],
+                max_tokens=4096,
+                **reasoning_options(settings),
+            ),
         )
         suggestion = ProcessSuggestion.model_validate_json(
             result["choices"][0]["message"]["content"]

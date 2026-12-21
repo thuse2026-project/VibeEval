@@ -1,6 +1,14 @@
 """Worker-side proof construction and re-verification before a paid trial."""
 
-from app.authoring import compact, constraints, facts, incremental, prompts, sources
+from app.authoring import (
+    catalog,
+    compact,
+    constraints,
+    facts,
+    incremental,
+    prompts,
+    sources,
+)
 from app.authoring.agent import audit_role, effort_of, require_tools
 from app.authoring.jobs import Rejected
 from app.authoring.opencode import EFFORTS, MODEL, MODELS, RunError, effort_suffix
@@ -18,7 +26,7 @@ def checked_read(entry, context, model, prompt, validate, paths, *, effort=None)
     if (
         model not in MODELS
         or receipt["model"] != model
-        or receipt.get("effort", "none") not in EFFORTS
+        or not catalog.supported(model, receipt.get("effort", "none"), legacy=True)
         or (effort is not None and receipt.get("effort", "none") != effort)
         or not receipt["session_hash"]
         or entry["context"] != context
@@ -447,13 +455,26 @@ def verify(material, doc, evidence):
         if proof.get("protocol") == compact.PROTOCOL:
             return compact.verify(material, doc, evidence)
         context = context_hash(material.source, data["skill"])
+        profile = evidence.get("model_profile") or {}
+        for field in ("blind", "reconciliation_receipt"):
+            if (
+                profile
+                and field in behavior
+                and not catalog.bound_receipt(
+                    evidence,
+                    behavior[field],
+                    reviewer=field == "reconciliation_receipt",
+                )
+            ):
+                raise ValueError("验证模型与回执不符")
         answers = checked_read(
             proof["solve"],
             context,
-            MODEL,
+            profile.get("model", MODEL),
             facts.solve_prompt(doc),
             lambda row: facts.solutions(doc, material.files, row),
             facts.solution_files,
+            effort=profile.get("effort"),
         )
         grid = with_pending(
             review_grid(data, doc, behavior, answers), proof.get("pending_audit")
@@ -462,10 +483,11 @@ def verify(material, doc, evidence):
             checked_read(
                 proof[key],
                 context,
-                proof[key]["receipt"]["model"],
+                profile.get("audit_model", proof[key]["receipt"]["model"]),
                 facts.audit_prompt(group),
                 lambda row, g=group: facts.assessments(doc, g, row),
                 lambda row, g=group: facts.audit_files(g),
+                effort=profile.get("effort"),
             )
         audit = assessments(grid, proof)
         if (
@@ -485,7 +507,7 @@ def verify(material, doc, evidence):
         receipt = evidence["review_receipt"]
         require_tools(receipt["tools"], final_files(doc, review))
         if (
-            receipt["model"] != MODEL
+            not catalog.bound_receipt(evidence, receipt)
             or receipt["input_hash"]
             != digest(prompts.review_prompt(data, "final", packet))
             or receipt["output_hash"]

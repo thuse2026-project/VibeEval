@@ -111,3 +111,18 @@ def name_for(model, effort):
     if effort == "medium" and model in (FLASH, PRO):
         return name + " · 思考 medium（按 high 执行）"
     return name + " · 思考 " + EFFORT_NAMES.get(effort, "未知")
+
+
+def bound_receipt(evidence, receipt, *, reviewer=True):
+    """A sealed version is checked against its own model, never today's menu."""
+    profile = evidence.get("model_profile")
+    if not profile:
+        return receipt["model"] == FLASH and supported(
+            FLASH, receipt.get("effort", "none"), legacy=True
+        )
+    expected = profile["audit_model" if reviewer else "model"]
+    return (
+        receipt["model"] == expected
+        and receipt.get("effort", "none") == profile["effort"]
+        and supported(expected, profile["effort"], legacy=True)
+    )

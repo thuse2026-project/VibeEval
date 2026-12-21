@@ -16,7 +16,17 @@ from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy import func, select
 
 from app.admin.authoring import owned_task
-from app.authoring import brief, certificate, constraints, native, preflight, sources
+from app.authoring import (
+    brief,
+    catalog,
+    certificate,
+    constraints,
+    metering,
+    native,
+    preflight,
+    pricing,
+    sources,
+)
 from app.authoring.draft import KIND_NAMES, Draft, Strict, apply_coding_rules
 from app.authoring.opencode import MODELS, effort_suffix
 from app.authoring.skill import skill_digest
@@ -69,7 +79,20 @@ class Selection(Strict):
     reference_id: SourceId | None = None
 
 
+class Choice(Strict):
+    model: str = Field(min_length=1, max_length=64)
+    effort: str = Field(min_length=1, max_length=12)
+    allow_aihubmix: bool = False
+
+
+class ModelChange(Strict):
+    revision: int = Field(ge=1)
+    model_version: int = Field(ge=0)
+    choice: Choice
+
+
 class NewDraft(Strict):
+    choice: Choice | None = None
     request_key: RequestKey
     goal: Message
     kind: QuestionKind | Literal["auto"] = "auto"
@@ -83,6 +106,7 @@ Code = Annotated[str, StringConstraints(strip_whitespace=False)]
 
 
 class Change(Strict):
+    choice: Choice | None = None
     request_key: RequestKey
     revision: int = Field(ge=1)
     goal: Message | None = None
@@ -103,12 +127,15 @@ class Change(Strict):
             self.restore is not None,
             self.transfer is not None,
         )
+        if self.choice and not self.selection:
+            raise ValueError("请在选择源码时确认模型")
         if sum(groups) != 1:
             raise ValueError("一次只能修改一组材料")
         return self
 
 
 class Action(Strict):
+    model_version: int | None = Field(None, ge=0)
     request_key: RequestKey
     revision: int = Field(ge=1)
     message: str = Field(default="", max_length=6000)
@@ -259,6 +286,86 @@ def event(db, task, key, kind, data=None, job=None):
     db.flush()
 
 
+def revision_request(body):
+    # Retain the fingerprints of HTTP requests made before model selection.
+    return digest(
+        body.model_dump(mode="json", exclude={"choice"} if not body.choice else set())
+    )
+
+
+def scope_key(data):
+    scope = data.get("scope")
+    if scope:
+        return digest(
+            [
+                scope["id"],
+                scope["selected_hash"],
+                scope.get("reference"),
+                scope.get("writable"),
+                (data.get("original") or {}).get("checksum"),
+            ]
+        )
+
+
+def model_selection(db, draft, data):
+    row = db.scalar(
+        select(AuthoringEvent)
+        .where(
+            AuthoringEvent.task_id == draft.task_id,
+            AuthoringEvent.item_key == draft.item_key,
+            AuthoringEvent.kind == "model",
+        )
+        .order_by(AuthoringEvent.sequence.desc())
+        .limit(1)
+    )
+    profile = row.data["profile"] if row else catalog.default_profile()
+    scope = scope_key(data)
+    consent = bool(row and scope and row.data.get("aihubmix_scope") == scope)
+    return dict(
+        **profile,
+        version=row.sequence if row else 0,
+        allow_aihubmix=consent,
+        available=catalog.permitted(profile),
+    )
+
+
+def select_model(db, draft, data, choice):
+    profile = dict(model=choice.model, effort=choice.effort, audit_model=choice.model)
+    check(catalog.permitted(profile), "请选择平台支持的模型和思考强度", 422)
+    previous = model_selection(db, draft, data)
+    scope = scope_key(data)
+    consent = previous["allow_aihubmix"] or choice.allow_aihubmix
+    if choice.model == catalog.HELIUM and scope:
+        check(consent, "请先授权 AIHubMix 和 Google 处理本题材料与对话", 422)
+    event(
+        db,
+        draft.task_id,
+        draft.item_key,
+        "model",
+        dict(profile=profile, aihubmix_scope=scope if consent else None),
+    )
+
+
+def change_model(db, owner, task, key, body):
+    owned_task(db, task, owner, lock=True)
+    draft = get_draft(db, task, key)
+    check(
+        draft.revision == body.revision and not active_run(db, task),
+        "请等当前操作结束或暂停后再切换模型",
+    )
+    check(draft.status != "local", "请先切回在线命题")
+    data = get_snapshot(db, draft)
+    old = model_selection(db, draft, data)
+    if old["version"] != body.model_version:
+        check(
+            (old["model"], old["effort"]) == (body.choice.model, body.choice.effort),
+            "模型设置已在其他页面更改，请刷新后再选择",
+        )
+        return draft
+    select_model(db, draft, data, body.choice)
+    return draft
+
+
 def same_request(db, task, body):
     rev = db.scalar(
         select(AuthoringRevision).where(
@@ -268,7 +375,7 @@ def same_request(db, task, body):
     )
     if rev:
         check(
-            rev.request_hash == digest(body.model_dump(mode="json")),
+            rev.request_hash == revision_request(body),
             "请求编号已用于另一项更改",
         )
     return rev
@@ -295,7 +402,7 @@ def save_revision(db, draft, snapshot, status, reason, *, body=None, write_key=N
             digest=draft.digest,
             snapshot=snapshot,
             request_key=body.request_key if body else write_key,
-            request_hash=digest(body.model_dump(mode="json")) if body else draft.digest,
+            request_hash=revision_request(body) if body else draft.digest,
             reason=reason,
             created_at=draft.updated_at,
         )
@@ -367,6 +474,8 @@ def create_draft(db, owner, task, body):
         "create",
         body=body,
     )
+    if body.choice:
+        select_model(db, draft, snapshot, body.choice)
     return draft
 
 
@@ -499,6 +608,8 @@ def edit(db, owner, task, key, body):
         reason = "scope"
     draft.session = {}
     save_revision(db, draft, data, status, reason, body=body)
+    if body.choice:
+        select_model(db, draft, data, body.choice)
     return draft
 
 
@@ -826,6 +937,8 @@ def enqueue(db, owner, task, key, body):
         )
         if not getattr(body, name)
     }
+    if body.model_version is None:
+        excluded.add("model_version")
     fingerprint = digest(body.model_dump(mode="json", exclude=excluded))
     if prior:
         check(
@@ -846,6 +959,26 @@ def enqueue(db, owner, task, key, body):
     check(data["scope"] and data["scope"].get("consent_at"), "请先指定并授权可用的源码")
     check(data["skill"] == skill_digest(), "命题 Skill 已升级，请重新确认命题范围")
     check(sources.visible_text(body.message), "请移除对话中的凭据", 422)
+    choice = model_selection(db, draft, data)
+    check(
+        body.model_version == choice["version"]
+        or (body.model_version is None and not choice["version"]),
+        "模型设置已更改，请刷新后确认",
+    )
+    if body.action != "release":
+        check(choice["available"], "已选的模型或强度不再可用，请重新选择")
+        check(
+            choice["model"] != catalog.HELIUM or choice["allow_aihubmix"],
+            "源码范围已变化，请重新授权 AIHubMix 和 Google 或改用 DeepSeek",
+        )
+    # Pre-selector clients have no model version. Keep their existing worker
+    # routing until a choice is saved. They cannot bypass a saved selection.
+    profile = (
+        {k: choice[k] for k in ("model", "effort", "audit_model", "version")}
+        if body.model_version is not None
+        else None
+    )
+    revising = bool(data.get("document"))
     job_id = "job_" + uuid4().hex
     action = body.action
     if body.trial_only:
@@ -938,7 +1071,7 @@ def enqueue(db, owner, task, key, body):
             job_id,
             body.request_key,
             fingerprint,
-            dict(dialogue=dict(message=message, mode=action)),
+            dict(profile=profile, dialogue=dict(message=message, mode=action)),
         )
     check(not body.auto_repair or action == "draft", "请在确认方案或修订时授权", 422)
     if body.require_checks:
@@ -990,6 +1123,13 @@ def enqueue(db, owner, task, key, body):
                 "continue_review",
             )
         }
+        previous_profile = previous.checkpoint.get("profile")
+        checkpoint["profile"] = (
+            previous_profile
+            if previous_profile and previous_profile.get("version") == choice["version"]
+            else profile
+        )
+        checkpoint["revising"] = previous.checkpoint.get("revising", revising)
         checkpoint["resumed_from"] = previous.id
         if action == "validate" and previous.checkpoint.get("image_binding"):
             # The creator, item, revision and digest have already been checked.
@@ -1377,6 +1517,8 @@ def enqueue(db, owner, task, key, body):
         body.request_key,
         fingerprint,
         dict(
+            profile=profile,
+            revising=revising,
             question=body.question,
             auto_repair=body.auto_repair,
             cycle=int(body.auto_repair),
@@ -1515,6 +1657,7 @@ def follow_up(db, draft, job, action, *, question=None, questions=None, feedback
             if not targets or targets - {f"q{n}" for n in limited}:
                 return
     checkpoint = dict(
+        profile=job.checkpoint.get("profile"),
         auto_repair=True,
         limit_question=scope,
         root=job.checkpoint.get("root", job.id),
@@ -1607,7 +1750,10 @@ def cancel(db, owner, task, key, jid):
 def usage(calls):
     return dict(
         requests=len(calls),
-        uncertain=sum("actual" not in c for c in calls),
+        uncertain=sum(
+            not {"prompt_tokens", "completion_tokens"} <= c.get("actual", {}).keys()
+            for c in calls
+        ),
         input=sum(c.get("actual", {}).get("prompt_tokens", 0) for c in calls),
         output=sum(c.get("actual", {}).get("completion_tokens", 0) for c in calls),
         cached=sum(
@@ -1631,6 +1777,7 @@ def job_info(row):
         revision=row.revision,
         action=row.action,
         can_resume=resumable(row),
+        profile=row.checkpoint.get("profile"),
         source_issue=row.checkpoint.get("source_issue"),
         probe_preview=row.checkpoint.get("probe_preview", []),
         trial_only=bool(row.checkpoint.get("trial_only")),
@@ -1871,6 +2018,7 @@ def current(db, draft):
     carried = pending_review(db, draft, snapshot, latest)
     result = {
         **list_item(draft, latest),
+        "choice": model_selection(db, draft, snapshot),
         "automatic": True,
         "discussions": history(db, draft),
         "requirements": requirements(snapshot),
@@ -2037,6 +2185,26 @@ def current(db, draft):
     return result
 
 
+def expense_report(db, task):
+    # Select counters and trial metadata only. Do not hydrate the large
+    # checkpoints (drafts, raw proposals, programs) for a meter refresh.
+    rows = db.execute(
+        select(
+            AuthoringRun.id,
+            AuthoringRun.item_key,
+            AuthoringRun.revision,
+            AuthoringRun.action,
+            AuthoringRun.status,
+            AuthoringRun.attempts,
+            AuthoringRun.calls,
+            AuthoringRun.checkpoint["trials"].label("trials"),
+        )
+        .where(AuthoringRun.task_id == task)
+        .order_by(AuthoringRun.created_at, AuthoringRun.id)
+    )
+    return metering.statement(rows)
+
+
 def job_task(db, owner, task):
     owned_task(db, task, owner)
     drafts = db.scalars(
@@ -2051,7 +2219,7 @@ def job_task(db, owner, task):
             continue
         if job.item_key not in recent or job.status in ACTIVE:
             recent[job.item_key] = job
-    calls = [call for j in jobs for call in j.calls]
+    calls = [call for j in jobs for call in j.calls if not call.get("submission")]
     return dict(
         id=task,
         read_only=not enabled(),
@@ -2062,4 +2230,6 @@ def job_task(db, owner, task):
         active=next((job_info(j) for j in jobs if j.status in ACTIVE), None),
         usage=usage(calls),
         model_usage=model_usage(calls),
+        fees=expense_report(db, task),
+        models=pricing.menu(),
     )

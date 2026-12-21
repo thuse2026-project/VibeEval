@@ -764,6 +764,7 @@ def run(
             seal = binding_hash(db.get(PaperVersionBinding, version))
         app.state.question_bank = TrialCatalogue(username, version)
         app.state.stage_resources.authoring_trial = TrialPermit(version, seal)
+        app.state.stage_resources.trial_meter = lease
         app.state.stage_resources.authoring_trial_worker = compiled.release["worker"][
             "prompt"
         ]

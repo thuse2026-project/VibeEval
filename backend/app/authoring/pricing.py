@@ -147,7 +147,23 @@ def menu(at=None):
                 rate=public_rate(snapshot(model, at, card)),
             )
         )
-    return dict(options=options, at=at, currency=card.currency if card else None)
+    grader = os.getenv("LLM_MODEL")
+    effort = os.getenv("VIBEEVAL_GRADING_REASONING_EFFORT", "high")
+    return dict(
+        options=options,
+        at=at,
+        currency=card.currency if card else None,
+        grader=(
+            dict(
+                model=grader,
+                name=catalog.NAMES[grader],
+                effort=effort,
+                rate=public_rate(snapshot(grader, at, card)),
+            )
+            if grader in catalog.NAMES and catalog.supported(grader, effort)
+            else None
+        ),
+    )
 
 
 def amount(actual, unit):

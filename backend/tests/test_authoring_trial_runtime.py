@@ -50,7 +50,13 @@ class FixtureGrader:
                 review_note="",
             )
         return dict(
-            choices=[dict(message=dict(content=json.dumps(result, ensure_ascii=False)))]
+            model=payload["model"],
+            usage=dict(
+                prompt_tokens=90, completion_tokens=25, prompt_cache_hit_tokens=60
+            ),
+            choices=[
+                dict(message=dict(content=json.dumps(result, ensure_ascii=False)))
+            ],
         )
 
     def mark(self, answers, criterion):
@@ -161,6 +167,20 @@ class TrialRuntimeTests(unittest.TestCase):
                 probe,
             )
         rows = receipt["trials"]
+        self.assertEqual(self.lease.reserve.call_count, grader.calls)
+        self.assertEqual(self.lease.meter.call_count, grader.calls)
+        self.assertEqual(
+            {call.kwargs["phase"] for call in self.lease.reserve.call_args_list},
+            {"trial", "process"} if doc.coding else {"trial"},
+        )
+        self.assertTrue(
+            all(
+                call.kwargs["submission"] in {r["submission_id"] for r in rows}
+                for call in self.lease.reserve.call_args_list
+            )
+        )
+        for call in self.lease.meter.call_args_list:
+            self.assertEqual(call.args[0]["prompt_cache_hit_tokens"], 60)
         self.assertEqual(receipt["protocol"], certificate.ADMISSION)
         self.assertTrue(all(r["locked"] and r["worker_completed"] for r in rows))
         self.assertEqual(len({r["submission_id"] for r in rows}), len(rows))

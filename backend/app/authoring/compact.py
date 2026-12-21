@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from app.authoring import constraints, facts, prompts, sources
+from app.authoring import catalog, constraints, facts, prompts, sources
 from app.authoring.agent import require_tools
 from app.authoring.draft import Strict
 from app.authoring.opencode import MODEL, RunError
@@ -210,7 +210,7 @@ def parse(doc, row):
     return value
 
 
-def present(packet, result):
+def present(packet, result, model=MODEL):
     targets, warnings, issues = {}, [], []
     for item in result["issues"]:
         key = f"q{item['question']}"
@@ -247,7 +247,7 @@ def present(packet, result):
     )
     table = dict(
         protocol=PROTOCOL,
-        models={"audit": MODEL},
+        models={"audit": model},
         reused=[],
         contrast=probe,
         profile="expanded" if expanded else "standard",
@@ -288,7 +288,7 @@ def inspect(agent, doc, behavior):
         lambda _: {s.path for s in doc.sources.values()},
     )
     independent(data, receipt)
-    table, review = present(packet, result)
+    table, review = present(packet, result, receipt["model"])
     proof = dict(
         protocol=PROTOCOL,
         source_steps=True,
@@ -308,13 +308,13 @@ def verify(material, doc, evidence):
     if proof.get("source_steps"):
         packet = traced_packet(packet, material.files, behavior)
     result = parse(doc, proof["result"])
-    table, review = present(packet, result)
+    table, review = present(packet, result, receipt["model"])
     independent(data, receipt)
     require_tools(receipt["tools"], {s.path for s in doc.sources.values()})
     if (
         not enabled(data)
         or review["verdict"] != "通过"
-        or receipt["model"] != MODEL
+        or not catalog.bound_receipt(evidence, receipt)
         or proof["context"] != digest([material.source, data["skill"], behavior])
         or proof["grid_hash"] != digest(packet)
         or receipt["input_hash"] != digest(prompt(packet))

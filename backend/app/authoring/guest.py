@@ -149,14 +149,22 @@ def messages(api, base):
 
 def turn(api, job):
     selected = job.get("model", MODEL)
-    if selected not in (MODEL, "deepseek-v4-pro"):
-        raise ValueError("unexpected model")
+    variant = job.get("variant", "none")
+    if selected in (MODEL, "deepseek-v4-pro") and variant in (
+        "none",
+        "low",
+        "high",
+        "max",
+    ):
+        model = dict(providerID="deepseek", id=selected, variant=variant)
+    elif selected == "gemini-helium" and variant in ("minimal", "low", "medium"):
+        # This custom provider has no native OpenCode variants. The host sets
+        # reasoning_effort after validating both the job and the request.
+        model = dict(providerID="aihubmix", id=selected)
+    else:
+        raise ValueError("unexpected model or effort")
     sid = job.get("session")
     if not sid:
-        variant = job.get("variant", "none")
-        if variant not in ("none", "low", "high", "max"):
-            raise ValueError("unexpected effort")
-        model = dict(providerID="deepseek", id=selected, variant=variant)
         sid = api("session", dict(title="VibeEval", agent="build", model=model))[
             "data"
         ]["id"]
@@ -204,7 +212,11 @@ def turn(api, job):
                 break
             if msg["type"] != "assistant":
                 continue
-            if msg["model"]["id"] != selected:
+            if (
+                msg["model"]["id"] != selected
+                or msg["model"].get("providerID", model["providerID"])
+                != model["providerID"]
+            ):
                 raise ValueError("unexpected model")
             for part in reversed(msg["content"]):
                 if part["type"] == "text" and not answer:
@@ -244,6 +256,7 @@ def main():
         os.environ,
         HOME="/state/home",
         DEEPSEEK_API_KEY=relay.token,
+        VIBE_LOCAL_TOKEN=relay.token,
         OPENCODE_PASSWORD=password,
         OPENCODE_DISABLE_AUTOUPDATE="1",
     )

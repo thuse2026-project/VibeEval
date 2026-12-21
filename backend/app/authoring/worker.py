@@ -11,6 +11,7 @@ import httpx
 from fastapi import HTTPException
 
 from app.authoring import (
+    catalog,
     compact,
     constraints,
     examples,
@@ -26,7 +27,7 @@ from app.authoring import (
 from app.authoring.agent import Agent, inputs
 from app.authoring.corrections import Parts
 from app.authoring.draft import Draft
-from app.authoring.opencode import EFFORTS, MODEL, MODELS, RunError
+from app.authoring.opencode import MODEL, RunError
 from app.llm.config import LLMSettings
 
 
@@ -42,13 +43,18 @@ class Settings:
     timeout: int = 600
     audit_model: str = MODEL
     effort: str = "none"
+    helium: LLMSettings | None = None
 
 
-def model_settings():
-    url = os.environ.get(
-        "VIBEEVAL_AUTHORING_LLM_BASE_URL", "https://api.deepseek.com/v1"
-    ).rstrip("/")
-    token = os.environ.get("VIBEEVAL_AUTHORING_LLM_API_KEY", "").strip()
+def model_settings(model=MODEL):
+    if model == catalog.HELIUM:
+        prefix, default = "VIBEEVAL_AUTHORING_AIHUBMIX_", "https://aihubmix.com/v1"
+    elif model in (MODEL, catalog.PRO):
+        prefix, default = "VIBEEVAL_AUTHORING_LLM_", "https://api.deepseek.com/v1"
+    else:
+        raise RunError("MODEL_CONFIGURATION")
+    url = os.environ.get(prefix + "BASE_URL", default).rstrip("/")
+    token = os.environ.get(prefix + "API_KEY", "").strip()
     endpoint = urlsplit(url)
     if (
         not endpoint.hostname
@@ -68,7 +74,7 @@ def model_settings():
         or any(c.isspace() for c in token)
     ):
         raise RunError("MODEL_CONFIGURATION")
-    return LLMSettings(url, token, MODEL, 120, 8192)
+    return LLMSettings(url, token, model, 120, 8192)
 
 
 @contextmanager
@@ -78,7 +84,9 @@ def configured():
     llm = model_settings()
     audit_model = os.getenv("VIBEEVAL_AUTHORING_AUDIT_MODEL", MODEL)
     effort = os.getenv("VIBEEVAL_AUTHORING_REASONING_EFFORT", "none")
-    if audit_model not in MODELS or effort not in EFFORTS:
+    if audit_model not in (MODEL, catalog.PRO) or not catalog.supported(
+        audit_model, effort, legacy=True
+    ):
         raise RunError("MODEL_CONFIGURATION")
     base = os.getenv("VIBEEVAL_AUTHORING_BASE_IMAGE", "")
     cli = os.getenv("VIBEEVAL_AUTHORING_CLI_IMAGE", "")
@@ -107,6 +115,11 @@ def configured():
             base,
             llm,
             budget,
+            helium=(
+                model_settings(catalog.HELIUM)
+                if catalog.HELIUM in catalog.allowed()
+                else None
+            ),
             audit_model=audit_model,
             effort=effort,
         )

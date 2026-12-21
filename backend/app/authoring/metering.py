@@ -4,6 +4,7 @@ A receipt belongs to a network attempt, not an event, a publication proof
 or an OpenCode turn. Sealed legacy trial reports are only read as a fallback.
 """
 
+import time
 from collections import defaultdict
 from decimal import Decimal, localcontext
 
@@ -132,8 +133,10 @@ def calls_for(jobs):
                 )
             yield row
         if job.action == "release":
-            saved = job.checkpoint
-            for report in saved.get("trials") or []:
+            reports = (
+                job.trials if hasattr(job, "trials") else job.checkpoint.get("trials")
+            )
+            for report in reports or []:
                 sid = report.get("submission_id") or report.get("receipt")
                 if sid:
                     trials.setdefault((job.item_key, sid), (job.revision, report))
@@ -162,6 +165,8 @@ def summary(rows):
         output=0,
         cached=0,
         reasoning=0,
+        missing_input=0,
+        missing_output=0,
         missing_cache=0,
         missing_reasoning=0,
         pending=0,
@@ -189,6 +194,8 @@ def summary(rows):
                 counters["reserved_input"] += row.get("prompt_tokens", 0)
                 counters["reserved_output"] += row.get("completion_tokens", 0)
                 continue
+            counters["missing_input"] += int("prompt_tokens" not in used)
+            counters["missing_output"] += int("completion_tokens" not in used)
             if "prompt_cache_hit_tokens" not in used:
                 counters["missing_cache"] += 1
             if "reasoning_tokens" not in used and row.get("effort") != "none":
@@ -224,13 +231,25 @@ def statement(jobs):
                 phase=phase,
                 label=PHASES[phase],
                 model=catalog.NAMES.get(model, "未记录型号"),
-                effort=catalog.EFFORT_NAMES.get(effort),
+                effort=(
+                    "高"
+                    if effort == "medium" and model in (catalog.FLASH, catalog.PRO)
+                    else catalog.EFFORT_NAMES.get(effort)
+                ),
+                first_at=min((c["at"] for c in group if c.get("at")), default=None),
                 rate=pricing.public_rate(group[0].get("rate")),
                 **summary(group),
             )
         )
     details.sort(key=lambda d: (d["item"], list(PHASES).index(d["phase"]), d["model"]))
     return dict(
+        # A cancelled stream can still deliver its terminal usage fragment.
+        settling=any(
+            row.get("id")
+            and not row.get("closed_at")
+            and row.get("at", 0) > time.time() - 180
+            for row in rows
+        ),
         total=summary(rows),
         items={k: summary(v) for k, v in per_item.items()},
         details=details,

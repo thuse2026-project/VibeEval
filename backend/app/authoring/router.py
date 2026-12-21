@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.admin.authoring import PRIVATE, factory, owned_task, response
 from app.admin.router import current_session
-from app.authoring import preflight, records, source_gate, sources
+from app.authoring import preflight, pricing, records, source_gate, sources
 from app.core.security import require_browser_header
 from app.db.models import AuthoringEvent, AuthoringSource
 
@@ -78,6 +78,19 @@ def studio(task_id: str, request: Request, examiner=Depends(current_session)):
         result = records.job_task(db, examiner.username, task_id)
         result["sequence"] = records.last_event(db, task_id)
         return response(result)
+
+
+@router.get("/usage")
+def usage(request: Request, task_id: str, owner=Depends(task_owner)):
+    with factory(request)() as db:
+        db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        return response(
+            dict(
+                fees=records.expense_report(db, task_id),
+                models=pricing.menu(),
+                sequence=records.last_event(db, task_id),
+            )
+        )
 
 
 @router.get("/sources")
@@ -181,6 +194,19 @@ def detail(request: Request, task_id: str, item_key: str, owner=Depends(task_own
     with factory(request)() as db:
         db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         return response(records.current(db, records.get_draft(db, task_id, item_key)))
+
+
+@router.post(Q + "/model")
+def change_model(
+    request: Request,
+    task_id: str,
+    item_key: str,
+    examiner=Depends(current_session),
+    body=payload(records.ModelChange, 2048),
+):
+    with factory(request).begin() as db:
+        row = records.change_model(db, examiner.username, task_id, item_key, body)
+        return response(records.current(db, row))
 
 
 @router.get(Q + "/history/{revision}")
@@ -294,7 +320,7 @@ def batch(request, owner, task_id, after):
                 item_key=e.item_key,
                 job_id=e.job_id,
                 kind=e.kind,
-                data=e.data,
+                data={} if e.kind == "model" else e.data,
                 created_at=e.created_at,
             )
             for e in rows
