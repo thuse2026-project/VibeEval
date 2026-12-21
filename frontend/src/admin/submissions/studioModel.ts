@@ -13,6 +13,7 @@ export type Form = { kind: string; goal: string; selection?: Selection; from_ite
 export type Original = { item_key: string; title: string; kind: string; repository: string; source_version: string };
 export type Usage = { requests: number; input: number; output: number; cached: number; uncertain: number };
 export type Run = {
+  tested_questions?: number[];
   can_resume?: boolean; question?: number | null; limit_question?: number | null;
   progress?: { sample?: string; sample_index?: string; review_questions?: string };
   repair_cycle?: number; repair_limit?: number;
@@ -28,6 +29,7 @@ export type Line = { path: string; start: number; end: number; quote: string };
 export type Review = { method?: string; verdict: string; fields: string[]; refs: string[]; issues: string[]; conclusion: string; warnings?: string[];
   contrast?: { basis: string } };
 export type Proposal = {
+  changed_question?: number;
   title: string; id: string; summary: string; suggestion: string; question: string;
   audience?: string; difficulty?: string; outline?: string[]; static?: Record<string, string>; check_questions?: number[];
   fixed_questions?: number[];
@@ -98,6 +100,7 @@ export type Proof = {
       reconciliation?: Record<string, { citation: Line; basis: string }> };
 };
 export type Detail = Item & {
+  explored?: string | null;
   trial_risk?: { hash: string; proof: string; criterion: string; maximum: number;
     scores: Record<string, number>; reason?: string | null; other_changes?: number[] };
   automatic?: boolean; draft_count?: number; retain_original_topics?: boolean;
@@ -138,7 +141,7 @@ export const steps: Record<string, string> = {
   discuss: '查阅当前材料，准备答复', replan: '根据新方向整理备选方案',
   trial_review: '核对原试考答卷与锁定成绩',
   adjustment: '将最新要求合入执行方案',
-  examples: '设计逐问验证用例', probe: '在固定源码上预跑用例',
+  examples: '编写逐问验证程序', probe: '在隔离沙箱试跑固定源码', explore: '试跑关键考点，核对方案可行性',
   reuse_adjustment: '已核对当前执行方案', reuse_examples: '已核对并复跑本版用例',
   reuse_draft: '已复跑用例，恢复上次起草的材料',
   permissions: '核对评分依据与考生权限',
@@ -161,6 +164,7 @@ export const steps: Record<string, string> = {
 };
 export const samples: Record<string, string> = { reference: '参考答案', partial: '部分答案', blank: '空卷', equivalent: '等义改写', mistake: '易错答案' };
 export function stepLabel(step: string) {
+  if (/^examples(_repair)+$/.test(step)) return '根据试跑结果调试未通过的小问';
   const group = /^(reuse_)?audit([2-5])((?:_repair)*)$/.exec(step);
   if (group) return (group[3] ? '补充核对 · ' : '') + (group[1] ? '已核对原审核记录' : '核对源码、答案与评分') + ' · 第 ' + group[2] + ' 组';
   if (step.endsWith('_repair')) return '补充核对 · ' + (steps[step.replace(/(_repair)+$/, '')] || '返回格式');
@@ -185,6 +189,7 @@ const errors: Record<string, string> = {
   INTERRUPTED: '会话中断，平台没有重复发送未确认的请求。可以手动继续。',
   TIMEOUT: '本轮运行超时，草稿已保留。', STALE_APPROVAL: '确认的版本已过期，请重新验证。',
   PROPOSAL_FORMAT: 'Agent 的回复仍缺少必要信息。已有材料已保存，可重新处理这一步。',
+  PROBE_INCOMPLETE: '部分验证程序尚未通过。已保留确认方案和通过的程序，继续时只需补齐未完成部分。',
   WORKER: '后台处理意外中断，已保存当前进度。服务恢复后可以继续，若再次中断请联系管理员。',
   MODEL_USAGE: '模型服务没有返回完整的用量记录。已保留进度，请核对剩余额度后再继续。',
   MATERIALS: '生成材料中的题面、用例或评分需要核对，可以交给 Agent 修订。',

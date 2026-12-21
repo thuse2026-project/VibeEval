@@ -93,6 +93,8 @@ def collect(data):
     result = {}
     for row in constraints.directions(data):
         text = row["text"]
+        if replaces_topics(text):
+            result.clear()
         number = row.get("question") or constraints.discussion_target(text)
         scope = f"q{number}" if number else None
         if (
@@ -135,6 +137,77 @@ def collect(data):
             if text not in item.get("updates", ()):
                 item.setdefault("updates", []).append(text)
     return result
+
+
+def replaces_topics(text):
+    return bool(
+        not text.endswith(("?", "？"))
+        and re.search(
+            r"(?:重新设计|全部替换|替换|重做|换掉|重写|推翻)(?:之前的?|原先的?|原有的?|原|全部|所有|整套|整道)*(?:[5五]个?小?问|全部小?问|所有小?问|整题|整套考点)",
+            text,
+        )
+    )
+
+
+def plan_change(data):
+    """Return a selected slot, zero for a single delegated slot, or None.
+
+    Only constrain an explicit request to preserve the remaining proposal.
+    Plain discussion and intentionally global changes never pin new slots.
+    """
+    previous = data.get("previous_plan") or {}
+    if (
+        len(previous.get("outline", [])) != 5
+        or previous.get("kind") != "repository_understanding"
+    ):
+        return None
+    row = (data.get("conversation") or [{}])[-1]
+    text = row.get("text", "").strip()
+    if (
+        row.get("role") != "examiner"
+        or text.endswith(("？", "?"))
+        or replaces_topics(text)
+        or _GROUP.search(text)
+    ):
+        return None
+    target = constraints.discussion_target(text)
+    if target:
+        return target
+    keep = re.search(
+        r"(?:其他|其它|其余|剩下)[^。；\n]{0,25}(?:不变|不动|保持|保留|照旧|别改|不改)",
+        text,
+    )
+    if not keep:
+        return None
+    numbers = {m[1] or m[2] for m in _NUMBER.finditer(text)}
+    if len(numbers) == 1:
+        raw = next(iter(numbers))
+        return int(raw) if raw.isdigit() else "一二三四五".index(raw) + 1
+    if not numbers and re.search(
+        r"(?:其中一(?:道|个|问)|[一1]个小问|只改一|仅改一)", text
+    ):
+        return 0
+    return None
+
+
+def preserve(data, details, target):
+    previous = data["previous_plan"]
+    for k in ("audience", "difficulty"):
+        if previous.get(k):
+            details[k] = previous[k]
+    for number, old in enumerate(previous["outline"], 1):
+        if number == target:
+            continue
+        details["outline"][number - 1] = old
+        key = str(number)
+        if key in previous.get("static", {}):
+            details["static"][key] = previous["static"][key]
+        else:
+            details["static"].pop(key, None)
+    details["check_questions"] = [
+        i for i in range(1, 6) if str(i) not in details["static"]
+    ]
+    details["changed_question"] = target
 
 
 def fixed(directions):
@@ -253,7 +326,7 @@ def check_calls(data, files, number, cases):
     used = set()
     for case in cases:
         if isinstance(case, native.PythonProbe):
-            tree, imports, _ = native.parse(case.python, files)
+            tree, imports, _ = case.syntax(files)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Call):
                     root, sep, tail = ast.unparse(node.func).partition(".")

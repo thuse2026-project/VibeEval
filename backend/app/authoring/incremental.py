@@ -104,6 +104,7 @@ def reusable_cases(prior, checks, files):
         if (
             not isinstance(case, native.PythonCase)
             or not row
+            or row.get("driver") != digest(native.driver(case))
             or row["plan"] != digest(case.model_dump())
         ):
             continue
@@ -112,6 +113,7 @@ def reusable_cases(prior, checks, files):
         ):
             continue
         native.check_visits(case, files, row["visits"])
+        native.check_origins(case, row)
         reused[case.key] = row
     return reused
 
@@ -490,6 +492,10 @@ def verify(material, doc, evidence, *, approved=True):
             request(packet),
             legacy=isinstance(delivered, dict) and delivered.get("mode") == "inline-v1",
         )
+        if delivered is None:
+            # Old large-file receipts carry real read events, regardless of
+            # how much material fits in today's inline delivery.
+            prompt, attachment = request(packet), None
         if not attachment:
             require_tools(
                 receipt["tools"],

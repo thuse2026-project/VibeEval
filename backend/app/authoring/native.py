@@ -6,8 +6,9 @@ The security boundary is the disposable runsc container, never Python builtins.
 
 import ast
 import re
+from typing import Literal
 
-from pydantic import Field, JsonValue, model_validator
+from pydantic import Field, JsonValue, model_serializer, model_validator
 
 from app.grading.python_scenarios import NAME, Call, Scenario, Strict, encode
 
@@ -274,15 +275,28 @@ def parse(code, files=None):
     return tree, imports, prints
 
 
-def normalize_generated(code):
+def normalize_generated(code, *, protocol=None):
     """Resolve only unbound JSON constants, before sealing the generated program."""
-    tree, imports, _ = parse(code)
+    if protocol:
+        from app.authoring import lab
+
+        tree, imports, _ = lab.parse(code)
+    else:
+        tree, imports, _ = parse(code)
     bound = set(imports) | {
         n.id
         for n in ast.walk(tree)
         if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
     }
     constants = {"true": True, "false": False, "null": None}
+    if protocol:
+        for item in ast.walk(tree):
+            if isinstance(item, ast.arg):
+                bound.add(item.arg)
+            elif isinstance(item, (ast.ExceptHandler, ast.FunctionDef)):
+                bound.add(item.name)
+            elif isinstance(item, ast.alias):
+                bound.add(item.asname or item.name.split(".")[0])
 
     class Literals(ast.NodeTransformer):
         def visit_Name(self, node):
@@ -297,14 +311,30 @@ class PythonProbe(Strict):
     key: str = Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")
     name: str = Field(min_length=1, max_length=140)
     python: str = Field(min_length=1, max_length=6000)
+    protocol: Literal["python-v2"] | None = None
+
+    @model_serializer(mode="wrap")
+    def archive(self, handler):
+        # Adding even a null field would invalidate the immutable v1 digests.
+        row = handler(self)
+        if self.protocol is None:
+            row.pop("protocol", None)
+        return row
+
+    def syntax(self, files=None):
+        if self.protocol:
+            from app.authoring import lab
+
+            return lab.parse(self.python, files)
+        return parse(self.python, files)
 
     def check_modules(self, files):
-        parse(self.python, files)
+        self.syntax(files)
 
     @property
     def steps(self):
         """Only literal inputs for existing static scope checks, never for execution."""
-        tree, imports, _ = parse(self.python)
+        tree, imports, _ = self.syntax()
         result = []
         for n in ast.walk(tree):
             if not isinstance(n, ast.Call):
@@ -328,8 +358,11 @@ class PythonCase(PythonProbe):
 
     @model_validator(mode="after")
     def contract(self):
-        _, _, prints = parse(self.python)
-        if len(prints) != len(self.expected) or len(encode(self.model_dump())) > 32768:
+        tree, _, prints = self.syntax()
+        dynamic = self.protocol and any(s not in tree.body for s in prints)
+        if (not dynamic and len(prints) != len(self.expected)) or len(
+            encode(self.model_dump())
+        ) > 32768:
             raise ValueError("每次 print 对应一项 expected，程序和预期合计不超过 32 KB")
         for v in self.expected:
             if set(v) != {"value"} and not (
@@ -349,6 +382,68 @@ def scenario(row):
 
 def program(raw):
     return raw["python"] if "python" in raw else raw["steps"]
+
+
+def driver(case):
+    if isinstance(case, dict):
+        version = case.get("protocol")
+    else:
+        version = case.protocol
+    if version is None:
+        return DRIVER
+    from app.authoring import lab
+
+    if version != lab.PROTOCOL:
+        raise ValueError("未知的 Python 验证协议")
+    return lab.DRIVER
+
+
+def driver_bundle(cases):
+    # Stable order in mixed historical and newly revised material.
+    versions = {driver(case) for case in cases}
+    return (DRIVER if DRIVER in versions else "") + "".join(sorted(versions - {DRIVER}))
+
+
+def check_origins(case, row):
+    if not case.protocol:
+        return
+    tree, _, prints = case.syntax()
+    visited = {v["step"] for v in row["visits"]}
+    sites = {
+        node.lineno: i
+        for i, stmt in enumerate(tree.body, 1)
+        for node in ast.walk(stmt)
+        if node in prints
+    }
+    links = row.get("origins")
+    if (
+        not isinstance(links, list)
+        or not 1 <= len(links) <= 32
+        or len(links) != len(row["actual"])
+    ):
+        raise ValueError("缺少逐项观测来源")
+    mandatory = {n.lineno for n in prints if n in tree.body}
+    previous = 0
+    for link in links:
+        if (
+            not isinstance(link, dict)
+            or set(link) != {"line", "steps"}
+            or type(link["line"]) is not int
+            or link["line"] not in sites
+            or link["line"] <= previous
+            or not isinstance(link["steps"], list)
+            or not link["steps"]
+            or not all(
+                type(i) is int and i in visited and i <= sites[link["line"]]
+                for i in link["steps"]
+            )
+            or sorted(set(link["steps"])) != link["steps"]
+        ):
+            raise ValueError("观测与执行轨迹不一致")
+        previous = link["line"]
+        mandatory.discard(previous)
+    if mandatory:
+        raise ValueError("遗漏程序的顶层观测")
 
 
 # Keep the protocol, expected values and reference answers out of the snippet's
@@ -431,7 +526,7 @@ for line in sys.stdin:
 
 
 def check_visits(case, files, visits):
-    tree, _, _ = parse(case.python, files)
+    tree, _, _ = case.syntax(files)
     if not isinstance(visits, list) or not visits or len(encode(visits)) > 16384:
         raise ValueError("未获得可核对的仓库调用轨迹")
     prev = 0

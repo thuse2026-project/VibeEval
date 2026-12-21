@@ -14,6 +14,7 @@ from app.authoring import (
     constraints,
     images,
     native,
+    probe_tool,
     prompts,
     transitions,
     verification,
@@ -78,7 +79,7 @@ def response_shape(keys):
     if len(keys) < 2:
         return ""
     return (
-        "\n一次交齐全部编号，每问独立，保留全部顶层键："
+        "\n一次交齐全部编号，每问独立，run_python 中的键为："
         + prompts.json_text(list(keys))
         + "。每个值只须提供 python。平台实测输出，无需预测 expected。"
     )
@@ -98,24 +99,18 @@ class ExampleParts(Parts):
         return super().apply(original, patch)
 
     def instruction(self):
+        if any(len(p) > 1 for p in self.paths.values()):
+            return super().instruction() + " 对交付用例同时提交 python 和 expected。"
         return (
-            super().instruction()
-            + " 每个编号用 python 字段提交含导入的完整程序。设计验证程序时不写预期，直接修订交付用例时同时提交 expected。"
-            + PROBE_GUIDE
+            "仅在 run_python 内提交待修正编号 "
+            + "、".join(self.paths)
+            + "。已通过的编号均保留。每个编号用 python 字段提交含导入的完整程序。"
+            + PROBE_GUIDE.replace('"q1"', prompts.json_text(next(iter(self.paths))))
             + response_shape(self.paths)
         )
 
 
-PROBE_GUIDE = (
-    "需要回调时优先传入内置函数。也允许直接传给仓库 API 的单参数 lambda，"
-    "仅使用参数、字面量、下标、算术、比较、条件表达式和 int/str/float/bool/abs/len/round 的单参数转换，"
-    "如 lambda x: int(x) + 1。不要引用外部变量、定义函数、自己调用回调或返回固定答案。"
-    "可能失败的调用直接放进顶层 print，平台捕获异常，不写 try/except。"
-    "只打印仓库真实结果。比较仓库实现与普通 Python 表达式时，基准值不能单独输出或输出其类型。"
-    "正确结构为：设 actual 是仓库 API 的结果、baseline 是纯内置运算结果，只写 print(actual) 和 print(actual == baseline)。"
-    "不要 print(baseline)，不要使用 operator.eq、.__class__ 或显式调用双下划线方法。"
-    "类型仅用 type(actual).__name__，每次检查独立导入。"
-)
+PROBE_GUIDE = probe_tool.GUIDE
 
 
 def operations(value):
@@ -179,11 +174,9 @@ def request(data, numbers, *, feedback=None, retained=None):
 现在只设计将被实际执行的最小行为检查，题面和参考答案稍后根据这些完全相同的输入起草。
 严格遵照考官最新限定，不附加难度或旧提案中的扩展考点。previous 仅用于定位旧稿，改变数据时按 decision.text 和 exact_requirements 确定实际数量与值。
 reviewed_scope 是起草前审核对考点的澄清，按其中核实的原意处理提纲偏差，考官原话始终优先。每个操作须符合考官指定的数据类型、调用次数、效果与排除项。
-每问独立写一段 Python 3.12 验证代码。只从 available_modules 中绝对导入真实仓库 API。用具体业务输入，执行真实操作，允许变量赋值、嵌套、下标写入、公开属性/方法、容器操作、运算符与比较。只用必要的最少操作，保留提纲要求的各组输入和中间观测。
-每项观测独占一行顶层 print(表达式)，只接收一个源自仓库调用的 JSON 可序列化值，字典键用字符串。平台按当时值快照捕获，末行必须是 print。异常直接在 print 内触发，平台记录异常类名后继续。不得输出常量、复制预期、模拟实现或写断言。观察类型用 type(x).__name__。不要注释、私有属性、文件、网络、第三方库、动态代码、函数定义、try 或嵌套 print。
-只返回一个 JSON 对象，顶层键恰好是 """
+每问用 Python 3.12，只用必要的最少操作，保留提纲要求的各组输入和中间观测。run_python 的题号恰好是 """
         + prompts.json_text([f"q{i}" for i in numbers])
-        + r"""。每个键对应一个对象，例如 {"python":"from some_module import transform\nx = transform(3)\nprint(x)"}。换成真实导入和输入。仅写 python，平台实测后冻结输出，交付前重新独立执行。代码中的换行在 JSON 内写成 \n。不得输出其他格式或 Markdown。
+        + r"""。换成真实导入和输入。仅写 python，平台实测后冻结输出，交付前重新独立执行。代码中的换行在 JSON 内写成 \n。不得输出其他格式或 Markdown。
 只调评分或措辞而不变更原场景时，若有 previous 可以在本问写 {"reuse":true} 沿用原检查。
 """
         + prompts.json_text(packet)
@@ -222,6 +215,13 @@ def cases(data, files, number, value, *, designing=False):
             # convert_calls removes each inline expectation from its step.
             # Keep the original proposal intact for partial repair and resume.
             row = {**deepcopy(raw), "key": key}
+            if (
+                designing
+                and data.get("probe_protocol") == "python-v2"
+                and value != {"reuse": True}
+                and not ("python" in raw and set(raw) <= {"python", "name"})
+            ):
+                raise ValueError("新程序只提交 python，不能指定输出、执行协议或环境")
             if "python" in row:
                 row.setdefault("name", f"第 {number} 问 · 检查 {index}")
                 if isinstance(row["python"], list) and all(
@@ -233,7 +233,11 @@ def cases(data, files, number, value, *, designing=False):
                     and len(row["python"]) <= 6000
                     and value != {"reuse": True}
                 ):
-                    row["python"] = native.normalize_generated(row["python"])
+                    if designing and "expected" not in row:
+                        row["protocol"] = "python-v2"
+                    row["python"] = native.normalize_generated(
+                        row["python"], protocol=row.get("protocol")
+                    )
                 model = (
                     native.PythonProbe
                     if designing and "expected" not in row
@@ -298,17 +302,19 @@ def lost_distinction(group, measured):
     return None
 
 
-def prepare(agent, numbers):
-    """Reject broken fixtures within the design turn, before drafting prose."""
+def sandbox_image(agent):
     files = agent.inputs.files
     data = agent.inputs.data
     lease = agent.lease
     cfg = agent.cfg
     image = agent.inputs.checkpoint.get("example_image")
-    if not image and agent.inputs.checkpoint.get("previous_image"):
+    previous = agent.inputs.checkpoint.get("previous_image") or (
+        data.get("plan_receipt") or {}
+    ).get("exploration", {}).get("binding")
+    if not image and previous:
         image = images.resumed_image(
             cfg.sandbox,
-            agent.inputs.checkpoint["previous_image"],
+            previous,
             cfg.base,
             files,
             data["scope"]["writable"],
@@ -322,11 +328,29 @@ def prepare(agent, numbers):
         lease.save(example_image=image)
     if cfg.sandbox.images.get(image).id != image:
         raise RunError("IMAGE_MISMATCH")
+    return image
+
+
+def prepare(agent, numbers):
+    """Reject broken fixtures within the design turn, before drafting prose."""
+    files = agent.inputs.files
+    data = agent.inputs.data
+    lease = agent.lease
+    cfg = agent.cfg
+    image = sandbox_image(agent)
     cache = {}
     binding = digest(
-        [request(data, numbers), agent.source, DRIVER, native.DRIVER, cfg.base]
+        [
+            request(data, numbers),
+            agent.source,
+            DRIVER,
+            native.DRIVER,
+            native.driver({"protocol": "python-v2"}),
+            cfg.base,
+        ]
     )
     saved = agent.inputs.checkpoint.get("prior_partial_examples") or {}
+    tested = agent.inputs.checkpoint.get("prior_tested_examples") or {}
     retained = saved.get("rows", {}) if saved.get("binding") == binding else {}
     expected = {f"q{i}" for i in numbers}
     if not isinstance(retained, dict) or not set(retained) < expected:
@@ -335,6 +359,8 @@ def prepare(agent, numbers):
     observations = {}
     repeated = {}
     baselines = set()
+    verified_rows = {}
+    saved_rows = dict(retained)
 
     def run(case):
         report = verification.observations(
@@ -375,13 +401,16 @@ def prepare(agent, numbers):
         observations.clear()
         repeated.clear()
         baselines.clear()
+        verified_rows.clear()
         disproved = []
         for key, group in parsed.items():
             for index, case in enumerate(group):
                 stamp = digest(case.model_dump())
                 measuring = type(case) is native.PythonProbe
                 if stamp not in cache:
-                    lease.step("probe", sample_index=case.key)
+                    lease.step(
+                        "probe", sample_index=case.key, passed=sorted(verified_rows)
+                    )
                     try:
                         if measuring:
                             actual = verification.measure_probe(
@@ -427,6 +456,16 @@ def prepare(agent, numbers):
                             },
                         }
                     )
+            if key not in errors:
+                verified_rows[key] = row[key]
+                saved_rows[key] = row[key]
+                if len(encode(saved_rows)) <= 100000:
+                    lease.save(
+                        partial_examples={
+                            "binding": binding,
+                            "rows": deepcopy(saved_rows),
+                        }
+                    )
         if errors:
             # Save proposals, never actuals or approvals. A new worker must
             # validate and execute them all again, under the same decision.
@@ -451,9 +490,7 @@ def prepare(agent, numbers):
             k: [c.model_dump(mode="json") for c in group] for k, group in parsed.items()
         }
 
-    designed, receipt = agent.ask(
-        "examples",
-        "examples",
+    prompt = (
         request(
             data,
             pending,
@@ -463,19 +500,43 @@ def prepare(agent, numbers):
                     "reason": agent.inputs.checkpoint.get("example_feedback"),
                     "instruction": "每问交一个含 python 字段的对象。不单独输出纯内置运算的结果，保持一个最小例子，避免添加额外操作。",
                 }
-                if saved.get("binding") == binding
-                and agent.inputs.checkpoint.get("example_feedback")
+                if agent.inputs.checkpoint.get("example_feedback")
                 else None
             ),
         )
         + response_shape([f"q{i}" for i in pending])
-        + "\n允许额外直接 import operator、copy、json、pickle。辅助模块只允许 operator.setitem/delitem/getitem/contains、copy.copy/deepcopy、json.loads/dumps、pickle.loads(pickle.dumps(obj)) 原样嵌套往返。"
-        "可能抛异常的写操作用 print(operator.setitem(obj, key, value)) 观测。普通映射请用下标。对象共享用 print(obj[key] is other) 等直接观察，勿单独输出与仓库无关的原始输入。"
-        "验证代码只保留最少操作，每次 print 对应一个输出。不要访问私有状态或猜测不可见属性，无法公开观测的实现细节留给源码引用说明。"
-        + PROBE_GUIDE,
-        validate,
-        lambda _: {v["path"] for v in data["proposal"]["sources"].values()},
+        + "\n辅助模块仅按允许的接口调用。不要猜测不可见属性，无法公开观测的实现细节留给源码引用说明。"
+        + PROBE_GUIDE.replace('"q1"', prompts.json_text(f"q{pending[0]}"))
     )
+    if (
+        tested.get("binding") == binding
+        and set(tested.get("rows", {})) == expected
+        and tested.get("receipt", {}).get("session_hash")
+        and tested.get("receipt", {}).get("model") == agent.model_for("examples")
+        and tested.get("receipt", {}).get("effort", "none") == agent.effort
+    ):
+        # An interrupted writer may reuse only the program proposal. Re-run it
+        # on this immutable image and compare against the original receipt.
+        lease.step("reuse_examples")
+        retained = {}
+        designed = validate(tested["rows"])
+        receipt = tested["receipt"]
+        if digest(designed) != receipt["output_hash"]:
+            raise RunError("UNSTABLE_CHECK")
+    else:
+        designed, receipt = agent.ask(
+            "examples",
+            "examples",
+            prompt,
+            validate,
+            lambda _: {v["path"] for v in data["proposal"]["sources"].values()},
+        )
+    if verified_rows and len(encode(verified_rows)) <= 100000:
+        lease.save(
+            tested_examples=dict(
+                binding=binding, rows=dict(verified_rows), receipt=receipt
+            )
+        )
     prepared = dict(
         cases=designed,
         measured_baselines=sorted(baselines),
@@ -486,7 +547,13 @@ def prepare(agent, numbers):
         source=digest(agent.source),
         driver=digest(DRIVER),
         **(
-            {"python_driver": digest(native.DRIVER)}
+            {
+                "python_driver": digest(
+                    native.driver_bundle(
+                        c for group in designed.values() for c in group if "python" in c
+                    )
+                )
+            }
             if any("python" in c for group in designed.values() for c in group)
             else {}
         ),
@@ -682,7 +749,15 @@ def matches(prepared, doc, agent):
         or prepared["driver"] != digest(DRIVER)
         or (
             any("python" in c for group in prepared["cases"].values() for c in group)
-            and prepared.get("python_driver") != digest(native.DRIVER)
+            and prepared.get("python_driver")
+            != digest(
+                native.driver_bundle(
+                    c
+                    for group in prepared["cases"].values()
+                    for c in group
+                    if "python" in c
+                )
+            )
         )
         or prepared["base"] != agent.cfg.base
         or prepared["receipt"]["output_hash"] != digest(prepared["cases"])

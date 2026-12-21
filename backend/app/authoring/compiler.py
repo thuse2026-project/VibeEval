@@ -393,8 +393,8 @@ def pack(compiled, task, item, review):
 
 
 def observation_driver(draft):
-    from app.authoring.native import DRIVER, PythonCase
+    from app.authoring.native import PythonCase, driver_bundle
 
-    if any(isinstance(c, PythonCase) for q in draft.questions for c in q.checks):
-        return python_scenarios.DRIVER + DRIVER
-    return python_scenarios.DRIVER
+    return python_scenarios.DRIVER + driver_bundle(
+        c for q in draft.questions for c in q.checks if isinstance(c, PythonCase)
+    )

@@ -30,7 +30,7 @@ def _observe(case, files, image, docker_url):
         image,
         docker_url,
         runner=lambda channel: channel.call("observe", "claim", **args),
-        worker=native.DRIVER if python else scenarios.DRIVER,
+        worker=native.driver(case) if python else scenarios.DRIVER,
     )
     proof = {}
     if python and isinstance(result, dict):
@@ -45,6 +45,11 @@ def _observe(case, files, image, docker_url):
             line = result["line"]
             lines = case.python.splitlines()
             expr = lines[line - 1][:120] if 1 <= line <= len(lines) else ""
+            if case.protocol and error == "UnserializableValue":
+                raise InvalidCheck(
+                    f"{case.key} 第 {line} 行 {expr} 输出了对象或过大结果。请观测对象的公开字段、"
+                    "列表长度、是否同一个对象或 type(x).__name__；不要直接打印对象或对象列表。"
+                )
             if error == "UnrelatedOutput":
                 raise InvalidCheck(
                     f"{case.key} 第 {line} 行 {expr} 未经过仓库实现。仅输出调用结果；如需对照，用 print(仓库结果 == 对照值)，勿单独输出内置运算。"
@@ -60,12 +65,20 @@ def _observe(case, files, image, docker_url):
                 raise InvalidCheck(str(exc)) from None
             proof = dict(
                 visits=visits,
-                driver=digest(native.DRIVER),
+                driver=digest(native.driver(case)),
                 source=digest(files_hash(files)),
             )
-            if not isinstance(result.get("observations"), list) or len(
-                result["observations"]
-            ) != len(native.parse(case.python)[2]):
+            if not isinstance(result.get("observations"), list):
+                raise InvalidCheck("原生 Python 输出数量不符")
+            if case.protocol:
+                proof["origins"] = result.pop("origins", None)
+                try:
+                    native.check_origins(
+                        case, dict(**proof, actual=result["observations"])
+                    )
+                except ValueError as exc:
+                    raise InvalidCheck(str(exc)) from None
+            elif len(result["observations"]) != len(case.syntax()[2]):
                 raise InvalidCheck("原生 Python 输出数量不符")
         elif "observations" in result:
             raise InvalidCheck("缺少原生 Python 运行证据")
@@ -142,7 +155,7 @@ def measured(checks, report):
             (
                 isinstance(check, native.PythonCase)
                 and (
-                    row.get("driver") != digest(native.DRIVER)
+                    row.get("driver") != digest(native.driver(check))
                     or not row.get("visits")
                     or not row.get("source")
                 )
@@ -165,6 +178,8 @@ def measured(checks, report):
             or row.get("matches") is not expected_matches
         ):
             raise ValueError("检查与实测记录不匹配，请重新验证 " + check.key)
+        if isinstance(check, native.PythonCase):
+            native.check_origins(check, row)
         yield check, actual, expected_matches
 
 

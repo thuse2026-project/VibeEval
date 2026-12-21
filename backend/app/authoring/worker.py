@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from app.authoring import (
     compact,
     examples,
+    exploration,
     jobs,
     prompts,
     records,
@@ -116,13 +117,16 @@ def compose(agent):
     subject = agent.inputs
     data = subject.data
     if lease.action == "plan":
+        plan = exploration.Plan(agent)
         proposal, receipt = agent.ask(
             "plan",
             "author",
-            prompts.plan_prompt(data, subject.checkpoint.get("feedback_for_revision")),
-            lambda row: prompts.plan(data, subject.files, row, online=True),
+            plan.prompt(),
+            plan.validate,
             lambda row: cited(row["sources"]),
         )
+        if plan.receipt:
+            receipt["exploration"] = plan.receipt
         data.update(
             proposal=proposal,
             decision=None,
@@ -268,8 +272,10 @@ def compose(agent):
                     lambda row: prompts.code_edits(
                         data, subject.files, subject.reference, row
                     ),
-                    lambda row: set(row["partial"])
-                    | (set() if subject.reference else set(row["reference"])),
+                    lambda row: (
+                        set(row["partial"])
+                        | (set() if subject.reference else set(row["reference"]))
+                    ),
                 )
                 controls = tests, variants
                 data["control_receipts"] = dict(

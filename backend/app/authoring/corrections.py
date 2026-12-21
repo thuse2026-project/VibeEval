@@ -65,6 +65,15 @@ class PlanParts(NumberedSection):
 
     def apply(self, original, patch):
         if (
+            set(self.paths) == {"run_python"}
+            and isinstance(patch, dict)
+            and len(patch) == 1
+            and next(iter(patch)) in {"q1", "q2", "q3", "q4", "q5"}
+        ):
+            # Unambiguous tool payload. Plan.validate still checks the target
+            # against the actual executable outline and runs the program.
+            patch = {"run_python": patch}
+        if (
             set(self.paths) == {"sources"}
             and patch
             and "sources" not in patch

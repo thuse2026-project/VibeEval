@@ -190,6 +190,7 @@ def scope_for(db, owner, selection, kind):
 
 def fresh(goal, kind, scope):
     return dict(
+        probe_protocol="python-v2",
         goal=goal,
         kind=kind,
         scope=scope,
@@ -937,7 +938,10 @@ def enqueue(db, owner, task, key, body):
             # The creator, item, revision and digest have already been checked.
             # No measured outputs, trial state or approvals cross this boundary.
             checkpoint["resume_image"] = previous.checkpoint["image_binding"]
-        if previous.error_code == "PROPOSAL_FORMAT" and previous.action == "draft":
+        if (
+            previous.error_code in ("PROPOSAL_FORMAT", "PROBE_INCOMPLETE")
+            and previous.action == "draft"
+        ):
             reason = previous.checkpoint.get("feedback")
             if reason and sources.safe_material(reason):
                 if previous.step.startswith(("probe", "examples")):
@@ -1389,6 +1393,7 @@ def resumable(job):
                         "RUNTIME",
                         "NO_COMPLETION",
                         "PROPOSAL_FORMAT",
+                        "PROBE_INCOMPLETE",
                         "CONTRAST",
                         "WORKER",
                     )
@@ -1549,6 +1554,11 @@ def job_info(row):
         repair_limit=row.checkpoint.get("repair_limit", MAX_REPAIRS),
         status=row.status,
         step=row.step,
+        tested_questions=sorted(
+            int(key[1:])
+            for key in (row.checkpoint.get("partial_examples") or {}).get("rows", {})
+            if re.fullmatch(r"q[1-5]", key)
+        ),
         progress={
             k: v
             for k, v in row.checkpoint.get("progress", {}).items()
@@ -1774,6 +1784,9 @@ def current(db, draft):
         "automatic": True,
         "discussions": history(db, draft),
         "requirements": requirements(snapshot),
+        "explored": ((snapshot.get("plan_receipt") or {}).get("exploration") or {}).get(
+            "question"
+        ),
         "needs_replan": brief.unbound(snapshot),
         "retain_original_topics": legacy_check_request(snapshot),
         "verified_summary": verified_summary(snapshot),

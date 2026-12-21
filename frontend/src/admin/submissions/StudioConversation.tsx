@@ -56,6 +56,7 @@ function LiveProgress({ job, events, cancel, pending, kind, standard }: { job: R
   const trials = isCode(kind) ? ['reference'] : standard ? ['reference', 'mistake'] : ['reference', 'partial', 'blank', 'equivalent', 'mistake'];
   const sample = trials.indexOf(unit?.sample ?? '');
   const phase = step.replace(/(_repair)+$/, '');
+  const tested = job.tested_questions ?? [];
   const repairing = (job.repair_cycle ?? 0) > 1;
   const scoped = job.limit_question;
   const target = job.question ?? scoped;
@@ -93,6 +94,8 @@ function LiveProgress({ job, events, cancel, pending, kind, standard }: { job: R
         <div>{title}{currentStage === i && <small>{phase === 'draft' && (repairing || scoped) ? '同步检查题面、答案和评分' :
           progressLabel(step, unit)}{automatic && <> · 第 {job.repair_cycle} / {job.repair_limit} 轮</>}</small>}</div>
       </li>)}</ol>}
+    {tested.length > 0 && ['examples', 'probe', 'draft'].includes(phase) &&
+      <small>第 {tested.join('、')} 问已试跑，交付前还会独立复验。</small>}
     <small>{queued ? '轮到本题时会自动继续，无需重新提交。' : job.action === 'discuss' ? '正在查阅本版材料，原稿与验证结果不变。' : '可以离开页面，任务会继续。'}{automatic && '暂停会保留已保存的草稿，已发送的请求可能计费。'}</small>
     {rows.length > 0 && <details><summary>查看最近步骤</summary>
       {rows.map(row => <p key={row.sequence}>{minute(row.created_at)} {eventLabel(row)}</p>)}
@@ -240,7 +243,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
   const resume = failed && item.job?.can_resume ? item.job : undefined;
   const formatIssue = resume?.error_code === 'PROPOSAL_FORMAT' && resume.step.startsWith('reconcile');
   const exampleIssue = resume?.step === 'probe' || resume?.step.startsWith('examples');
-  const incomplete = resume?.action === 'draft' && resume.error_code === 'PROPOSAL_FORMAT' &&
+  const incomplete = resume?.action === 'draft' && ['PROPOSAL_FORMAT', 'PROBE_INCOMPLETE'].includes(resume.error_code ?? '') &&
     (resume.step.startsWith('draft') || exampleIssue);
   const draftIssue = incomplete && !data.document;
   const revisionIssue = incomplete && !!data.document;
@@ -333,6 +336,9 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
         {proposed && <details className="studio-proposal" open={!regroup && !data.document && !current && !failed && !notes.length}>
           <summary>{regroup ? '查看旧方案' : data.decision?.amend && data.decision.approved_revision === item.revision ? '原方案与本次调整' : data.decision ? '已确认的方案' : 'Agent 建议'}</summary>
           <h3>{data.decision ? proposed.title : '方案概述'}</h3>
+          {!data.decision && proposed.changed_question && <small>本次只调整第 {proposed.changed_question} 问，其他四问沿用原提纲。</small>}
+          {!data.decision && item.explored && /^q[1-5]$/.test(item.explored) &&
+            <small>第 {item.explored.slice(1)} 问的关键调用已在固定源码上试跑。确认后逐问核验。</small>}
           <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(proposed.summary ?? '', true)} />
           {(!!data.document || !!proposed.outline?.length) && proposed.suggestion && proposed.suggestion !== proposed.summary &&
             <div className="studio-markdown" dangerouslySetInnerHTML={renderMarkdown(proposed.suggestion, true)} />}
@@ -362,6 +368,8 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
             onClick={() => void run({ action: resume.action, resume_id: resume.id })}>按原要求继续</button>
           <button className="studio-text" disabled={busy} onClick={() => setChangeAfterFailure(resume.id)}>修改要求</button>
         </div>}
+        {exampleIssue && !!resume.tested_questions?.length &&
+          <small>已保留第 {resume.tested_questions.join('、')} 问的程序。继续后会重新实测，无需重新设计。</small>}
         {revisionIssue && canCompose && item.proof?.verification?.profile && data.document &&
           <button className="studio-text" disabled={busy} onClick={() => void run({ action: 'validate' })}>保留草稿重新验证</button>}
         {offerChecks && <p>第 {missing.join('、')} 问还没有可执行用例。选择补齐后，Agent 会保留已有考点，核对初始条件和异常处理，修订整题并逐问实测。</p>}

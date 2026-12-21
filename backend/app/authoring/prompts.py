@@ -420,6 +420,16 @@ def parse(
 
 def plan(data, files, result, *, online=False):
     missing = {}
+    target = brief.plan_change(data) if online else None
+    if online and isinstance(result, dict):
+        result = dict(result)
+        slot = result.pop("replace_question", None)
+        if target == 0:
+            if type(slot) is not int or not 1 <= slot <= 5:
+                raise PlanParts(
+                    {"replace_question": "请选择最适合变更的一个题号（1 到 5 的整数）"}
+                )
+            target = slot
     assignments = brief.collect(data) if online else {}
     topics = brief.fixed(assignments)
     if (
@@ -524,6 +534,19 @@ def plan(data, files, result, *, online=False):
         )
     if missing:
         raise PlanParts(missing, invalid=invalid)
+    if target and kind == "repository_understanding":
+        brief.preserve(data, details, target)
+    if online and kind in ("repository_understanding", "code_review"):
+        for line in details["outline"]:
+            if re.search(
+                r"考生(?:须|需|要|应|随答卷|必须|自己|自行|实际|亲自|编)*[写运行执]{1,2}(?:出|行|一段)?(?:可运行的?|验证|测试)?(?:程序|脚本|代码)",
+                line,
+            ):
+                raise PlanParts(
+                    {
+                        "outline": "考生只读源码、文字推演，删除要求考生写或运行程序的内容。平台单独执行验证。"
+                    }
+                )
     details["sources"] = located
     details["phases"] = timing(kind)
     details["id"] = digest(
@@ -1533,6 +1556,14 @@ def plan_prompt(data, feedback=None):
     assigned = brief.fixed(slots)
     outline_format = '["逐问说明考点和验证方法，每问一个短字符串"]'
     instruction = "outline 长度为理解 5、审阅 1、编程 2。"
+    change = brief.plan_change(data)
+    if change is not None:
+        packet["change_scope"] = {
+            "changed_question": change
+            or "选择最相关的一问，顶层提供 replace_question 整数 1 至 5",
+            "retain": "其余各问、难度和考生背景由平台固定，勿改动。summary 只描述实际变更，覆盖此前要求。",
+            "prior_outline": data["previous_plan"]["outline"],
+        }
     if slots:
         packet["question_requirements"] = slots
         packet["scope_policy"] = brief.POLICY
@@ -1565,7 +1596,7 @@ def plan_prompt(data, feedback=None):
         + " 不要复述由平台另行展示的版本号、阶段时长和权限。summary 用两句话写清目标和边界，suggestion 用约 100 字给出有源码依据的建议与取舍，不复述逐问提纲。outline 每个字符串限一句话且不要题号，逐问核对概述承诺的操作数量和边界。"
         + """
 先判断考官希望考生做出什么实际判断。缺少深度要求时按真实工作中常见的输入和默认行为起步，同一业务目标用不同的短例子覆盖，不为凑题数扩展到生僻选项。面向新人时优先一个例子一个重点。涉及高级用法要能说明它为什么对目标必要，否则仅作为一句可选的延伸建议。考官已明确要求的高级方向、特定接口和边界应完整保留。
-用考官能直接理解的话写出方案，不写内部协议名和字段名。逐问给出具体可判断的任务，避免每项都重复「平台实测核对」。设计实测前核对执行条件。平台能用公开函数、对象方法、普通数据和已有返回值复现调用，可给仓库接口传入单参数 lambda 做简单类型转换、运算或比较，不能写任意辅助函数或依赖外部状态。没有执行条件时优先换为同一考点可运行的例子，不能假定额外服务或文件可用。
+用考官能直接理解的话写出方案，不写内部协议名和字段名。逐问给出具体可判断的任务，避免每项都重复「平台实测核对」。仓库理解与代码审阅题的考生只读与推演，不写、不运行代码。平台可用普通函数、回调和异常处理验证真实行为，不能模拟实现、依赖真实等待、联网或额外服务。设计前核对源码证据，选能稳定复现的例子。change_scope 若要求选择一个题号，必须给出 replace_question。
 返回 {"kind":"英文枚举","title":"简短标题","audience":"目标考生","difficulty":"难度","summary":"核心目标、范围和排除项","suggestion":"基于源码的建议和默认取舍，简洁不重复","outline":"""
         + outline_format
         + ""","static":{},"question":"","sources":{...}}。"""

@@ -8,7 +8,15 @@ from pathlib import PurePosixPath
 
 from pydantic import ValidationError
 
-from app.authoring import delivery, opencode, prompts, records, sources, verification
+from app.authoring import (
+    delivery,
+    opencode,
+    probe_tool,
+    prompts,
+    records,
+    sources,
+    verification,
+)
 from app.authoring.corrections import DraftParts, Parts, TitlePart
 from app.authoring.images import files_hash
 from app.authoring.jobs import Rejected
@@ -58,6 +66,26 @@ def inputs(lease):
                 raise RunError("SOURCE_DIGEST")
             reference = sources.selected(other, scope["writable"])
         checkpoint = deepcopy(job.checkpoint)
+        if lease.action == "plan" and data.get("probe_protocol") == "python-v2":
+            # A failed feasibility probe does not invalidate the author's
+            # original outline. Reparse and run it, never import a verdict.
+            previous = db.scalar(
+                records.recent_runs(lease.task)
+                .where(
+                    AuthoringRun.item_key == lease.item,
+                    AuthoringRun.creator == lease.owner,
+                    AuthoringRun.action == "plan",
+                    AuthoringRun.status == "failed",
+                    AuthoringRun.error_code == "PROPOSAL_FORMAT",
+                    AuthoringRun.revision == lease.revision,
+                    AuthoringRun.digest == lease.digest,
+                )
+                .limit(1)
+            )
+            if previous:
+                trace = previous.checkpoint.get("turns", {}).get("plan") or {}
+                if trace.get("result") and trace.get("session"):
+                    checkpoint["prior_plan"] = trace
         if (
             lease.action in ("draft", "validate")
             and data.get("document")
@@ -128,6 +156,10 @@ def inputs(lease):
                 if prior.checkpoint.get("partial_examples"):
                     checkpoint.setdefault(
                         "prior_partial_examples", prior.checkpoint["partial_examples"]
+                    )
+                if prior.checkpoint.get("tested_examples"):
+                    checkpoint.setdefault(
+                        "prior_tested_examples", prior.checkpoint["tested_examples"]
                     )
                 if (
                     prior.error_code == "PROPOSAL_FORMAT"
@@ -361,7 +393,7 @@ def inputs(lease):
                     }
         session = (
             {}
-            if checkpoint.get("cycle") or lease.action == "discuss"
+            if checkpoint.get("cycle") or lease.action in ("discuss", "plan")
             else deepcopy(draft.session)
         )
         if (
@@ -763,6 +795,7 @@ class Agent:
 
     def ask(self, step, role, prompt, validate, references=lambda value: ()):
         prompt, attachment = delivery.prepare(self.inputs, step, prompt)
+        experiment = probe_tool.Tool(validate) if step == role == "examples" else None
 
         def check_reads(tools, refs=()):
             if not attachment:
@@ -773,6 +806,11 @@ class Agent:
         def sealed(trace, tools, result):
             return result, dict(
                 **({"delivery": attachment} if attachment else {}),
+                **(
+                    {"sandbox_calls": experiment.calls}
+                    if experiment and experiment.calls
+                    else {}
+                ),
                 model=trace.get("model", opencode.MODEL),
                 effort=trace.get("effort", "none"),
                 input_hash=digest(prompt),
@@ -798,18 +836,25 @@ class Agent:
             if recovered:
                 self.lease.step("reuse_draft")
                 return recovered
-        if step in ("adjustment", "examples"):
+        if step in ("adjustment", "examples", "plan"):
             prior = self.inputs.checkpoint.get("prior_" + step)
             if (
                 prior
                 and prior.get("request") == digest(prompt)
                 and prior.get("role") == role
+                and prior.get("scope")
+                and prior.get("session")
                 and prior.get("effort", "none") == self.effort
                 and prior.get("model", opencode.MODEL) == self.model_for(role)
             ):
                 try:
                     check_reads(prior["tools"])
-                    result = validate(prompts.parse(prior["result"]))
+                    previous = prompts.parse(prior["result"])
+                    if experiment:
+                        previous, inspect = probe_tool.unwrap(previous)
+                        if inspect:
+                            raise ValueError("试跑未提交")
+                    result = validate(previous)
                     check_reads(prior["tools"], references(result))
                     replay = sealed(prior, prior["tools"], result)
                 except (ValueError, TypeError, KeyError, AttributeError, IndexError):
@@ -878,7 +923,14 @@ class Agent:
         read_only = False
         options = {"inline": True} if attachment else {}
         seen = set()
-        for index in range(attempts):
+        note = "请检查需要实际运行的验证程序"
+        # An extra turn is only for an explicit preview or measurable progress
+        # on a smaller set; a stalled batch never gets another full retry.
+        for index in range(3 if experiment else attempts):
+            if experiment and index >= attempts and not experiment.progress:
+                break
+            if experiment:
+                experiment.progress = False
             key = step + ("_repair" * index)
             trace = self.turn(key, role, request, **options)
             tools.extend(trace["tools"])
@@ -907,11 +959,19 @@ class Agent:
                     ):
                         raise ValueError("已保存上轮结果，只需补读缺少的文件")
                 else:
-                    proposal = parts.apply(proposal, row) if parts else row
+                    proposal = (
+                        parts.apply(proposal, row) if parts and not experiment else row
+                    )
                     parts = None
                 # Parsers normalize calls and edits. Only normalized results
                 # go into a receipt, never mutate the pre-repair transcript.
-                result = validate(deepcopy(proposal))
+                if experiment:
+                    result = experiment.invoke(proposal)
+                    if result is None:
+                        request = experiment.preview_message()
+                        continue
+                else:
+                    result = validate(deepcopy(proposal))
                 read_only = True
                 check_reads(tools, references(result))
                 return sealed(trace, tools, result)
@@ -955,4 +1015,9 @@ class Agent:
                 if signature in seen:
                     break
                 seen.add(signature)
+        if experiment:
+            raise Rejected(
+                "PROBE_INCOMPLETE",
+                (note if not experiment.preview else "试跑后尚未提交完整程序")[:1600],
+            )
         raise Rejected("PROPOSAL_FORMAT", note[:1600])

@@ -15,6 +15,12 @@ MAX_SOURCE = 32768
 
 def prepare(material, step, request, *, legacy=False):
     data = material.data
+    max_size = MAX_SOURCE
+    if not legacy and (
+        data.get("probe_protocol") == "python-v2"
+        or step in ("examples", "draft", "plan")
+    ):
+        max_size = 2 * MAX_SOURCE
     if step == "final" and not (data.get("proposal") or {}).get("outline"):
         # Legacy approval reconstruction requires interactive tool records.
         return request, None
@@ -23,7 +29,7 @@ def prepare(material, step, request, *, legacy=False):
         or data.get("kind")
         not in ("auto", "repository_understanding", "code_review", None)
         or not material.files
-        or sum(len(s.encode()) for s in material.files.values()) > MAX_SOURCE
+        or sum(len(s.encode()) for s in material.files.values()) > max_size
         or sum(s.count("\n") + 1 for s in material.files.values()) > 1200
         or data.get("skill") != skill_digest()
     ):

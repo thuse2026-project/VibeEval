@@ -149,6 +149,7 @@ class ReviewTests(TestCase):
             examples.cases(data, files, 1, raw)
         observed = dict(
             observations=[dict(value=6)],
+            origins=[dict(line=2, steps=[2])],
             visits=[dict(step=2, lines={"inventory.py": [2]}, arguments={})],
         )
         with patch.object(

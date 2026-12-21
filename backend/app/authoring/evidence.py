@@ -437,6 +437,7 @@ def verify(material, doc, evidence):
                     ):
                         raise ValueError("Python 实测证据与当前源码或复测记录不符")
                     native.check_visits(case, material.files, row["visits"])
+                    native.check_origins(case, row)
         if proof.get("protocol") == incremental.PROTOCOL:
             return incremental.verify(material, doc, evidence)
         if proof.get("protocol") == compact.PROTOCOL:
