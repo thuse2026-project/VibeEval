@@ -471,6 +471,7 @@ def _receive(response, channel, model, receipt, signatures):
     total, ids = 0, {}
     truncated = False
     disconnected = None
+    interim = None
     try:
         channel.send(status=200, mime="text/event-stream")
     except OSError as error:
@@ -479,6 +480,9 @@ def _receive(response, channel, model, receipt, signatures):
         total += len(line)
         if total > 4 * LIMIT:
             raise RunError("MODEL_SIZE")
+        if line.startswith("data:") and line[5:].strip() == "[DONE]" and interim:
+            receipt["actual"] = interim
+            interim = None
         if line.startswith("data:") and line[5:].strip() != "[DONE]":
             part = json.loads(line[5:])
             if part.get("model"):
@@ -490,7 +494,19 @@ def _receive(response, channel, model, receipt, signatures):
             ):
                 truncated = True
             if part.get("usage"):
-                receipt["actual"] = metering.normalize(part["usage"])
+                counters = metering.normalize(part["usage"])
+                # Helium can include cumulative counters on every SSE frame.
+                # A dropped stream without an end marker or final usage frame
+                # cannot establish the final completion charge.
+                choices = part.get("choices")
+                if choices and not any(c.get("finish_reason") for c in choices):
+                    interim = counters
+                    receipt["actual"] = {
+                        k: v for k, v in counters.items() if k.startswith("prompt_")
+                    }
+                else:
+                    interim = None
+                    receipt["actual"] = counters
             if model == catalog.HELIUM:
                 helium_delta(part, ids, signatures)
                 line = "data: " + json.dumps(part, ensure_ascii=False)
@@ -503,7 +519,9 @@ def _receive(response, channel, model, receipt, signatures):
     if disconnected:
         raise disconnected
     if receipt["mismatch"] or (
-        model == catalog.HELIUM and not receipt.get("identified")
+        (model == catalog.HELIUM or receipt.get("require_model"))
+        and not receipt.get("identified")
+        and bool(receipt["actual"])
     ):
         receipt["mismatch"] = True
         raise RunError("MODEL_MISMATCH")
@@ -540,7 +558,7 @@ def relay(settings, channel, payload, usage, reserve, *, retry=True, signatures=
     # Every transmitted request, including an explicit 503 retry, gets its own
     # immutable rate and receipt. Never replay a stream of uncertain outcome.
     call_id = reserve(len(raw), payload["max_tokens"])
-    receipt = dict(actual={}, mismatch=False)
+    receipt = dict(actual={}, mismatch=False, require_model=isinstance(call_id, str))
     try:
         with httpx.Client(
             trust_env=False,

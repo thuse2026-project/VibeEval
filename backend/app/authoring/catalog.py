@@ -85,10 +85,14 @@ def allowed():
 def default_profile():
     # Existing installations may have explicitly set a separate technical reviewer.
     effort = os.getenv("VIBEEVAL_AUTHORING_REASONING_EFFORT", "none")
+    reviewer = os.getenv("VIBEEVAL_AUTHORING_AUDIT_MODEL", FLASH)
+    # Invalid operator values must not be returned verbatim through the menu.
+    if not supported(FLASH, effort, legacy=True):
+        effort = "unavailable"
     return dict(
         model=FLASH,
         effort="high" if effort == "medium" else effort,
-        audit_model=os.getenv("VIBEEVAL_AUTHORING_AUDIT_MODEL", FLASH),
+        audit_model=reviewer if reviewer in (FLASH, PRO) else "unavailable",
     )
 
 

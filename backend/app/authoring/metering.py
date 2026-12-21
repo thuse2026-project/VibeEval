@@ -26,6 +26,8 @@ def normalize(raw):
     if not isinstance(raw, dict):
         return {}
 
+    bad = set()
+
     def number(*paths):
         values = set()
         for path in paths:
@@ -34,7 +36,10 @@ def normalize(raw):
                 value = value.get(key) if isinstance(value, dict) else None
             if value is not None:
                 values.add(_count(value))
-        return values.pop() if len(values) == 1 else None
+        if None in values or len(values) > 1:
+            bad.add(paths[0])
+            return None
+        return values.pop() if values else None
 
     incoming = number("prompt_tokens", "input_tokens", "promptTokenCount")
     cached = number(
@@ -60,6 +65,8 @@ def normalize(raw):
         ):
             outgoing = candidates + (reasoning or 0)
     if incoming is not None:
+        if {"prompt_cache_hit_tokens", "prompt_cache_miss_tokens"} & bad:
+            cached = miss = None
         if cached is None and miss is not None and 0 <= miss <= incoming:
             cached = incoming - miss
         if cached is not None and (
@@ -68,7 +75,13 @@ def normalize(raw):
             cached = None
         miss = incoming - cached if cached is not None else None
     if outgoing is not None and (
-        (reasoning is not None and reasoning > outgoing)
+        {
+            "total_tokens",
+            "completion_tokens_details.reasoning_tokens",
+            "completion_tokens",
+        }
+        & bad
+        or (reasoning is not None and reasoning > outgoing)
         or (incoming is not None and total is not None and incoming + outgoing != total)
     ):
         outgoing = None
@@ -159,6 +172,7 @@ def calls_for(jobs):
 
 def summary(rows):
     totals = defaultdict(Decimal)
+    low, high = defaultdict(Decimal), defaultdict(Decimal)
     counters = dict(
         requests=0,
         input=0,
@@ -171,6 +185,7 @@ def summary(rows):
         missing_reasoning=0,
         pending=0,
         unknown=0,
+        bounded=0,
         unpriced=0,
         priced=0,
         gaps=0,
@@ -204,12 +219,30 @@ def summary(rows):
             if fee is not None:
                 totals[row["rate"]["currency"]] += fee
                 counters["priced"] += 1
-            elif not (row.get("rate") or {}).get("platform") and used:
+            elif (
+                not row.get("mismatch")
+                and not (row.get("rate") or {}).get("platform")
+                and used
+            ):
                 counters["unpriced"] += 1
             else:
                 counters["unknown"] += 1
+                rate = row.get("rate") or {}
+                if bounds := pricing.cache_bounds(used, rate.get("platform")):
+                    currency = rate["currency"]
+                    low[currency] += bounds[0]
+                    high[currency] += bounds[1]
+                    counters["bounded"] += 1
+        ranges = {
+            code: dict(
+                low=pricing.decimal_text(totals.get(code, 0) + value),
+                high=pricing.decimal_text(totals.get(code, 0) + high[code]),
+            )
+            for code, value in sorted(low.items())
+        }
     return dict(
         **counters,
+        ranges=ranges,
         amounts={k: pricing.decimal_text(v) for k, v in sorted(totals.items())},
     )
 

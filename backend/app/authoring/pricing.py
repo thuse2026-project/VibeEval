@@ -189,6 +189,23 @@ def amount(actual, unit):
         ) / 1_000_000
 
 
+def cache_bounds(actual, unit):
+    """Possible charge for known input and output with no reliable cache split.
+
+    The two endpoints are calculated using only reported usage and the
+    original rate. Never include reserved tokens or assume a zero hit rate.
+    """
+    if not unit or not actual or actual.get("prompt_cache_hit_tokens") is not None:
+        return None
+    incoming = actual.get("prompt_tokens")
+    if not incoming or actual.get("completion_tokens") is None:
+        return None
+    bounds = [
+        amount(dict(actual, prompt_cache_hit_tokens=hit), unit) for hit in (0, incoming)
+    ]
+    return min(bounds), max(bounds)
+
+
 def costs(call):
     rate = call.get("rate") or {}
     return (

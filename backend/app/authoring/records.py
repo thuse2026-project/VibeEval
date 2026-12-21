@@ -106,6 +106,7 @@ Code = Annotated[str, StringConstraints(strip_whitespace=False)]
 
 
 class Change(Strict):
+    model_version: int | None = Field(None, ge=0)
     choice: Choice | None = None
     request_key: RequestKey
     revision: int = Field(ge=1)
@@ -288,9 +289,12 @@ def event(db, task, key, kind, data=None, job=None):
 
 def revision_request(body):
     # Retain the fingerprints of HTTP requests made before model selection.
-    return digest(
-        body.model_dump(mode="json", exclude={"choice"} if not body.choice else set())
-    )
+    excluded = set()
+    if not body.choice:
+        excluded.add("choice")
+    if getattr(body, "model_version", None) is None:
+        excluded.add("model_version")
+    return digest(body.model_dump(mode="json", exclude=excluded))
 
 
 def scope_key(data):
@@ -334,7 +338,9 @@ def select_model(db, draft, data, choice):
     check(catalog.permitted(profile), "请选择平台支持的模型和思考强度", 422)
     previous = model_selection(db, draft, data)
     scope = scope_key(data)
-    consent = previous["allow_aihubmix"] or choice.allow_aihubmix
+    consent = previous["allow_aihubmix"] or (
+        choice.model == catalog.HELIUM and choice.allow_aihubmix
+    )
     if choice.model == catalog.HELIUM and scope:
         check(consent, "请先授权 AIHubMix 和 Google 处理本题材料与对话", 422)
     event(
@@ -496,6 +502,13 @@ def edit(db, owner, task, key, body):
         return draft
     ensure_editable(db, draft, body.revision)
     data = get_snapshot(db, draft)
+    if body.choice:
+        version = model_selection(db, draft, data)["version"]
+        check(
+            body.model_version == version
+            or (body.model_version is None and not version),
+            "模型设置已在其他页面更改，请刷新后再选择",
+        )
     check(draft.status != "local" or body.transfer == "online", "该题已转到本地命题")
     check(
         db.get(AuthoringItem, (task, key)) is None,
@@ -991,6 +1004,7 @@ def enqueue(db, owner, task, key, body):
             422,
         )
     risk_decision = None
+    reuse_trial = False
     if body.trial_preview_hash:
         check(
             action == "release"
@@ -1490,6 +1504,7 @@ def enqueue(db, owner, task, key, body):
         check(releases_enabled(draft.kind), "此题型暂未开放试考发布，可先保留草稿", 403)
         if not risk_decision and not body.trial_only:
             preview = completed_trial(db, draft, proof)
+            reuse_trial = bool(preview)
             warning = preview and certificate.score_warning(
                 preview.checkpoint["trial_result"]["receipt"]
             )
@@ -1538,6 +1553,7 @@ def enqueue(db, owner, task, key, body):
             proof_hash=body.proof_hash,
             confirmed_at=confirmed_at,
             **({"trial_only": True} if body.trial_only else {}),
+            **({"reuse_trial": True} if reuse_trial else {}),
             **(
                 {"trial_preview_hash": body.trial_preview_hash}
                 if body.trial_preview_hash
@@ -1781,6 +1797,9 @@ def job_info(row):
         source_issue=row.checkpoint.get("source_issue"),
         probe_preview=row.checkpoint.get("probe_preview", []),
         trial_only=bool(row.checkpoint.get("trial_only")),
+        reuse_trial=bool(
+            row.checkpoint.get("reuse_trial") or row.checkpoint.get("risk_decision")
+        ),
         question=row.checkpoint.get("question"),
         limit_question=row.checkpoint.get("limit_question"),
         questions=row.checkpoint.get("questions"),

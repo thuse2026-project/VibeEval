@@ -19,6 +19,7 @@ from app.authoring import (
     worker,
 )
 from app.grading import four_worker
+from app.llm.client import error_receipt
 from app.llm.config import LLMError, LLMSettings
 
 FLASH, PRO, HELIUM = catalog.FLASH, catalog.PRO, catalog.HELIUM
@@ -200,6 +201,34 @@ class ModelAdapters(unittest.TestCase):
                 metering.normalize(COUNTERS), call_id="fourth", mismatch=True
             )
 
+    def test_interim_stream_counts_are_neither_summed_nor_final_on_disconnect(self):
+        def frame(size, finish=None):
+            return "data: " + json.dumps(
+                dict(
+                    model=HELIUM,
+                    usage={**COUNTERS, "completion_tokens": size},
+                    choices=[dict(delta={}, finish_reason=finish)],
+                )
+            )
+
+        for ending in ([], [frame(30, "stop")], [frame(30), "data: [DONE]"]):
+            receipt = dict(actual={}, mismatch=False)
+            source = Mock()
+            source.iter_lines.return_value = [frame(1), frame(5), *ending]
+            if ending:
+                opencode._receive(source, Mock(), HELIUM, receipt, {})
+                self.assertEqual(receipt["actual"], metering.normalize(COUNTERS))
+            else:
+                with self.assertRaisesRegex(opencode.RunError, "MODEL_USAGE"):
+                    opencode._receive(source, Mock(), HELIUM, receipt, {})
+                self.assertNotIn("completion_tokens", receipt["actual"])
+                self.assertEqual(receipt["actual"]["prompt_tokens"], 100)
+        receipt = dict(actual={}, mismatch=False, require_model=True)
+        source.iter_lines.return_value = ["data: " + json.dumps(dict(usage=COUNTERS))]
+        with self.assertRaisesRegex(opencode.RunError, "MODEL_MISMATCH"):
+            opencode._receive(source, Mock(), FLASH, receipt, {})
+        self.assertTrue(receipt["mismatch"])
+
     def test_trial_cost_only_with_trial_permit_and_includes_provider_errors(self):
         meter = Mock()
         meter.reserve.return_value = "call"
@@ -214,6 +243,29 @@ class ModelAdapters(unittest.TestCase):
             four_worker._complete(resources, "sid", "process", client, payload)
         meter.meter.assert_called_once_with(COUNTERS, call_id="call", mismatch=False)
         self.assertEqual(meter.reserve.call_args.kwargs["phase"], "process")
+        error = error_receipt(
+            LLMError(500, "invalid"),
+            dict(
+                usage=dict(
+                    prompt_tokens=100,
+                    completion_tokens=30,
+                    prompt_tokens_details={"cached_tokens": 70, "other": "private"},
+                    completion_tokens_details={
+                        "reasoning_tokens": 20,
+                        "text": "private",
+                    },
+                )
+            ),
+        )
+        client.complete.side_effect = error
+        with self.assertRaises(LLMError):
+            four_worker._complete(resources, "sid", "trial", client, payload)
+        self.assertNotIn("private", str(meter.meter.call_args))
+        self.assertEqual(
+            metering.normalize(meter.meter.call_args.args[0]),
+            dict(**metering.normalize(COUNTERS), reasoning_tokens=20),
+        )
+        self.assertNotIn("prompt_tokens_details", error.usage)
 
 
 @unittest.skipUnless(
@@ -304,6 +356,8 @@ class ModelChoiceTests(unittest.TestCase):
                 source_id=self.case.source["id"], files=list(studio.FILES), consent=True
             ),
         )
+        stale = dict(change, choice=dict(model=FLASH, effort="none"), model_version=0)
+        self.assertEqual(self.client.patch(self.q, json=stale).status_code, 409)
         changed = self.client.patch(self.q, json=change).raise_for_status().json()
         self.assertFalse(changed["choice"]["allow_aihubmix"])
         self.assertEqual(self.start(changed).status_code, 409)

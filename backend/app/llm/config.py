@@ -26,6 +26,7 @@ class LLMError(Exception):
         self.status = status
         self.uncertain = uncertain
         self.usage = usage
+        self.usage_details = None
         self.code = code
         self.diagnostic = diagnostic
 

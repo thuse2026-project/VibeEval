@@ -189,6 +189,54 @@ class PriceTests(unittest.TestCase):
             Decimal("0.00003"),
         )
 
+    def test_missing_cache_gives_only_a_range_over_actual_usage(self):
+        rate = pricing.snapshot(catalog.HELIUM, self.at, self.card)
+        used = metering.normalize(
+            dict(
+                prompt_tokens=38,
+                completion_tokens=13,
+                total_tokens=51,
+                completion_tokens_details={"reasoning_tokens": 11},
+            )
+        )
+        row = dict(actual=used, rate=rate, prompt_tokens=20000, completion_tokens=8192)
+        self.assertEqual(
+            pricing.cache_bounds(used, rate["upstream"]),
+            (Decimal("0.000110385"), Decimal("0.00016995")),
+        )
+        self.assertIsNone(pricing.costs(row)[0])
+        summary = metering.summary([row])
+        self.assertEqual(summary["amounts"], {})
+        self.assertEqual(
+            summary["ranges"], {"CNY": {"low": "0.0008499645", "high": "0.001308615"}}
+        )
+        self.assertEqual((summary["bounded"], summary["unknown"]), (1, 1))
+        mixed = metering.summary(
+            [
+                row,
+                dict(actual=dict(used, prompt_cache_hit_tokens=0), rate=rate),
+                dict(closed_at=1),
+            ]
+        )
+        self.assertEqual(mixed["amounts"], {"CNY": "0.001308615"})
+        self.assertEqual(
+            mixed["ranges"], {"CNY": {"low": "0.0021585795", "high": "0.00261723"}}
+        )
+        self.assertEqual((mixed["unknown"], mixed["bounded"]), (2, 1))
+        for extra in [
+            dict(
+                prompt_tokens_details={"cached_tokens": 7},
+                prompt_cache_hit_tokens=3,
+                prompt_cache_miss_tokens=15,
+            ),
+            dict(prompt_cache_hit_tokens=0, prompt_cache_miss_tokens=-1),
+        ]:
+            inconsistent = metering.normalize(
+                dict(prompt_tokens=18, completion_tokens=15, **extra)
+            )
+            self.assertNotIn("prompt_cache_hit_tokens", inconsistent)
+            self.assertIsNone(pricing.amount(inconsistent, rate["platform"]))
+
     def test_reasoning_and_cache_are_subsets_in_chat_completions(self):
         values = [
             dict(

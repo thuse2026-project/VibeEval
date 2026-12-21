@@ -102,6 +102,21 @@ def context_limit(error):
 def error_receipt(error, payload):
     raw = payload.get("usage") if isinstance(payload, dict) else None
     if isinstance(raw, dict):
+        # Keep the existing flat agent receipt stable. The isolated grader can
+        # also use nested cache and reasoning counts on HTTP error responses.
+        details = {}
+        for field, inner in (
+            ("prompt_tokens_details", "cached_tokens"),
+            ("completion_tokens_details", "reasoning_tokens"),
+        ):
+            info = raw.get(field)
+            if (
+                isinstance(info, dict)
+                and type(info.get(inner)) is int
+                and info[inner] >= 0
+            ):
+                details[field] = {inner: info[inner]}
+        error.usage_details = details or None
         keys = ("prompt_tokens", "completion_tokens", "total_tokens")
         values = {key: raw.get(key) for key in keys}
         for key in ("prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):

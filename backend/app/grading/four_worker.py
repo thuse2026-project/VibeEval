@@ -196,8 +196,10 @@ def _complete(resources, sid, phase, client, payload):
     # Only the disposable in-process trial app installs this observer. It
     # follows each attempt, including provider errors and invalid proposals,
     # without extending the sealed submission or the official scoring record.
-    meter = getattr(resources, "trial_meter", None)
-    if not meter or not getattr(resources, "authoring_trial", None):
+    # Only explicit instance attributes can opt into trial metering.
+    attrs = getattr(resources, "__dict__", {})
+    meter = attrs.get("trial_meter")
+    if not meter or not attrs.get("authoring_trial"):
         return asyncio.run(client.complete(payload))
     call = meter.reserve(
         len(json.dumps(payload, ensure_ascii=False).encode()),
@@ -219,6 +221,8 @@ def _complete(resources, sid, phase, client, payload):
         return result
     except LLMError as error:
         usage = error.usage
+        if error.usage_details:
+            usage = {**(usage or {}), **error.usage_details}
         raise
     finally:
         meter.meter(usage, call_id=call, mismatch=mismatch)
