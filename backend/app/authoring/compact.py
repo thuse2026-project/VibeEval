@@ -152,18 +152,14 @@ def traced_packet(packet, files, behavior, *, canonical=False):
 
 
 def prompt(packet):
-    return (
-        prompts.header("与起草者隔离的交付审核员")
-        + """
+    return prompts.header("与起草者隔离的交付审核员") + """
 一次核对全部小问。先站在考生角度看两个阶段的可答性、权限和泄露，再读真实源码，逐问核对考官已确认的范围、验证输入与题面是否等价、参考答案及样卷的结论和因果、每项评分依据。检查所有 sources 指向的文件。独立判断，不照抄作者解释。
 observations 是固定源码的真实输出，execution 是第二次运行路径。实测只证明这些输入的行为，不证明原因、先后顺序或所有分支。逐句检查私有解释是否符合语言规则和实际调用路径，尤其是委托调用、分派次序、状态变化与未被直接观测的内部机制。静态材料须看源码。若验证程序偷换输入、缺少关键场景或不能证明所问结论，指出具体缺口。不要猜测新的运行结果。
 仅报告有具体依据的问题。major 限明确事实错误、关键题意遗漏、不可答、答案泄露或确定会将正确答案判错的规则。易引起评分分歧用 risk，非必要优化用 suggestion。仅考官明确要求互相矛盾时用 decision。允许合理等义表达，不因未复述源码、标识符格式、可选细节或个人偏好阻断。
 只返回 JSON。checked 是核对完成的全部小问整数编号。每个问题用 {"question":1,"severity":"major|risk|suggestion|decision","category":"fact|scope|grading|answerability|leak|coverage","description":"具体错处","evidence":"题中原话及源码位置、语言规则或实测证据","suggestion":"最小更正"}，枚举各选一个。
 有 decision 返回需考官决定，有 major 返回需核实，均不写 probe。否则通过，需附一个私有试考探针。选一个分值较高且可以明确正误的评分点，before 逐字复制对应 sample 中唯一的短句（含原标点与反引号），不要选 reference。equivalent 同义改写，mistake 仅改变该处关键事实，必须足以在所选评分点扣分。格式如下，替换占位内容和 checked 编号。
 {"verdict":"通过","checked":[1,2,3,4,5],"issues":[],"probe":{"question":"q1","mark":"m1","before":"样卷原句","equivalent":"等义句","mistake":"明确错误的句子","basis":"说明为何该错误必须扣分"}}
-"""
-        + prompts.json_text(packet)
-    )
+""" + prompts.json_text(packet)
 
 
 class CompleteAnswer(facts.Contrast):
@@ -200,9 +196,7 @@ def parse(doc, row):
     verdict = (
         "需考官决定"
         if "decision" in levels
-        else "需核实"
-        if "major" in levels
-        else "通过"
+        else "需核实" if "major" in levels else "通过"
     )
     if result.verdict != verdict:
         raise ValueError("结论与问题等级不一致，请核实所有问题及严重程度")

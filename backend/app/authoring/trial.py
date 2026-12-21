@@ -557,9 +557,11 @@ def grade(
     body = dict(
         revision=sealed["revision"],
         scores=editable,
-        reason="仅封存隔离试考分数供考官核对，评分疑点未解决，入库前必须人工确认"
-        if note
-        else "隔离试考核对分项、样例区间及原文依据后采纳建议",
+        reason=(
+            "仅封存隔离试考分数供考官核对，评分疑点未解决，入库前必须人工确认"
+            if note
+            else "隔离试考核对分项、样例区间及原文依据后采纳建议"
+        ),
     )
     if compiled.draft.coding:
         invalid = {**body, "scores": {**editable, next(iter(scores)): 0}}

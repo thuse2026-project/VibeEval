@@ -117,16 +117,11 @@ _OBSERVE = scenarios.OBSERVE.replace(
     "obj=target(*args,**kwargs)",
     'obj=_capture(target,args,kwargs,values,keys,"." in step["target"])',
 )
-DRIVER = (
-    _RECORD
-    + _OBSERVE
-    + r"""
+DRIVER = _RECORD + _OBSERVE + r"""
 def observe(steps):
     _history.clear()
     return {"plain":_observed(steps),"visits":_history}
-"""
-    + scenarios.DRIVER.removeprefix(scenarios.OBSERVE)
-)
+""" + scenarios.DRIVER.removeprefix(scenarios.OBSERVE)
 
 
 def _declared(value):

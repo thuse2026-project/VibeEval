@@ -144,9 +144,9 @@ class IncrementalTests(TestCase):
             local["public"]["verification"]["reused"], ["q1", "q3", "q4", "q5"]
         )
         forged = deepcopy(local)
-        forged["checks"]["batches"][-1]["result"]["coverage"]["q2"] = (
-            "o999 冒用其他证据"
-        )
+        forged["checks"]["batches"][-1]["result"]["coverage"][
+            "q2"
+        ] = "o999 冒用其他证据"
         with self.assertRaises(ValueError):
             incremental.verify(self.inputs, self.doc, forged)
 

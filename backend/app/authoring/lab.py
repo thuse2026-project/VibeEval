@@ -213,9 +213,7 @@ def parse(code, files=None, *, protocol=PROTOCOL):
                 imports[name] = (
                     mod + "." + alias.name
                     if isinstance(node, ast.ImportFrom)
-                    else mod
-                    if alias.asname
-                    else name
+                    else mod if alias.asname else name
                 )
     if not imports:
         raise ValueError("需要导入已选源码并调用其公开 API")

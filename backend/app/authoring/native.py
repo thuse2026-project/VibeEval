@@ -200,9 +200,7 @@ def parse(code, files=None):
                 imports[name] = (
                     mod + "." + alias.name
                     if isinstance(stmt, ast.ImportFrom)
-                    else mod
-                    if alias.asname
-                    else name
+                    else mod if alias.asname else name
                 )
         elif (
             isinstance(stmt, ast.Expr)
@@ -537,11 +535,7 @@ def check_origins(case, row):
 
 # Keep the protocol, expected values and reference answers out of the snippet's
 # namespace. Import noise and repository prints never count as observations.
-DRIVER = (
-    "ALLOWED="
-    + repr(BUILTINS)
-    + "\n"
-    + r"""
+DRIVER = "ALLOWED=" + repr(BUILTINS) + "\n" + r"""
 import ast, builtins, contextlib, json, resource, signal, sys
 resource.setrlimit(resource.RLIMIT_CPU,(6,7))
 resource.setrlimit(resource.RLIMIT_FSIZE,(1048576,1048576))
@@ -611,7 +605,6 @@ for line in sys.stdin:
         signal.alarm(0)
     print(json.dumps(dict(id=request['id'],value=result),allow_nan=False),flush=True)
 """
-)
 
 
 def check_visits(case, files, visits):

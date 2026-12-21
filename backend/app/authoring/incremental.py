@@ -330,15 +330,12 @@ def needs_contrast_refresh(evidence):
 
 def request(packet):
     keys = list(sorted(packet["questions"]))
-    head = (
-        prompts.header("独立交付审核员，与命题会话隔离")
-        + """
+    head = prompts.header("独立交付审核员，与命题会话隔离") + """
 平台已检查结构、分值、权限、用例完整性，已验证每个实测输出和复跑路径。只核对本批 questions 中各问，其他问没有变更，不要假设缺题。
 结合 shared 的约束逐问独立检查题意与考点、可答性、防泄露、真实源码、程序输入与题干是否一致、参考及样卷因果、各评分条件是否正确。observations 是实测，calls.execution 是本次运行路径，不能推断未测分支。不得要求添加题外情形、重复验证同一事实或指定等价措辞。
 issues 每项格式 {"question":1,"severity":"major|risk|suggestion|decision","category":"fact|scope|grading|answerability|leak|coverage","description":"具体影响","quote":"问题原句","evidence":"直接反证与源码行号、观测编号或明确冲突的约束","suggestion":"最小更正"}。
 major 仅限有直接反证且影响正确作答或判分的硬错误。quote 必须逐字复制有问题的短句（遗漏则引用题目要求原句），evidence 明确指出矛盾，不得推测。评分边界、可选解释和证据可更充分仅为 risk 或 suggestion。仅互斥的考官要求用 decision。无问题 issues=[]。有 decision 或 major 时 probe=null。结论由平台按等级计算。
 """
-    )
     if packet.get("segments"):
         instruction = (
             "否则只选 segments 中一个有明确给分依据的作答片段。segment 填原编号。平台保持其他片段不动。"
@@ -416,9 +413,7 @@ def parse(doc, packet, row):
     raw["verdict"] = (
         "需考官决定"
         if "decision" in levels
-        else "需核实"
-        if "major" in levels
-        else "通过"
+        else "需核实" if "major" in levels else "通过"
     )
     value = compact.Review.model_validate(raw)
     if sorted(value.checked) != sorted(int(k[1:]) for k in packet["questions"]) or any(
@@ -515,9 +510,7 @@ def combine(doc, current, batches, revision):
     verdict = (
         "需考官决定"
         if "decision" in levels
-        else "需核实"
-        if "major" in levels
-        else "通过"
+        else "需核实" if "major" in levels else "通过"
     )
     result = compact.parse(
         doc,

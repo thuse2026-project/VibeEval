@@ -70,15 +70,11 @@ def solve_prompt(doc):
         from app.grading.python_scenarios import public_script
 
         packet["public_test"] = public_script(doc.tests)
-    return (
-        prompts.header("独立解题者，只能看到考试公开材料")
-        + """
+    return prompts.header("独立解题者，只能看到考试公开材料") + """
 请当作第一次拿到题的考生，只按公开材料和真实源码独立解答。逐问给出具体结果和决定结果的条件、重要中间状态及理由，不推测命题者意图。只写题目要求的内容，不增添未经证实的细节。
 题目确有歧义时 gap 写缺失条件及不同解读，否则留空。审阅题按位置、触发、实际、预期、根因写出报告。编程题依据公开任务提出实现与反例，再独立回答冻结问答，不假称做过实验。
 按作答区顺序返回一个对象，键恰好为 numbers 中的编号。每个值形如 {"answer":"简明完整回答","evidence":{"path":"相对路径","line":1},"gap":""}。line 指决定结论的关键实现行。每问 answer 建议不超过 360 字。
-"""
-        + prompts.json_text(packet)
-    )
+""" + prompts.json_text(packet)
 
 
 def numbered(doc):

@@ -64,14 +64,12 @@ class AlignmentTests(unittest.TestCase):
             self.assertEqual(prompts.delivery_conflicts(self.document), {}, line)
 
     def test_explicit_prose_claims_are_checked_without_guessing_about_other_calls(self):
-        files = {
-            "shop.py": """def normalize(word):
+        files = {"shop.py": """def normalize(word):
     word = word.replace("-", "_")
     word = word.replace(".", "_")
     return word.lower()
 PATTERN = r"(alpha|beta)$"
-"""
-        }
+"""}
         rows = {
             self.case.key: [
                 dict(

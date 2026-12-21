@@ -23,15 +23,13 @@ from app.authoring.skill import skill_digest
 from app.exam_flow.types import digest
 from app.grading import python_scenarios
 
-FILES = {
-    "events.py": """def invoke(cb, value):
+FILES = {"events.py": """def invoke(cb, value):
     print("ignored library diagnostic")
     return cb(value)
 
 def parse(n):
     return int(n)
-"""
-}
+"""}
 
 
 def program(code):

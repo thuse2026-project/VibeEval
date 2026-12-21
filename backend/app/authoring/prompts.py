@@ -1531,10 +1531,7 @@ def adjustment_prompt(data):
     packet["proposal"] = plan
     if data.get("document"):
         packet["current_topics"] = [q["title"] for q in data["document"]["questions"]]
-    return (
-        header("主命题 Agent，整理考官确认过的当前要求")
-        + read_manifest(data)
-        + """
+    return header("主命题 Agent，整理考官确认过的当前要求") + read_manifest(data) + """
 考官在确认时补充了要求。把目标、按时间排序的 examiner_decisions 与早期提案合为一份简明执行方案供独立审核。
 最新人类指示优先，删除已被替代的旧选项，不伪造授权，不保留冲突的示例或让考官再次选择。
 若原提纲把两个操作作为对照，考官明确只留其中一个，按原文找到该操作和对应的数据类型、接口、参数与作用，保留它，删去另一项。不得替换为业务称呼相近但源码行为不同的操作。
@@ -1543,9 +1540,7 @@ def adjustment_prompt(data):
 每问一句，不添加额外考点或对照。对明确指定的每问沿用原文，不能把排除项作为延伸对照。不同小问各用独立示例不会改变答题阶段与提交形式。
 概括考点和排除范围，不写考生题面、参考答案、评分规则、额外的提问、通过或验证声明。
 只返回 {"summary":"当前目标和边界","suggestion":"提示尺度、默认处理和必要取舍","outline":["每问一个短字符串，不加编号"]}。
-"""
-        + json_text(packet)
-    )
+""" + json_text(packet)
 
 
 def adjustment(data, row):
@@ -1717,9 +1712,9 @@ def review_prompt(data, phase, evidence=None, *, question=None, doubts=None):
         executor="具体示例值、输入初始数据、调用路径、验证用例和评分细则由作者在已确认考点内选择，不需要考官事先指定。",
     )
     if kind == "repository_understanding":
-        packet["platform_rules"]["submission"] = (
-            "固定五问各20分。第二阶段同时开放，每问独立文本答案，可查看只读笔记及选定源码，没有终端。所有用例由平台运行，考生只推演。各题独立数据、独立用例指各自给定输入，与阶段数和权限无关。"
-        )
+        packet["platform_rules"][
+            "submission"
+        ] = "固定五问各20分。第二阶段同时开放，每问独立文本答案，可查看只读笔记及选定源码，没有终端。所有用例由平台运行，考生只推演。各题独立数据、独立用例指各自给定输入，与阶段数和权限无关。"
     if doubts:
         packet["open_questions"] = doubts
         packet["review_task"] = (

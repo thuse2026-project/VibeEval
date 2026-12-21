@@ -278,9 +278,7 @@ def discuss(agent):
             **conversation,
             message=turn["message"],
         )
-        request = (
-            prompts.header("命题顾问，仅讨论当前版本")
-            + """
+        request = prompts.header("命题顾问，仅讨论当前版本") + """
 先回答最新 message。结合具体题干、试考回答、评分细则和所选真实源码，直接给出简明解释和判断。
 提到具体题号时先按 number 回答该问。与原方案比较时对照 prior_topic（来自 original_outline）、考官原话与当前题干，直说本问保留或偏离了什么。其他小问无法替本问完成考点。考官只补充场景或输入时，不能把作者另行改变考点说成考官要求或技术必然。未经记录的设计动机只能作为推测。
 询问题面提示时把每问标题、设问与计分条件逐项对照。部分泄露也要指出，例如题干给出了某种结果类型，即使仍须推导具体值、对应位置或原因，也要分别说明已给和待推导的部分。
@@ -298,9 +296,7 @@ question_checks 是逐问审核者的判断和评分依据。isolated_trials 仅
 整题调整用 null。原话中明确的数量、值、分配和排除项必须严格保留，不得扩大成备选范围。建议只说明必要变更。
 更换命题方向建议先讨论新方案。你无权更改、发布或承诺操作已完成，不替考官确认。
 返回 {"answer":"给考官的自然语言回复","refs":["document.sources 的编号"],"change":null,"question":null}。
-"""
-            + prompts.json_text(advisor_packet(packet))
-        )
+""" + prompts.json_text(advisor_packet(packet))
         result, receipt = agent.ask(
             "discuss",
             "discuss",

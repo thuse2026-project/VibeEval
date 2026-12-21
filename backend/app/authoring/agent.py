@@ -793,11 +793,11 @@ class Agent:
             usage=lease.meter,
             timeout=self.cfg.timeout,
             # All selected source bytes are already delivered in inline mode.
-            complete=(lambda _: True)
-            if inline
-            else completed
-            if format_only and audit_role(role)
-            else None,
+            complete=(
+                (lambda _: True)
+                if inline
+                else completed if format_only and audit_role(role) else None
+            ),
         )
         if not sources.visible_text(answer.text) or len(answer.text) > 100000:
             raise RunError("UNSAFE_OUTPUT")
