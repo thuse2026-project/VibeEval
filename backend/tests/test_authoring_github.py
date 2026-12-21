@@ -101,8 +101,38 @@ class GithubTests(unittest.TestCase):
                 self.fetch(httpx.Response(status, headers=headers))
         self.assertEqual(len(self.calls), 7)
 
+    def test_accidental_password_never_leaves_service(self):
+        for token in (
+            "",
+            "autofilled_password_123",
+            "ghp_invalid token",
+            "ghr_refresh_only",
+            "ghs_tiny",
+        ):
+            with (
+                self.subTest(token_length=len(token)),
+                self.assertRaises(HTTPException) as error,
+            ):
+                self.fetch(ref="main", token=token)
+            self.assertEqual(error.exception.status_code, 422)
+            if token:
+                self.assertNotIn(token, error.exception.detail)
+            self.assertFalse(self.calls)
+
+    def test_private_auth_is_single_use_and_denial_cannot_fall_back_to_public(self):
+        for prefix in ("ghp_", "github_pat_", "gho_", "ghu_", "ghs_1234_abc.def."):
+            with self.subTest(prefix=prefix), self.assertLogs(sources.__name__) as logs:
+                token = prefix + "test_credential"
+                before = len(self.calls)
+                with self.assertRaisesRegex(HTTPException, "拒绝访问"):
+                    self.fetch(httpx.Response(401), token=token)
+                self.assertEqual(len(self.calls), before + 1)
+                self.assertNotIn(token, str(logs.output))
+            self.fetch(archive())
+            self.assertNotIn("authorization", self.calls[-1].headers)
+
     def test_retry_reacquires_private_ticket_without_forwarding_secrets(self):
-        token = "private_readonly_token"
+        token = "ghp_test_only"
         url = "https://codeload.github.com/demo/pkg/zip/" + SHA + "?token=signed_secret"
 
         def ticket():

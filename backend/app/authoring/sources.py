@@ -268,8 +268,13 @@ def fetch_github(request: Github):
     }
     if request.token is not None:
         token = request.token.get_secret_value()
+        # Old or cached clients can submit an autofilled login password.
+        # Reject unrecognised credentials before opening any GitHub connection.
+        # Accept GitHub access tokens, including dotted installation tokens.
         require(
-            re.fullmatch("[A-Za-z0-9_-]{12,512}", token), "请使用只读的短期 GitHub 授权"
+            12 <= len(token) <= 512
+            and re.fullmatch(r"(?:github_pat_|gh[pous]_)[A-Za-z0-9_.-]+", token),
+            "请使用 GitHub 只读访问令牌，不能填写登录密码。公开仓库可刷新页面后直接读取。",
         )
         headers["Authorization"] = "Bearer " + token
     endpoint = "https://api.github.com/repos/" + repo

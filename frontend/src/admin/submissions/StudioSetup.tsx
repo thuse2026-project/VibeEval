@@ -71,6 +71,38 @@ function SourceInfo({ source }: { source: Inventory }) {
   </div>;
 }
 
+// A collapsed <details> still has a password field in the DOM. Password
+// managers can fill it and the preceding branch input as a login pair.
+// Mount a separate, single-use credential form only after explicit opt-in.
+function GitHubRead({ busy, disabled, loading, reference = false, read }: {
+  busy: boolean; disabled: boolean; loading: boolean; reference?: boolean; read: (token?: string) => void;
+}) {
+  const [privateMode, setPrivateMode] = useState(false);
+  const secret = useRef<HTMLInputElement>(null);
+  const action = reference ? '读取修复对照' : '读取固定版本';
+  const authorization = reference ? '修复对照的私有授权' : '私有仓库授权';
+  return <div className="studio-github-read">
+    <button type="button" className="studio-text" disabled={busy} aria-expanded={privateMode}
+      onClick={() => setPrivateMode(!privateMode)}><WorkspaceIcon name="lock" />{privateMode && '收起'}{authorization}</button>
+    {privateMode ? <form autoComplete="off" onSubmit={event => {
+      event.preventDefault();
+      if (busy || disabled || !secret.current) return;
+      const token = secret.current.value.trim();
+      secret.current.value = '';
+      read(token);
+    }}>
+      <label>一次性使用的只读令牌
+        <input ref={secret} type="password" autoComplete="new-password" required maxLength={512}
+          placeholder="请粘贴 GitHub 令牌，勿填考官密码" disabled={busy} />
+      </label>
+      <small>仅用于本次 GitHub 下载，提交或收起后清空。私有源码快照将保存在当前账号下。</small>
+      <button type="submit" className="studio-accent" disabled={busy || disabled}>
+        <WorkspaceIcon name="files" />{loading ? '正在读取…' : '使用令牌' + action}</button>
+    </form> : <button type="button" className="studio-accent" disabled={busy || disabled}
+      onClick={() => read()}><WorkspaceIcon name="files" />{loading ? '正在读取…' : action}</button>}
+  </div>;
+}
+
 type Props = {
   task: string; detail?: Detail; original?: Original; sources: Source[]; pending: boolean;
   registered: (source: Source) => void; cancel?: () => void; expire: () => void;
@@ -97,7 +129,6 @@ export default function StudioSetup({ task, inputId, detail, original, sources, 
   const [loading, setLoading] = useState(!!scope);
   const [preview, setPreview] = useState<{ path: string; content: string }>();
   const [upload, setUpload] = useState<File>();
-  const secret = useRef<HTMLInputElement>(null);
   const fixed = isCode(kind);
   const limit = fixed ? 199 : 200;
   const writablePath = (p: string) => p.endsWith('.py') && !p.startsWith('tests/');
@@ -143,7 +174,7 @@ export default function StudioSetup({ task, inputId, detail, original, sources, 
     setUpload(undefined);
     setMode(next);
   }
-  async function fetchSource(asReference = false) {
+  async function fetchSource(asReference = false, token?: string) {
     await load(async () => {
       let data: Inventory;
       if (mode === 'upload' && !asReference) {
@@ -151,11 +182,12 @@ export default function StudioSetup({ task, inputId, detail, original, sources, 
         if (upload.size > 16 * 1024 ** 2) throw new Error('源码 ZIP 不能超过 16 MiB。');
         data = await studioRequest(task, '/sources?repository=' + encodeURIComponent(repo.trim()), upload);
       } else {
-        const token = secret.current?.value.trim();
-        if (secret.current) secret.current.value = '';
+        if (token !== undefined && (token.length < 12 || !/^(?:github_pat_|gh[pous]_)[A-Za-z0-9_.-]+$/.test(token))) {
+          throw new Error('请使用 GitHub 只读访问令牌，不能填写登录密码。公开仓库可收起私有授权后直接读取。');
+        }
         data = await studioRequest(task, '/github', {
           repository: (asReference ? source?.repository : repo.trim()), ref: (asReference ? fix : ref).trim() || 'HEAD',
-          ...(token && { token }),
+          ...(token !== undefined && { token }),
         });
       }
       registered(data);
@@ -232,23 +264,21 @@ export default function StudioSetup({ task, inputId, detail, original, sources, 
           </select>
         </label> : <>
           <label>{mode === 'github' ? 'GitHub 仓库' : '仓库名称'}
-            <input value={repo} onChange={e => { choose(); setRepo(e.target.value); }} disabled={busy} autoComplete="off"
+            <input name="source-repository" value={repo} onChange={e => { choose(); setRepo(e.target.value); }} disabled={busy} autoComplete="off"
+              autoCapitalize="none" spellCheck={false}
               placeholder={mode === 'github' ? 'owner/repo 或 GitHub 仓库地址' : '组织名/项目名'} maxLength={150} />
           </label>
           {mode === 'github' ? <label>分支、标签或提交号
-            <input value={ref} onChange={e => { choose(); setRef(e.target.value); }} placeholder="留空时读取默认分支的当前提交" maxLength={140} disabled={busy} />
+            <input name="github-revision" type="search" autoComplete="off" autoCapitalize="none" spellCheck={false}
+              value={ref} onChange={e => { choose(); setRef(e.target.value); }} placeholder="留空时读取默认分支的当前提交" maxLength={140} disabled={busy} />
           </label> : <label>源码 ZIP
             <input type="file" accept=".zip" disabled={busy} onChange={e => { choose(); setUpload(e.target.files?.[0]); }} />
             <small>最多 16 MiB，请将代码放在 ZIP 根目录。平台会按压缩包内容固定版本。</small></label>}
-          {mode === 'github' && <details><summary>私有仓库授权</summary>
-            <label>一次性使用的只读令牌
-              <input ref={secret} type="password" autoComplete="off" maxLength={512} disabled={busy} />
-            </label>
-            <small>只用于本次 GitHub 下载，平台不保存令牌。私有源码快照将保存在当前账号下。</small>
-          </details>}
-          <button type="button" className="studio-accent" disabled={busy || !repo.trim() || (mode === 'upload' && !upload)}
-            onClick={() => void fetchSource()}><WorkspaceIcon name={mode === 'upload' ? 'upload' : 'files'} />
-            {loading ? '正在读取…' : mode === 'github' ? '读取固定版本' : '上传并检查源码'}</button>
+          {mode === 'github' ? <GitHubRead key={JSON.stringify([repo, ref, source?.id])}
+            busy={busy} loading={loading} disabled={!repo.trim()} read={token => void fetchSource(false, token)} />
+            : <button type="button" className="studio-accent" disabled={busy || !repo.trim() || !upload}
+              onClick={() => void fetchSource()}><WorkspaceIcon name="upload" />
+              {loading ? '正在读取…' : '上传并检查源码'}</button>}
         </>}
         {!source && <div className="studio-empty-source"><WorkspaceIcon name="lock" />
           <p>选择文件并确认授权后，Agent 才会读取。请先移除密钥、个人信息和无关配置。</p>
@@ -290,9 +320,11 @@ export default function StudioSetup({ task, inputId, detail, original, sources, 
             {alternatives.map(s => <option key={s.id} value={s.id}>{s.repository} · {short(s.version)}</option>)}
           </select>
         </label>
-        {source.origin.includes('github') && <div className="studio-row">
-          <input value={fix} disabled={busy} aria-label="修复提交号" placeholder="输入修复提交号" onChange={e => { setReference(''); setConsent(false); setFix(e.target.value); }} />
-          <button disabled={busy || !fix.trim()} onClick={() => void fetchSource(true)}>读取修复对照</button>
+        {source.origin.includes('github') && <div className="studio-github-reference">
+          <input name="github-fix-revision" type="search" autoComplete="off" autoCapitalize="none" spellCheck={false}
+            value={fix} disabled={busy} aria-label="修复提交号" placeholder="输入修复提交号" onChange={e => { setReference(''); setConsent(false); setFix(e.target.value); }} />
+          <GitHubRead key={JSON.stringify([source.id, fix, reference])} reference
+            busy={busy} loading={loading} disabled={!fix.trim()} read={token => void fetchSource(true, token)} />
         </div>}
       </div>}
       {!!selected.length && <Preflight key={source.id + selection} task={task} source={source.id} selection={selection} expire={expire}
