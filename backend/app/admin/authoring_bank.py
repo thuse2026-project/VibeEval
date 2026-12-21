@@ -105,8 +105,12 @@ class FixedPaperCatalogue:
                 }
             )
         self.previews = {}
-        path = Path(__file__).with_name("booking_catalogue.json")
-        for preview in json.loads(path.read_text(encoding="utf-8")):
+        directory = Path(__file__).parent
+        booking = directory / "booking_catalogue.json"
+        campus = directory / "campus_catalogue.json"
+        previews = json.loads(booking.read_text(encoding="utf-8"))
+        previews.extend(json.loads(campus.read_text(encoding="utf-8")))
+        for preview in previews:
             item = {
                 "question_id": preview["question_id"],
                 "title": preview["title"],
@@ -114,7 +118,9 @@ class FixedPaperCatalogue:
                 "scope": "public",
                 "repository_id": "vibeeval",
                 "repository_name": "VibeEval",
-                "source_commit": "47a3e35774194b149446c3cc4dbf649bf74928bd",
+                "source_commit": preview.get(
+                    "source_commit", "47a3e35774194b149446c3cc4dbf649bf74928bd"
+                ),
                 "import_status": "validating",
             }
             version = "fixed-" + digest([item, preview])

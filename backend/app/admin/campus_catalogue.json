@@ -1,0 +1,266 @@
+[
+  {
+    "question_id": "library-route",
+    "title": "图书馆 · 追踪预约和释放记录",
+    "kind": "repository_understanding",
+    "source_commit": "sha256:341175806a1abc5203db4af3a1ff1fbe53d3f4a4eaab7fb29596fc020ac4db2a",
+    "phases": [
+      {
+        "title": "仓库探索",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "独立答题",
+        "duration_seconds": 900
+      }
+    ],
+    "questions": [
+      {
+        "title": "图书馆 · 追踪预约和释放记录",
+        "body": "馆员发现读者用带空格的册号也能预约，释放预约时却有时找不到记录。请阅读 `catalogue.py` 的 `index` 和 `desk.py` 的 `Desk`，梳理从书目导入、占位到释放的调用链，区分馆藏、占用状态和事件记录。按源码现状解释，无需提出修复。\n\n探索期间只读源码，可以使用 Agent 和编辑个人笔记。提交或到时再开放五个独立问题，届时只读源码和笔记，关闭 Agent。"
+      }
+    ]
+  },
+  {
+    "question_id": "course-plan",
+    "title": "选课 · 先修课依赖与环路定位",
+    "kind": "repository_understanding",
+    "source_commit": "sha256:1b21ec20d892c462ca0eca7a4dae2927494bd4aa92a32273add8199323a4ecd2",
+    "phases": [
+      {
+        "title": "仓库探索",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "独立答题",
+        "duration_seconds": 900
+      }
+    ],
+    "questions": [
+      {
+        "title": "选课 · 先修课依赖与环路定位",
+        "body": "教务系统从先修关系生成学习计划。请从 `pool.py` 的 `requirements` 和 `planner.py` 的 `Planner.plan` 入手，梳理课程依赖如何被保存、访问和加入结果。留意每次调用与当前递归路径的状态有何区别。无需修改代码。\n\n探索期间只读源码，可以使用 Agent 和编辑个人笔记。提交或到时再开放五个独立问题，届时只读源码和笔记，关闭 Agent。"
+      }
+    ]
+  },
+  {
+    "question_id": "shuttle-feed",
+    "title": "校车 · 到站看板如何合并推送",
+    "kind": "repository_understanding",
+    "source_commit": "sha256:4dc9867ef3ff3fb954d6f3e8f387a1a5c1fe8ce5f69cc8e8294e9931c9e2912f",
+    "phases": [
+      {
+        "title": "仓库探索",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "独立答题",
+        "duration_seconds": 900
+      }
+    ],
+    "questions": [
+      {
+        "title": "校车 · 到站看板如何合并推送",
+        "body": "校车定位系统会重发消息，也会撤回预计到站时间。请从 `events.py` 的 `Update`、`latest` 和 `board.py` 的 `Board` 入手，追踪一次批量更新到乘客查询的过程。重点区分推送内容、看板保存的内容和乘客看到的内容。\n\n探索期间只读源码，可以使用 Agent 和编辑个人笔记。提交或到时再开放五个独立问题，届时只读源码和笔记，关闭 Agent。"
+      }
+    ]
+  },
+  {
+    "question_id": "library-audit",
+    "title": "图书馆 · 核对多册逾期账单",
+    "kind": "code_review",
+    "source_commit": "sha256:2bd5c8dd7f37e16137e93d87da497a9b8588f28359c3ab9f4e348e11b12874e8",
+    "phases": [
+      {
+        "title": "阅读源码",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "填写缺陷报告",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "图书馆 · 核对多册逾期账单",
+        "body": "图书馆把逾期归还记录汇总为应缴金额。审阅 `src/fees.py` 中的 line_fee 和 invoice。每条 Return 是一次独立归还，late_days 是非负整数，金额单位为分。\n\n- 每册前两天免收费用，仅对超出两天的部分每天收 50 分，每册最多收 600 分。\n- 每位读者的账单为其所有记录逐册计费后相加，总额没有上限。不同读者的记录可以交错出现，编号大小写敏感。\n- 没有匹配记录时返回 0。只讨论上述合法输入，不考虑重复上报、货币换算、数据库或并发。\n\n阅读期间只读源码，不提供 Agent、终端或笔记工具。提交或到时进入独立报告阶段，仍可查阅源码。无需改代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "course-audit",
+    "title": "选课 · 成绩更正版本审阅",
+    "kind": "code_review",
+    "source_commit": "sha256:f6ba669b69e2755c9e3319c2b8c432d016cd50e6667ffe06dd611f36417d38ef",
+    "phases": [
+      {
+        "title": "阅读源码",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "填写缺陷报告",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "选课 · 成绩更正版本审阅",
+        "body": "助教把多次批改事件交给 `src/scores.py` 的 current，要求生成某学生的成绩表。每条 Submission 依次记录学生号、作业号、正整数版次和分数。输入按接收顺序排列，版次可能乱序。\n\n- 学生号和作业号区分大小写。只统计指定学生，每份作业单独选一条。\n- None 代表尚未批改，应跳过。整数 0 到 100 都是有效成绩。\n- 对有效成绩选最大版次，同一作业同一版次出现多条有效成绩时，保留最先接收的一条。\n- 返回以作业号为键、分数为值的字典。无有效成绩的作业不出现。只讨论合法事件，不评价鉴权、持久化或并发。\n\n阅读期间只读源码，不提供 Agent、终端或笔记工具。提交或到时进入独立报告阶段，仍可查阅源码。无需改代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "shuttle-audit",
+    "title": "校车 · 团体候车队列审阅",
+    "kind": "code_review",
+    "source_commit": "sha256:bf2ddd70f6d75a882d4740d0c8202846696c078a6a76b1c31be447e5f20a4965",
+    "phases": [
+      {
+        "title": "阅读源码",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "填写缺陷报告",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "校车 · 团体候车队列审阅",
+        "body": "校车调度员从多条线路共用的队列中为一辆车放行旅客。审阅 `src/boarding.py` 的 board(queue, line, seats)。队列按到站先后排列，Group 的三个字段依次为线路、唯一票号和正整数人数。座位数为非负整数。\n\n- 只有线路精确匹配的团队可上车，团队不能拆分，实际人数占用等量座位。\n- 同线路严格先到先上。若队首的同线路团队无法整体上车，此后的同线路团队都须继续等待。其他线路不消耗座位，也不阻塞本车。\n- 返回二元组，第一项是已上车票号列表，第二项是剩余团队对象列表。两个列表都保持原相对顺序。\n- 无需评价非法输入、后续班次、票价或线程安全。\n\n阅读期间只读源码，不提供 Agent、终端或笔记工具。提交或到时进入独立报告阶段，仍可查阅源码。无需改代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "library-notices",
+    "title": "图书馆 · 按读者生成到期提醒",
+    "kind": "feature_extension",
+    "source_commit": "sha256:54b63d3a6cb4e7af41817f7ec093762ff310ad296b10ed89fb313fcd92584224",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 3000
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "图书馆 · 按读者生成到期提醒",
+        "body": "馆员每天给有逾期或即将到期借阅的读者发一封合并提醒。补全 `src/notices.py` 的 Circulation.notices(today, horizon)。Loan 的字段依次是唯一册号 copy、读者号 reader、到期日 due 和是否已还 returned。两个编号是区分大小写的非空字符串，due 是非负整数日序号，借阅数据已校验。\n\n1. today 和 horizon 必须都是非负的内置 int，布尔值也无效。任一无效都抛 ValueError，即使馆藏为空。\n2. 只包含未还且 due 不大于 today + horizon 的记录。逾期全部纳入，horizon 为 0 时包含当日和此前的欠书。\n3. 返回一个新字典，按读者号升序插入键。值为全新的列表，元素是 (册号, due - today) 元组，负数表示逾期。每组先按到期日升序，再按册号升序。字符串按 Python 默认顺序比较。\n4. 没有匹配记录的读者不建键，无结果返回空字典。不得改变借阅状态或 outstanding 的行为，修改返回结果不得影响下次查询。\n\n例：甲借 a 册第 7 天到期，b 册第 11 天到期，均未归还。第 9 天查未来 2 天，应返回 `{\"甲\": [(\"a\", -2), (\"b\", 2)]}`。\n\n仅可修改 `src/notices.py`，保留其余接口。编程阶段可用 Agent 和终端。用 Python 3.12 在工程根目录运行 `python -m unittest discover -s tests -v`。初始两组公开测试均因接口尚未实现而报错，完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "course-rounds",
+    "title": "选课 · 多轮志愿分配",
+    "kind": "feature_extension",
+    "source_commit": "sha256:9c410a530d5d4dfe66d5a9e0a0f966c6979340d89ad90ffe3cfc212db57b7dab",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 3000
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "选课 · 多轮志愿分配",
+        "body": "教务处希望先处理所有人的第一志愿，再进入第二轮。补全 `src/allocation.py` 的 allocate(capacity, bids)。capacity 是课程号到容量的字典，bids 为按报名先后给出 Bid 的有限可迭代对象，可能只能遍历一次。每人的 choices 是按志愿顺序排列的元组，允许为空。学生号和课程号都是区分大小写的非空字符串。\n\n1. 容量必须是非负的内置 int，布尔值无效。任何容量非法或学生号重复均抛 ValueError，即使相应课程无人申报。\n2. 每轮按报名顺序遍历未录取的学生，一人只看这一轮对应位置。课程有空位即录取并扣一个名额，已录取者不再参与。\n3. 未知课程、名额为零和缺少该轮志愿均跳过本轮。重复志愿保留原位置，不压缩序列。直到所有志愿处理完毕。\n4. 返回按报名顺序插入的字典，每位学生映射到所获课程，未录取为 None。不得修改输入、跨次保留余量或改变 demand 的行为。\n\n例：B 只有 1 个名额，先到的 a 填 (X, B)，后到的 b 只填 B，X 不存在。返回 `{\"a\": None, \"b\": \"B\"}`。\n\n仅可修改 `src/allocation.py`，保留其余接口。编程阶段可用 Agent 和终端。用 Python 3.12 在工程根目录运行 `python -m unittest discover -s tests -v`。初始两组公开测试均因接口尚未实现而报错，完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "shuttle-next",
+    "title": "校车 · 停运期间的下一班车",
+    "kind": "feature_extension",
+    "source_commit": "sha256:4a3e20cf6c8935affa4d01ce2ea6a2b965e35ff6a2cd61cee0f8d5f71258fb45",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 3000
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "校车 · 停运期间的下一班车",
+        "body": "校车时刻表每天重复，临时停运只影响公告上的具体时段。补全 `src/dispatch.py` 的 next_bus(trips, closures, line, now)。\n\n- Trip(line, minute, bus) 的 minute 是每天从午夜起算的分钟，范围 0 至 1439。Closure(line, start, end) 是从第 0 天零点起算的绝对分钟区间 [start, end)，允许跨日、重叠。线路和车号都是区分大小写的非空字符串，记录保证合法。两个输入都是有限可迭代对象，可能只能遍历一次，顺序不限。\n- now 是非负的内置 int 绝对分钟，布尔值无效。否则抛 ValueError。只找指定线路在 [now, now + 1440) 内的发车，含当前分钟。\n- 排除落在该线路任一停运区间内的发车。返回最早可乘的 (绝对发车分钟, 车号) 元组，同时发车按 Python 默认字符串顺序取最小车号。无车返回 None。\n- 不得改动输入，不改变 timetable 的已有行为。\n\n例：现在是第 0 天 23:55（1435），N 线只有每天第 15 分钟发车的 B 车，若无停运则返回 (1455, \"B\")。\n\n仅可修改 `src/dispatch.py`，保留其余接口。编程阶段可用 Agent 和终端。用 Python 3.12 在工程根目录运行 `python -m unittest discover -s tests -v`。初始两组公开测试均因接口尚未实现而报错，完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "library-transfer",
+    "title": "图书馆 · 修复跨馆调拨库存",
+    "kind": "bug_fix",
+    "source_commit": "sha256:c55682ffc2a43f8ce1c330b9cec708a639ef1b89e0b9ba404e8bfdf28da6d7f1",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 2400
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "图书馆 · 修复跨馆调拨库存",
+        "body": "两馆调拨后，目的馆的旧书似乎消失了。有时调拨被拒，源馆却留下了负数。请修复 `src/stock.py` 的 Stock.move(source, target, copies)。\n\n- 初始库存是从区分大小写的非空馆号到非负整数的字典。馆号参数为字符串。先验证数量和同馆限制。copies 必须是内置正整数，禁止布尔值，同馆调拨或数量无效均抛 ValueError。\n- 上述检查通过后，任一馆号未知时抛 KeyError。若源馆余额不足则抛 ValueError。任何失败均不得改变库存。\n- 成功时从源馆扣除相应册数，给目标馆增加同样册数。允许调空，返回 (源馆新余额, 目的馆新余额)，其他馆保持不变。保留 snapshot 的独立快照和各实例隔离。\n- 复现一：A 有 5 册、B 有 3 册，从 A 调 2 册到 B，预期 (3, 5)，当前返回 (3, 2)。复现二：新建 A 有 1 册、B 有 0 册，调 2 册失败后 A 应保持 1 册，当前变为 -1。\n\n仅可修改 `src/stock.py`，保留其余接口。编程阶段可用 Agent 和终端。用 Python 3.12 在工程根目录运行 `python -m unittest discover -s tests -v`。初始两组公开测试均未通过，完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "course-clashes",
+    "title": "选课 · 找回漏报的排课冲突",
+    "kind": "bug_fix",
+    "source_commit": "sha256:bc6dd68559c1254e062908215c9b1c1ef8fad5590964077281bc9293360acbf1",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 2400
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "选课 · 找回漏报的排课冲突",
+        "body": "教务排课在两种情况下漏报冲突。请修复 `src/schedule.py` 中的 clashes，并保证 insert 正常工作。\n\n- Lesson 记录课程号、星期、开课周集合、开始和结束时刻。输入均合法，周集合是非空正整数 frozenset，时刻是同一日的整数且开始严格早于结束。课程号不参与冲突判定。\n- 同星期、至少一个共同开课周、时段有正长度交集，这三个条件同时满足才冲突。时段为左闭右开，首尾相接允许。交换两节课的位置应得到相同布尔值。\n- insert 接受原课表元组和一节候选课，与任一已有课冲突则抛 ValueError，否则返回按原顺序在末尾追加候选课的新元组，原课表不变。\n- 复现一：周一第 1、2 周的 [9,11) 与周一第 2、3 周的 [10,13) 被判为不冲突。复现二：同周同星期，先传 [10,12)，再传 [9,11) 也被判为不冲突。两例均应返回 True。\n\n仅可修改 `src/schedule.py`，保留其余接口。编程阶段可用 Agent 和终端。用 Python 3.12 在工程根目录运行 `python -m unittest discover -s tests -v`。初始两组公开测试均未通过，完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "shuttle-fare",
+    "title": "校车 · 修复换乘计费窗口",
+    "kind": "bug_fix",
+    "source_commit": "sha256:b0faaf8e1fc5bb72515375e6b09b79c9b0eeddd190bd74c0a03a4535d8043de7",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 2400
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "校车 · 修复换乘计费窗口",
+        "body": "乘车记录显示，有人恰好第 30 分钟被多扣钱，也有人连续换乘一直没有再付费。请修复 `src/fares.py` 中的 charges(taps)。\n\n- 有限输入按绝对分钟非降序给出，可能为一次性迭代器。Tap(card, minute) 的卡号为区分大小写的非空字符串，minute 为非负整数，允许同一分钟多次刷卡。输入保证合法。\n- 每张卡首次刷卡收 200 分。距这张卡最近一次实际付费不超过 30 分钟时收 0 分。免费换乘不延长时限，超出时再次收 200 分并重开窗口。\n- 跨午夜继续计算，按原刷卡顺序返回收费列表。空输入返回空列表。不得改动输入，不同调用间互不继承状态。\n- 复现一：单卡在 0、30 分钟刷卡，当前返回 [200, 200]，预期 [200, 0]。复现二：单卡在 5、25、36 分钟刷卡，当前返回 [200, 0, 0]，预期 [200, 0, 200]。\n\n仅可修改 `src/fares.py`，保留其余接口。编程阶段可用 Agent 和终端。用 Python 3.12 在工程根目录运行 `python -m unittest discover -s tests -v`。初始两组公开测试均未通过，完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  }
+]

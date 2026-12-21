@@ -280,15 +280,15 @@ class BindingTests(unittest.TestCase):
         ).raise_for_status()
         root = "/api/v1/admin/r2/questions"
         items = admin.get(root + "?scope=public").json()["items"]
-        self.assertEqual(len(items), 8)
+        self.assertEqual(len(items), 20)
         versions = {q["question_version_id"] for q in items}
-        self.assertEqual(len(versions), 8)
+        self.assertEqual(len(versions), 20)
         for item in items:
             self.assertEqual(item["import_status"], "validating")
             detail = admin.get(
                 f"{root}/{item['question_id']}/versions/{item['question_version_id']}"
             ).json()
-            if item["question_id"].startswith("booking-"):
+            if item["question_version_id"] in bank.base.previews:
                 self.assertEqual(len(detail.pop("phases")), 2)
                 self.assertEqual(len(detail.pop("questions")), 1)
             self.assertEqual(detail, item)

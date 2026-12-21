@@ -4,7 +4,7 @@
 
 ## 先核对现有 R2
 
-以下操作在服务器项目根目录执行。保留现有数据库、题目镜像、工作区、评分和维护进程，普通 compose.yml 不能替代 R2。确认本机端口提供 examples.datasette_preview:create_preview，18085 仅为示例。更新同一版本的前后端和 backend/app/admin/booking_catalogue.json。保留原环境变量，配置 COOKIE_SECURE=true 和 SANDBOX_TERMINAL_ORIGINS=https://实际公网IPv4（无末尾斜杠）。使用独立考官账号，停用演示账号和旧测试凭证，密钥仅保存在服务端。维护期间避免中断正在考试的用户。
+以下操作在服务器项目根目录执行。保留现有数据库、题目镜像、工作区、评分和维护进程，普通 compose.yml 不能替代 R2。确认本机端口提供 examples.datasette_preview:create_preview，18085 仅为示例。更新同一版本的前后端，确保 backend/app/admin 下的 booking_catalogue.json 和 campus_catalogue.json 均随服务发布。保留原环境变量，配置 COOKIE_SECURE=true 和 SANDBOX_TERMINAL_ORIGINS=https://实际公网IPv4（无末尾斜杠）。使用独立考官账号，停用演示账号和旧测试凭证，密钥仅保存在服务端。维护期间避免中断正在考试的用户。
 
 ```sh
 (cd frontend && npm ci && VITE_QUESTION_AUTHORING_PATH=/admin/r2/authoring npm run build)
