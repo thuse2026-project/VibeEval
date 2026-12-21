@@ -129,7 +129,9 @@ export function composeUrl(draft: string, scope: Scope) {
 }
 
 export function authoringUrl(returnTo: string, version?: string) {
-  const path = import.meta.env.VITE_QUESTION_AUTHORING_PATH;
+  // Local and container builds share the built-in route. An explicit
+  // empty value still disables this shortcut for split deployments.
+  const path = import.meta.env.VITE_QUESTION_AUTHORING_PATH ?? '/admin/r2/authoring';
   if (!path?.startsWith('/') || path.startsWith('//')) return null;
   try {
     const url = new URL(path, window.location.origin);
