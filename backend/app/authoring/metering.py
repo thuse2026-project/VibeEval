@@ -141,6 +141,9 @@ def calls_for(jobs):
                 continue
             seen.add(key)
             row = dict(call, item=job.item_key, revision=job.revision)
+            if row.get("mismatch"):
+                # A requested model is not evidence of a returned one.
+                row.update(rate=None, model=None, effort=None)
             if not row.get("phase"):
                 row["phase"] = stage(
                     job.action, call.get("role"), getattr(job, "checkpoint", {})
@@ -179,7 +182,6 @@ def calls_for(jobs):
 
 def summary(rows):
     totals = defaultdict(Decimal)
-    low, high = defaultdict(Decimal), defaultdict(Decimal)
     counters = dict(
         requests=0,
         input=0,
@@ -192,12 +194,14 @@ def summary(rows):
         missing_reasoning=0,
         pending=0,
         unknown=0,
-        bounded=0,
+        estimated=0,
         unpriced=0,
         priced=0,
         gaps=0,
         reserved_input=0,
         reserved_output=0,
+        unresolved_input=0,
+        unresolved_output=0,
     )
     with localcontext() as ctx:
         ctx.prec = 64
@@ -216,41 +220,54 @@ def summary(rows):
                 counters["reserved_input"] += row.get("prompt_tokens", 0)
                 counters["reserved_output"] += row.get("completion_tokens", 0)
                 continue
+            # The existing authoring safety limit still holds a missing
+            # counter at its maximum after an interrupted or failed call.
+            # Trial requests have separate limits. Neither is money spent.
+            if not row.get("submission"):
+                if "prompt_tokens" not in used:
+                    counters["unresolved_input"] += row.get("prompt_tokens", 0)
+                if "completion_tokens" not in used:
+                    counters["unresolved_output"] += row.get("completion_tokens", 0)
             counters["missing_input"] += int("prompt_tokens" not in used)
             counters["missing_output"] += int("completion_tokens" not in used)
             if "prompt_cache_hit_tokens" not in used:
                 counters["missing_cache"] += 1
             if "reasoning_tokens" not in used and row.get("effort") != "none":
                 counters["missing_reasoning"] += 1
-            _, fee = pricing.costs(row)
+            if row.get("mismatch"):
+                counters["unknown"] += 1
+                continue
+            rate = row.get("rate") or {}
+            fee, estimated = pricing.quote(used, rate.get("platform"))
             if fee is not None:
-                totals[row["rate"]["currency"]] += fee
+                totals[rate["currency"]] += fee
                 counters["priced"] += 1
+                counters["estimated"] += int(estimated)
             elif (
-                not row.get("mismatch")
-                and not (row.get("rate") or {}).get("platform")
-                and used
+                not rate.get("platform")
+                and "prompt_tokens" in used
+                and "completion_tokens" in used
             ):
                 counters["unpriced"] += 1
             else:
                 counters["unknown"] += 1
-                rate = row.get("rate") or {}
-                if bounds := pricing.cache_bounds(used, rate.get("platform")):
-                    currency = rate["currency"]
-                    low[currency] += bounds[0]
-                    high[currency] += bounds[1]
-                    counters["bounded"] += 1
-        ranges = {
-            code: dict(
-                low=pricing.decimal_text(totals.get(code, 0) + value),
-                high=pricing.decimal_text(totals.get(code, 0) + high[code]),
-            )
-            for code, value in sorted(low.items())
-        }
     return dict(
         **counters,
-        ranges=ranges,
         amounts={k: pricing.decimal_text(v) for k, v in sorted(totals.items())},
+    )
+
+
+def overview(rows):
+    """One independent aggregation per model, including every task phase."""
+    models = defaultdict(list)
+    for row in rows:
+        name = catalog.NAMES.get(row.get("model"), "型号未确认")
+        models[name].append(row)
+    return dict(
+        **summary(rows),
+        by_model=[
+            dict(model=name, **summary(group)) for name, group in sorted(models.items())
+        ],
     )
 
 
@@ -273,7 +290,7 @@ def statement(jobs):
                 item=item,
                 phase=phase,
                 label=PHASES[phase],
-                model=catalog.NAMES.get(model, "未记录型号"),
+                model=catalog.NAMES.get(model, "型号未确认"),
                 effort=(
                     "高"
                     if effort == "medium" and model in (catalog.FLASH, catalog.PRO)
@@ -297,7 +314,7 @@ def statement(jobs):
             and row.get("at", 0) > time.time() - 180
             for row in rows
         ),
-        total=summary(rows),
-        items={k: summary(v) for k, v in per_item.items()},
+        total=overview(rows),
+        items={k: overview(v) for k, v in per_item.items()},
         details=details,
     )

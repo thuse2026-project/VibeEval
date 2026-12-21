@@ -65,6 +65,8 @@
   display:grid; grid-template-columns:minmax(0,1fr) 56px minmax(112px,34%); align-items:center; column-gap:8px;
   margin:0; padding:9px 0; color:var(--ink); font-weight:500; line-height:1.55; text-align:right;
 }
+.studio .studio-model-totals > summary { padding:3px 0; margin:0; color:var(--accent); font-weight:550; }
+.studio .studio-model-totals[open] { padding-bottom:4px; border-bottom:1px solid var(--hairline); }
 .studio .studio-fee-heading { padding-bottom:4px; color:var(--muted); font-weight:400; }
 .studio-fee-heading b,.studio .studio-fee-line summary > span:first-child { text-align:left; font-weight:550; padding-left:18px; }
 .studio-fee-line { border-top:1px solid var(--hairline); }
@@ -83,14 +85,25 @@
 .studio .studio-fee-item > summary > span:first-child { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .studio .studio-fee-version > summary { font-size:var(--text-13); }
 .studio .studio-fees footer { margin:0; padding:10px 0 0; text-align:left; display:grid; gap:4px; border-top:1px solid var(--hairline); }
+@media (min-width:700px) and (max-width:1023px) {
+  .studio[data-workbench=true] .studio-side:has(.studio-model-picker) > header {
+    flex-basis:100%; justify-content:flex-start;
+  }
+  .studio[data-workbench=true] .studio-side:has(.studio-model-picker) { row-gap:2px; }
+}
 @supports (top:anchor(bottom)) {
   @media (min-width:780px) and (min-height:650px) {
     .studio[data-workbench=true] .studio-model-picker > button { anchor-name:--studio-model; }
     .studio[data-workbench=true] .studio-model-pop { position-anchor:--studio-model; }
     .studio[data-workbench=true] :is(.studio-model-pop,.studio-fees) {
       right:clamp(12px,anchor(right, 4vw),calc(100vw - 600px));
-      max-height:min(680px,calc(100dvh - 210px));
+      --studio-panel-offset:210px;
+      top:min(calc(anchor(bottom, 148px) + 6px),calc(var(--studio-panel-offset) - 12px));
+      max-height:min(680px,calc(100dvh - var(--studio-panel-offset)));
     }
+  }
+  @media (min-width:780px) and (max-width:1023px) and (min-height:650px) {
+    .studio[data-workbench=true] :is(.studio-model-pop,.studio-fees) { --studio-panel-offset:242px; }
   }
 }
 @container (min-width:700px) {

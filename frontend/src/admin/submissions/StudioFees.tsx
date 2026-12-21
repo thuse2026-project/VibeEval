@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { RateNote } from './StudioModels';
-import { amountLabel, currencyLabel, effortLabel, tokenLabel, type Breakdown, type Fees, type Summary } from './studioPricing';
+import { amountLabel, effortLabel, tokenLabel, type Breakdown, type Fees, type Overview, type Summary } from './studioPricing';
 
 const count = (value: number) => value.toLocaleString('zh-CN');
 function Counters({ row }: { row: Summary }) {
@@ -14,24 +14,19 @@ function Counters({ row }: { row: Summary }) {
 }
 
 function Pending({ row }: { row: Summary }) {
-  const bounded = row.bounded ?? 0;
-  const unknown = row.unknown - bounded;
+  const unknown = row.unknown;
   return <>
-    {!!bounded && <p>{bounded} 次请求缺少可靠的缓存明细。区间按这些请求的输入全命中和全未命中估算，含已核实金额。</p>}
-    {!!row.pending && <p>{row.pending} 次请求等待回执。预算预留输入 {count(row.reserved_input)}、输出 {count(row.reserved_output)} Token，未计入参考费用。</p>}
+    {!!row.estimated && <p>其中 {row.estimated} 次缺少缓存明细，按较高的输入单价估算，已计入参考费用。</p>}
+    {!!row.pending && <p>{row.pending} 次请求等待回执。预算预留上限为输入 {count(row.reserved_input)}、输出 {count(row.reserved_output)} Token，未计入参考费用。</p>}
+    {!!(row.unresolved_input || row.unresolved_output) && <p>部分请求未返回完整用量。任务预算仍预留{[
+      row.unresolved_input && '输入 ' + count(row.unresolved_input),
+      row.unresolved_output && '输出 ' + count(row.unresolved_output),
+    ].filter(Boolean).join('、')} Token，未计入参考费用。</p>}
     {!!(unknown + row.unpriced + row.gaps) && <p className="studio-fee-unknown">待核对 · {[
       unknown && unknown + ' 次用量或模型回执不完整',
       row.unpriced && row.unpriced + ' 次缺少历史单价',
       row.gaps && row.gaps + ' 项历史记录缺少调用明细',
     ].filter(Boolean).join('，')}。合计仅含可核算部分。</p>}
-  </>;
-}
-
-function Exact({ row, total = false }: { row: Summary; total?: boolean }) {
-  return <>
-    {Object.keys(row.amounts).length > 0 && <small>{total ? '合计' : '本行'}已核实参考费用（未舍入） {Object.entries(row.amounts)
-      .map(([code, amount]) => currencyLabel(code) + amount).join(' + ')}</small>}
-    {Object.entries(row.ranges ?? {}).map(([code, r]) => <small key={code}>{total ? '合计' : '本行'}参考区间（未舍入） {currencyLabel(code)}{r.low} – {currencyLabel(code)}{r.high}</small>)}
   </>;
 }
 
@@ -47,7 +42,6 @@ function PhaseRows({ details }: { details: Breakdown[] }) {
       <Counters row={row} />
       <Pending row={row} />
       {row.rate && <RateNote rate={row.rate} />}
-      <Exact row={row} />
       {row.revisions?.length === 1
         ? <small>发起于第 {row.revisions[0].revision} 版</small>
         : row.revisions?.map(version => <details className="studio-fee-line studio-fee-version" key={version.revision}>
@@ -56,10 +50,25 @@ function PhaseRows({ details }: { details: Breakdown[] }) {
             <span>{version.requests ? count(version.requests) + ' 次' : '—'}</span>
             <span>{amountLabel(version)}</span>
           </summary>
-          <div><Counters row={version} /><Pending row={version} /><Exact row={version} /></div>
+          <div><Counters row={version} /><Pending row={version} /></div>
         </details>)}
     </div>
   </details>);
+}
+
+function ModelTotals({ row }: { row: Overview }) {
+  if (!row.by_model || row.by_model.length < 2) return null;
+  return <details className="studio-model-totals">
+    <summary>按模型汇总</summary>
+    {row.by_model.map(model => <details key={model.model} className="studio-fee-line">
+      <summary>
+        <span>{model.model}</span>
+        <span>{model.requests ? count(model.requests) + ' 次' : '—'}</span>
+        <span>{amountLabel(model)}</span>
+      </summary>
+      <div><Counters row={model} /><Pending row={model} /></div>
+    </details>)}
+  </details>;
 }
 
 type Props = {
@@ -79,7 +88,7 @@ function ItemRows({ fees, items, currency }: Pick<Props, 'fees' | 'items' | 'cur
         <span>{amountLabel(row, currency)}</span>
       </summary>
       <div>{row ? <>
-        <Counters row={row} /><Pending row={row} /><Exact row={row} total />
+        <Counters row={row} /><Pending row={row} />
         <PhaseRows details={fees.details.filter(d => d.item === k)} />
       </> : <small>还没有模型用量记录。</small>}</div>
     </details>;
@@ -98,7 +107,7 @@ export default function StudioFees({ fees, currency, item, items, refresh, stale
     <button className="studio-text" type="button" popoverTarget={id} onClick={() => { setAll(false); refresh(); }}>
       <span>{item ? '本题' : '任务'}参考费用</span>
       <strong>{amountLabel(current, currency)}</strong>
-      <small>{stale && '更新中断 · '}当前不收费</small>
+      <small>{stale ? '更新中断 · ' : current?.pending ? '等待回执 · ' : ''}当前不收费</small>
     </button>
     <div className="studio-usage-detail studio-fees" popover="auto" id={id} role="region" aria-label="参考费用明细"
       onToggle={e => { if (e.newState === 'open') e.currentTarget.scrollTop = 0; }}>
@@ -113,18 +122,18 @@ export default function StudioFees({ fees, currency, item, items, refresh, stale
       {stale && <p role="status">暂时无法更新，以下为上次读取的用量。<button onClick={refresh}>重试</button></p>}
       <div className="studio-fee-top">
         <strong>{amountLabel(row, currency)}</strong>
-        <span>{row?.gaps ? '已记录 ' : '共 '}{count(row?.requests ?? 0)} 次调用 · {count(row?.priced ?? 0)} 次已核实{row?.bounded ? ' · ' + row.bounded + ' 次区间估算' : ''}</span>
+        <span>{row?.gaps ? '已记录 ' : '共 '}{count(row?.requests ?? 0)} 次调用</span>
       </div>
       {row && <>
         <Pending row={row} />
         {!!(row.requests || row.gaps) && <Counters row={row} />}
+        <ModelTotals row={row} />
       </>}
       {!details.length ? <p>还没有模型用量记录。</p> : <>
         <div className="studio-fee-heading"><b>{!single && multiple ? '按题汇总' : '环节与模型'}</b><span>调用</span><span>参考费用</span></div>
         {!single && multiple ? <ItemRows fees={fees} items={items} currency={currency} /> : <PhaseRows details={details} />}
       </>}
       <footer>
-        {row && details.length > 1 && <Exact row={row} total />}
         <small>含历史版本、隔离试考及失败或暂停时已用的模型资源。不含正式考试评分，纯本地源码验证不产生模型费用。</small>
         <small>展开各行查看 Token 和单价。缓存计入输入，推理计入输出。“—”表示缺少记录。金额汇总后四舍五入。</small>
       </footer>

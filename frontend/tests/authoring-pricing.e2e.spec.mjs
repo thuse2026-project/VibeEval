@@ -13,11 +13,11 @@ const q1 = { item_key: 'q1', stage: 'new', status: 'new', revision: 2, kind: 're
 const q2 = { ...q1, item_key: 'q2', title: '读取配置文件' };
 const source = { id: 'source-1', origin: 'upload', repository: 'demo/sample', version: '12345678', files: ['queue.py'],
   count: 1, bytes: 100, writable: [], excluded: {}, sha256: 'a'.repeat(64) };
-const a = { requests: 19, priced: 19, pending: 0, unknown: 0, bounded: 0, unpriced: 0, gaps: 0, ranges: {},
+const a = { requests: 19, priced: 19, pending: 0, unknown: 0, estimated: 0, unpriced: 0, gaps: 0,
   reserved_input: 0, reserved_output: 0, amounts: { CNY: '1.4654904' }, input: 712192, cached: 236032, output: 32741,
   reasoning: 0, missing_input: 0, missing_output: 0, missing_cache: 0, missing_reasoning: 0 };
 const other = { ...a, requests: 1, priced: 0, unpriced: 1, amounts: {}, missing_cache: 1, input: 1200, cached: 0, output: 41 };
-const fees = { settling: false, total: { ...a, requests: 20, unpriced: 1, input: 713392, output: 32782, missing_cache: 1 },
+const fees = { settling: false, total: { ...a, by_model: [{ ...a, model: flash.name }, { ...other, model: '型号未确认' }], requests: 20, unpriced: 1, input: 713392, output: 32782, missing_cache: 1 },
   items: { q1: a, q2: other }, details: [
     { ...a, item: 'q1', phase: 'draft', label: '起草', model: 'DeepSeek Flash', effort: '关闭', rate,
       revisions: [{ ...a, revision: 2 }] },
@@ -99,9 +99,15 @@ test('model changes are versioned, per-item prices and incomplete task history s
   await expect(panel).toContainText('712,192');
   await expect(panel).not.toContainText('答卷评分');
   await panel.locator('summary').click();
-  await expect(panel).toContainText('1.4654904');
+  await expect(panel).toContainText('费率版本 fixture');
   await expect(panel.getByText('发起于第 2 版')).toBeVisible();
   await panel.getByRole('button', { name: '整个任务' }).click();
+  await panel.getByText('按模型汇总', { exact: true }).click();
+  const totals = panel.locator('.studio-model-totals .studio-fee-line > summary');
+  await expect(totals.first()).toContainText('DeepSeek Flash');
+  await expect(totals.first()).toContainText('19 次');
+  await expect(totals.last()).toContainText('待核对');
+  await panel.getByText('按模型汇总', { exact: true }).click();
   const questions = panel.locator('.studio-fee-item > summary');
   await expect(questions).toHaveCount(2);
   await expect(questions.first()).toContainText('Q1 · 阅读排队算法');
@@ -112,6 +118,17 @@ test('model changes are versioned, per-item prices and incomplete task history s
   await questions.last().click();
   await expect(trial).toBeVisible();
   await expect(panel).toContainText('1 次缺少历史单价');
+  await page.setViewportSize({ width: 800, height: 670 });
+  for (const popover of ['.studio-fees', '.studio-model-pop']) {
+    if (popover === '.studio-model-pop') {
+      await page.keyboard.press('Escape');
+      await page.locator('.studio-model-picker > button').click();
+    }
+    await expect(page.locator(popover)).toBeVisible();
+    const bounds = await page.locator(popover).boundingBox();
+    expect(bounds.y).toBeGreaterThanOrEqual(0);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(670);
+  }
   await page.keyboard.press('Escape');
   await page.getByLabel('切换本次任务的题目').selectOption('q2');
   await expect(meter).toContainText('待核对');
@@ -121,4 +138,39 @@ test('model changes are versioned, per-item prices and incomplete task history s
   await expect(panel).not.toContainText('¥0.00');
   expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+});
+
+test('reservations, settlement after interruption and partial cache data never appear as a zero charge', async ({ page }) => {
+  const state = await fixture(page, [q1]);
+  const meter = page.locator('.studio-cost > button');
+  const panel = page.getByRole('region', { name: '参考费用明细' });
+  const set = row => {
+    state.fees = { items: { q1: row }, total: row, details: [
+      { ...row, phase: 'plan', item: 'q1', label: '需求沟通', model: helium.name, effort: '中', rate: helium.rate },
+    ] };
+  };
+  await expect(meter).toContainText('¥1.4655');
+  const zero = { ...a, requests: 1, priced: 0, input: 0, output: 0, cached: 0, amounts: {} };
+  set({ ...zero, pending: 1, reserved_input: 6900, reserved_output: 8192 });
+  await meter.click();
+  await expect(panel).toContainText('等待用量');
+  await expect(panel).toContainText('预留上限为输入 6,900、输出 8,192');
+  await expect(meter).not.toContainText('¥');
+  set({ ...zero, unknown: 1, missing_input: 1, missing_output: 1, missing_cache: 1, missing_reasoning: 1,
+    unresolved_input: 6900, unresolved_output: 8192 });
+  await page.reload();
+  await expect(meter).toContainText('待核对');
+  await meter.click();
+  await expect(panel).toContainText('任务预算仍预留输入 6,900、输出 8,192');
+  await expect(panel).not.toContainText('¥0.00');
+  set({ ...zero, priced: 1, estimated: 1, input: 1000, output: 40, reasoning: 20, missing_cache: 1,
+    amounts: { CNY: '0.0126' } });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(meter.locator('strong')).toHaveText('¥0.0126');
+  await expect(panel.locator('.studio-fee-top strong')).toHaveText('¥0.0126');
+  await expect(panel).toContainText('1 次缺少缓存明细');
+  await expect(panel).not.toContainText('待核对');
+  await expect(panel).not.toContainText('预算仍预留');
+  await expect(panel).toContainText('中强度思考');
+  await expect(panel).not.toContainText('已核实参考费用');
 });

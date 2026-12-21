@@ -1,10 +1,12 @@
 """Pure pricing and historical receipt replays. No credentials or upstream access."""
 
+import csv
 import json
 import os
 import unittest
 from datetime import datetime
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -178,9 +180,13 @@ class PriceTests(unittest.TestCase):
             ),
         ):
             actual = metering.normalize(raw)
-            self.assertEqual(
-                pricing.costs(dict(rate=rate, actual=actual)), (None, None)
-            )
+            self.assertIsNone(pricing.amount(actual, rate["platform"]))
+            fee, estimated = pricing.quote(actual, rate["platform"])
+            if {"prompt_tokens", "completion_tokens"} <= actual.keys():
+                self.assertTrue(estimated)
+                self.assertGreater(fee, 0)
+            else:
+                self.assertEqual((fee, estimated), (None, False))
         self.assertEqual(
             pricing.amount(
                 dict(prompt_tokens=10, completion_tokens=5),
@@ -189,7 +195,7 @@ class PriceTests(unittest.TestCase):
             Decimal("0.00003"),
         )
 
-    def test_missing_cache_gives_only_a_range_over_actual_usage(self):
+    def test_missing_cache_prices_the_observed_input_once_at_the_higher_rate(self):
         rate = pricing.snapshot(catalog.HELIUM, self.at, self.card)
         used = metering.normalize(
             dict(
@@ -201,16 +207,23 @@ class PriceTests(unittest.TestCase):
         )
         row = dict(actual=used, rate=rate, prompt_tokens=20000, completion_tokens=8192)
         self.assertEqual(
-            pricing.cache_bounds(used, rate["upstream"]),
-            (Decimal("0.000110385"), Decimal("0.00016995")),
+            pricing.costs(row), (Decimal("0.00016995"), Decimal("0.001308615"))
         )
-        self.assertIsNone(pricing.costs(row)[0])
         summary = metering.summary([row])
-        self.assertEqual(summary["amounts"], {})
+        self.assertEqual(summary["amounts"], {"CNY": "0.001308615"})
+        self.assertNotIn("ranges", summary)
         self.assertEqual(
-            summary["ranges"], {"CNY": {"low": "0.0008499645", "high": "0.001308615"}}
+            (summary["estimated"], summary["priced"], summary["unknown"]), (1, 1, 0)
         )
-        self.assertEqual((summary["bounded"], summary["unknown"]), (1, 1))
+        self.assertEqual(summary["missing_cache"], 1)
+        self.assertEqual(
+            pricing.quote(used, dict(input="1", cached="3", output="10")),
+            (Decimal("0.000244"), True),
+        )
+        self.assertEqual(
+            pricing.quote(used, dict(input="1", cached="1", output="10")),
+            (Decimal("0.000168"), False),
+        )
         mixed = metering.summary(
             [
                 row,
@@ -218,11 +231,10 @@ class PriceTests(unittest.TestCase):
                 dict(closed_at=1),
             ]
         )
-        self.assertEqual(mixed["amounts"], {"CNY": "0.001308615"})
+        self.assertEqual(mixed["amounts"], {"CNY": "0.00261723"})
         self.assertEqual(
-            mixed["ranges"], {"CNY": {"low": "0.0021585795", "high": "0.00261723"}}
+            (mixed["unknown"], mixed["estimated"], mixed["priced"]), (1, 1, 2)
         )
-        self.assertEqual((mixed["unknown"], mixed["bounded"]), (2, 1))
         for extra in [
             dict(
                 prompt_tokens_details={"cached_tokens": 7},
@@ -325,6 +337,105 @@ class PriceTests(unittest.TestCase):
         )
         self.assertEqual(metering.stage("draft", "preliminary", {}), "review")
         self.assertEqual(metering.stage("validate", "blind", {}), "verify")
+
+    def test_model_subtotals_cross_phases_without_pricing_a_mismatched_model(self):
+        rate = pricing.snapshot(catalog.FLASH, self.at, self.card)
+        known = dict(
+            model=catalog.FLASH,
+            rate=rate,
+            actual=dict(
+                prompt_tokens=100, completion_tokens=5, prompt_cache_hit_tokens=10
+            ),
+        )
+        other = dict(
+            known,
+            model=catalog.PRO,
+            rate=pricing.snapshot(catalog.PRO, self.at, self.card),
+        )
+        unverified = dict(other, mismatch=True)
+        result = metering.statement(
+            [
+                job("a", [known, other]),
+                job("b", [known], "validate"),
+                job("c", [known, unverified], item="q2"),
+            ]
+        )
+        models = {m["model"]: m for m in result["total"]["by_model"]}
+        self.assertEqual(models["DeepSeek Flash"]["requests"], 3)
+        self.assertEqual(models["DeepSeek Pro"]["requests"], 1)
+        self.assertEqual(models["型号未确认"]["unknown"], 1)
+        self.assertEqual(models["型号未确认"]["amounts"], {})
+        self.assertEqual(pricing.costs(unverified), (None, None))
+        self.assertEqual(result["items"]["q1"]["by_model"][0]["requests"], 2)
+        self.assertEqual(
+            result["total"]["amounts"],
+            metering.summary([known] * 3 + [other])["amounts"],
+        )
+
+    def test_reservation_after_interruption_covers_only_missing_authoring_counts(self):
+        receipt = dict(
+            prompt_tokens=99, completion_tokens=77, actual=dict(prompt_tokens=32)
+        )
+        result = metering.summary([receipt, dict(receipt, submission="trial")])
+        self.assertEqual(result["input"], 64)
+        self.assertEqual(result["unknown"], 2)
+        self.assertEqual(
+            (result["unresolved_input"], result["unresolved_output"]), (0, 77)
+        )
+        self.assertEqual((result["reserved_input"], result["reserved_output"]), (0, 0))
+        self.assertFalse(result["amounts"])
+
+    def test_two_item_receipts_match_the_independent_off_peak_replay(self):
+        # Only usage counters from the synthetic ticket repository. No prompts,
+        # private material, accounts, request IDs or vendor responses.
+        path = Path(__file__).parent / "fixtures/authoring-usage-2026-12-21.csv"
+        with path.open(encoding="ascii", newline="") as source:
+            receipts = list(csv.DictReader(source))
+        jobs = []
+        for index, row in enumerate(receipts):
+            actual = dict(
+                prompt_tokens=int(row["input"]), completion_tokens=int(row["output"])
+            )
+            if row["cache_hit"]:
+                actual["prompt_cache_hit_tokens"] = int(row["cache_hit"])
+            if row["reasoning"]:
+                actual["reasoning_tokens"] = int(row["reasoning"])
+            rate = pricing.snapshot(row["model"], self.at, self.card)
+            self.assertEqual(row["upstream_currency"], rate["upstream_currency"])
+            call = dict(
+                id=str(index),
+                model=row["model"],
+                effort=row["effort"],
+                phase=row["phase"],
+                actual=metering.normalize(actual),
+                rate=rate,
+            )
+            self.assertEqual(
+                pricing.costs(call),
+                (
+                    Decimal(row["upstream_estimate"]),
+                    Decimal(row["platform_cny_estimate"]),
+                ),
+            )
+            record = job(str(index), [call], item=row["item"])
+            record.revision = int(row["revision"])
+            jobs.append(record)
+        task = metering.statement(jobs)
+        total = task["total"]
+        self.assertEqual(
+            [total[k] for k in ("requests", "input", "output", "cached", "reasoning")],
+            [16, 139576, 19002, 32568, 11769],
+        )
+        self.assertEqual(
+            (total["estimated"], total["priced"], total["unknown"]), (5, 16, 0)
+        )
+        self.assertEqual(total["amounts"], {"CNY": "1.523897375"})
+        self.assertEqual(task["items"]["q1"]["amounts"], {"CNY": "1.24163039"})
+        self.assertEqual(task["items"]["q2"]["amounts"], {"CNY": "0.282266985"})
+        self.assertNotIn("ranges", json.dumps(task))
+        self.assertEqual([x["requests"] for x in total["by_model"]], [9, 1, 6])
+        self.assertEqual(task["items"]["q1"]["requests"], 15)
+        self.assertEqual(task["items"]["q2"]["requests"], 1)
 
     def test_legacy_revision_markers_and_version_breakdown(self):
         call = dict(

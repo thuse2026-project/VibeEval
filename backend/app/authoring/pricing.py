@@ -131,7 +131,7 @@ def menu(at=None):
     at = int(time.time()) if at is None else at
     card = rates()
     options = []
-    for model in catalog.allowed():
+    for model, efforts in catalog.offerings().items():
         spec = catalog.CAPABILITIES[model]
         options.append(
             dict(
@@ -140,10 +140,8 @@ def menu(at=None):
                 provider=spec.provider,
                 channel=catalog.PROVIDERS[spec.provider],
                 positioning=spec.positioning,
-                default_effort=spec.default,
-                efforts=[
-                    dict(id=v, label=catalog.EFFORT_NAMES[v]) for v in spec.efforts
-                ],
+                default_effort=spec.default if spec.default in efforts else efforts[0],
+                efforts=[dict(id=v, label=catalog.EFFORT_NAMES[v]) for v in efforts],
                 rate=public_rate(snapshot(model, at, card)),
             )
         )
@@ -189,26 +187,31 @@ def amount(actual, unit):
         ) / 1_000_000
 
 
-def cache_bounds(actual, unit):
-    """Possible charge for known input and output with no reliable cache split.
+def quote(actual, unit):
+    """One reference figure. Missing cache data never becomes a reported hit.
 
-    The two endpoints are calculated using only reported usage and the
-    original rate. Never include reserved tokens or assume a zero hit rate.
+    Inputs and outputs must be observed. Use the more expensive input price
+    only if the cache split is absent and the two unit prices actually differ.
+    Platform snapshots already include exchange and markup.
     """
+    exact = amount(actual, unit)
+    if exact is not None:
+        return exact, False
     if not unit or not actual or actual.get("prompt_cache_hit_tokens") is not None:
-        return None
-    incoming = actual.get("prompt_tokens")
-    if not incoming or actual.get("completion_tokens") is None:
-        return None
-    bounds = [
-        amount(dict(actual, prompt_cache_hit_tokens=hit), unit) for hit in (0, incoming)
-    ]
-    return min(bounds), max(bounds)
+        return None, False
+    if not actual.get("prompt_tokens") or actual.get("completion_tokens") is None:
+        return None, False
+    higher = max(Decimal(unit["input"]), Decimal(unit["cached"]))
+    conservative = dict(unit, input=higher, cached=higher)
+    return amount(actual, conservative), True
 
 
 def costs(call):
+    """Conservative upstream and platform estimates, in their own currencies."""
+    if call.get("mismatch"):
+        return None, None
     rate = call.get("rate") or {}
     return (
-        amount(call.get("actual"), rate.get("upstream")),
-        amount(call.get("actual"), rate.get("platform")),
+        quote(call.get("actual"), rate.get("upstream"))[0],
+        quote(call.get("actual"), rate.get("platform"))[0],
     )

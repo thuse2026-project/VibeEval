@@ -10,7 +10,7 @@ const { money, amountLabel, tokenLabel, initialChoice, selectedModel } = await i
 test('reference amounts round once, keep tiny nonzero costs visible and separate currencies', () => {
   assert.equal(money('CNY', '1.4654904'), '¥1.4655');
   assert.equal(money('CNY', '0.08752986'), '¥0.0875');
-  assert.equal(money('USD', '0.000000099'), '< US$0.0001');
+  assert.equal(money('USD', '0.000000099'), 'US$0.000000099');
   assert.equal(money('USD', '0.00005'), 'US$0.0001');
   assert.equal(money('CNY', '0.0001'), '¥0.0001');
   assert.equal(money('CNY', '9.99995'), '¥10.00');
@@ -28,9 +28,8 @@ test('pending, unpriced and incomplete receipts stay distinct from a zero balanc
   assert.equal(amountLabel({ ...row, requests: 0, pending: 0, gaps: 1 }), '待核对');
   assert.equal(amountLabel({ ...row, pending: 0, unpriced: 1 }), '待核对');
   assert.equal(amountLabel({ ...row, requests: 2, pending: 0, unknown: 1, amounts: { CNY: '2' } }), '部分 ¥2.00');
-  const partial = { ...row, requests: 2, pending: 0, unknown: 1, bounded: 1, amounts: { CNY: '0.11' },
-    ranges: { CNY: { low: '0.132', high: '0.145' } } };
-  assert.equal(amountLabel(partial), '¥0.132 – ¥0.145');
+  const partial = { ...row, requests: 2, pending: 0, priced: 2, estimated: 1, amounts: { CNY: '0.145' } };
+  assert.equal(amountLabel(partial), '¥0.145');
   assert.equal(tokenLabel(0, 2, partial), '—');
   assert.equal(tokenLabel(2000, 1, partial), '2,000（部分）');
   assert.equal(tokenLabel(0, 0, partial), '0');

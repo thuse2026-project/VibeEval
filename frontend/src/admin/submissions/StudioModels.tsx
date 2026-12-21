@@ -88,7 +88,7 @@ export function ModelPicker({ current, models, scoped, disabled, running, archiv
   const changed = current.model !== candidate?.model || current.effort !== candidate?.effort ||
     current.audit_model !== current.model || needsConsent;
   const effort = saved?.efforts.find(e => e.id === current.effort);
-  const name = saved ? saved.name + ' · ' + effortLabel(effort?.label) : '重新选择模型';
+  const name = saved && current.available ? saved.name + ' · ' + effortLabel(effort?.label) : '重新选择模型';
   return <div className="studio-meter studio-model-picker">
     <button className="studio-text" type="button" popoverTarget={id} onClick={() => {
       choose(initialChoice(models, current)); setConsent(false); refresh();
