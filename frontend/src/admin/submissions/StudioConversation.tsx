@@ -42,7 +42,7 @@ function RunTime({ job, events }: { job: Run; events: Progress[] }) {
   const elapsed = Math.max(0, now - job.created_at);
   const calls = Math.max(job.usage?.requests ?? 0, ...events.map(e =>
     e.kind === 'request' ? e.data.count ?? 0 : e.kind === 'usage' ? e.data.requests ?? 0 : 0));
-  return <small className="studio-elapsed">本次{runNames[job.action]}已用 {elapsed < 60 ? elapsed + ' 秒' :
+  return <small className="studio-elapsed">本次{job.trial_only ? "隔离试考" : job.reuse_trial ? "回执复核" : runNames[job.action]}已用 {elapsed < 60 ? elapsed + ' 秒' :
     Math.floor(elapsed / 60) + ' 分 ' + String(elapsed % 60).padStart(2, '0') + ' 秒'}
     {calls > 0 && <> · 已发出 {calls} 次模型请求</>}</small>;
 }
@@ -78,8 +78,9 @@ function LiveProgress({ job, events, cancel, pending, kind, standard }: { job: R
     <div className="studio-row"><strong role="status"><i />{headline}</strong>
       <button disabled={pending} className="studio-accent" onClick={cancel}><WorkspaceIcon name="stop" />{job.action === 'release' ? '暂停' : job.action === 'discuss' ? '停止回复' : '暂停并修改要求'}</button></div>
     <RunTime job={job} events={activity} />
-    {release && <>
-      <p>在独立考场核对材料、阶段权限与评分。全部通过后，当前版本才会进入私有题库。</p>
+    {release && job.reuse_trial && <p>正在复核本版已锁定的试考成绩。沿用原试考回执，无需重复评分。</p>}
+    {release && !job.reuse_trial && <>
+      <p>在独立考场核对材料、阶段权限与评分。{job.trial_only ? '仅试考，入库前仍需你确认。' : '通过后，当前版本将进入私有题库。'}</p>
       <ol className="studio-progress">{[...trials.map(key => samples[key] + '试考'), job.trial_only ? '核对试考回执' : '确认回执并入库'].map((title, i) => {
         const current = step === 'publication' ? trials.length : sample;
         return <li key={title} data-state={i === current ? 'active' : i < current ? 'done' : 'future'} aria-current={i === current ? 'step' : undefined}>
@@ -96,7 +97,7 @@ function LiveProgress({ job, events, cancel, pending, kind, standard }: { job: R
       </li>)}</ol>}
     {tested.length > 0 && ['examples', 'probe', 'draft'].includes(phase) &&
       <small>第 {tested.join('、')} 问已试跑，交付前还会独立复验。</small>}
-    <small>{queued ? '轮到本题时会自动继续，无需重新提交。' : job.action === 'discuss' ? '正在查阅本版材料，原稿与验证结果不变。' : '可以离开页面，任务会继续。'}{automatic && '暂停会保留已保存的草稿，已发送的请求可能计费。'}</small>
+    <small>{queued ? '轮到本题时会自动继续，无需重新提交。' : job.action === 'discuss' ? '正在查阅本版材料，原稿与验证结果不变。' : '可以离开页面，任务会继续。'}{automatic && '暂停会保留已保存的草稿，已返回的用量仍记入参考费用，当前不收费。'}</small>
     {rows.length > 0 && <details><summary>查看最近步骤</summary>
       {rows.map(row => <p key={row.sequence}>{minute(row.created_at)} {eventLabel(row)}</p>)}
     </details>}
@@ -459,7 +460,7 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
             <li key={i}>{q.title}</li>)}</ol>}
           {editing ? <p>修改后会重新验证，当前版本的入库确认不会沿用。</p> : item.release_enabled === false ? <p>此题型的试考发布暂未开放，可以保留本版和验证结果。</p> : chat && !checking ?
             <p>{item.proof.trial_preview ? '可继续交流。请核对本版试考回执后再决定是否入库。' : '可继续交流或修改。请核对材料后再开始试考。'}</p> : <>
-          {item.proof.trial_preview ? <p>已完成隔离试考，尚未入库。确认时将复核并沿用本版试考回执。</p> : <p>{item.proof.verification?.profile === 'standard' ? '将用参考答案和一份关键事实写错的答卷隔离试考。' : item.proof.verification?.contrast ? '将用五份答卷隔离试考，检查评分能否识别等义改写和关键误解。' : '确认后先隔离试考，用真实评分服务检查示例答卷。'}全部通过后将这一版写入私有题库。</p>}
+          {item.proof.trial_preview ? <p>已完成隔离试考，尚未入库。确认时将复核并沿用本版试考回执。</p> : <p>{item.proof.verification?.profile === 'standard' ? '将用参考答案和一份关键事实写错的答卷隔离试考。' : item.proof.verification?.contrast ? '将用五份答卷隔离试考，检查评分能否识别等义改写和关键误解。' : '确认后先隔离试考，用真实评分服务检查示例答卷。'}{item.proof.verification?.profile ? '可先查看结果，再决定是否入库。' : '通过后将这一版写入私有题库。'}</p>}
           {item.proof.refresh_contrast && !item.proof.trial_preview && <>
             <p>易错作答比参考作答短很多，可能混入漏答。可保留草稿，重新审核这一问并只替换一个片段。</p>
             <button className="studio-text" disabled={busy} onClick={() => void run({ action: 'validate' })}>更新试考对照</button>

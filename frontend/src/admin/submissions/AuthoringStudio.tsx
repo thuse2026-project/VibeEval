@@ -7,11 +7,15 @@ import { safeReturn } from './QuestionAuthoring';
 import { download, labels, readStream, short, studioRequest, taskPath,
   type Action, type Change, type Detail, type Form, type Original, type Progress, type Run, type Source, type Task } from './studioModel';
 import StudioConversation from './StudioConversation';
+import StudioFees from './StudioFees';
+import { ModelPicker } from './StudioModels';
+import type { Choice } from './studioPricing';
 import StudioEditor from './StudioEditor';
 import StudioMaterials from './StudioMaterials';
 import StudioSetup from './StudioSetup';
 import { inputKey } from './studioInput';
 import './studio.css';
+import './studioPricing.css';
 
 type Props = {
   account: string; taskId: string; search: string; onNavigate: (url: string, replace?: boolean) => void; onExpired: () => void;
@@ -39,6 +43,8 @@ export default function AuthoringStudio({ account, taskId, search, onNavigate, o
   const [verifyAll, setVerifyAll] = useState('');
   const [stale, setStale] = useState(false);
   const sequence = useRef(0);
+  const usageFetch = useRef(0);
+  const [meterStale, setMeterStale] = useState(false);
   const keys = useRef(new Map<string, string>());
   const locked = useRef(false);
 
@@ -62,7 +68,8 @@ export default function AuthoringStudio({ account, taskId, search, onNavigate, o
       if (id !== sequence.current) return;
       const source = previous?.items.find(x => x.item_key === from);
       if (from && !source) throw new Error('原题不存在或当前账号无权查看。');
-      setOriginal(source); setItem(detail); setTask(state); setStale(false);
+      usageFetch.current++;
+      setOriginal(source); setItem(detail); setTask(state); setStale(false); setMeterStale(false);
     } catch (e) {
       if (id === sequence.current) report(e);
     }
@@ -83,10 +90,36 @@ export default function AuthoringStudio({ account, taskId, search, onNavigate, o
 
   const active = task?.active;
   const taskSequence = task?.sequence ?? 0;
+  const hasFees = !!task?.fees;
+  const settling = !!task?.fees?.settling;
+  const updateFees = useCallback(() => {
+    if (!hasFees) return;
+    const id = ++usageFetch.current;
+    void studioRequest<Pick<Task, 'fees' | 'models' | 'sequence'>>(taskId, '/usage').then(value => {
+      if (id !== usageFetch.current) return;
+      setMeterStale(false);
+      // The stream owns the task cursor. Updating it here could skip a terminal event.
+      setTask(prev => prev && value.sequence >= prev.sequence
+        ? { ...prev, fees: value.fees, models: value.models } : prev);
+    }).catch(e => {
+      if (id !== usageFetch.current) return;
+      if (e instanceof ApiError && e.status === 401) onExpired();
+      else setMeterStale(true);
+    });
+  }, [hasFees, taskId, onExpired]);
+  useEffect(() => {
+    if (!hasFees) return;
+    const gate = usageFetch;
+    const tick = () => { if (!document.hidden) updateFees(); };
+    const timer = window.setInterval(tick, settling && !active ? 3500 : active || meterStale ? 12000 : 60000);
+    window.addEventListener('focus', tick);
+    return () => { gate.current++; window.removeEventListener('focus', tick); window.clearInterval(timer); };
+  }, [active, hasFees, settling, meterStale, updateFees]);
   useEffect(() => {
     if (!active) return;
     const control = new AbortController();
     let cursor = taskSequence;
+    let timer: number | undefined;
     let terminal = false;
     const reload = () => {
       if (control.signal.aborted || terminal) return;
@@ -101,6 +134,10 @@ export default function AuthoringStudio({ account, taskId, search, onNavigate, o
             if (control.signal.aborted || terminal || value.sequence <= cursor) return;
             cursor = value.sequence; setRejoining(false);
             setEvents(old => [...old.slice(-19), value]);
+            if (value.kind === 'request' || value.kind === 'usage') {
+              window.clearTimeout(timer);
+              timer = window.setTimeout(updateFees, 180);
+            }
             if (value.job_id === active?.id && ['failed', 'done', 'paused', 'cancelled'].includes(value.kind)) reload();
           });
           if (!terminal && !control.signal.aborted) reload();
@@ -114,8 +151,8 @@ export default function AuthoringStudio({ account, taskId, search, onNavigate, o
       }
     }
     void watch();
-    return () => control.abort();
-  }, [taskId, active, taskSequence, refresh, onExpired]);
+    return () => { control.abort(); window.clearTimeout(timer); };
+  }, [taskId, active, taskSequence, refresh, onExpired, updateFees]);
 
   useEffect(() => {
     const focus = () => {
@@ -154,7 +191,7 @@ export default function AuthoringStudio({ account, taskId, search, onNavigate, o
     const route = '/drafts/' + row.item_key;
     const endpoint = action.resume_id ? '/runs' : action.action === 'draft' ? '/decisions/' + action.decision_id + '/answer' :
       action.action === 'plan' || action.action === 'discuss' ? '/runs' : '/' + action.action;
-    const result = await mutate<Run>(route + endpoint, { ...action, revision: row.revision });
+    const result = await mutate<Run>(route + endpoint, { ...action, revision: row.revision, model_version: row.choice?.version });
     setTask(prev => prev ? { ...prev, active: result } : prev);
     setEvents([]);
   }
@@ -170,6 +207,13 @@ export default function AuthoringStudio({ account, taskId, search, onNavigate, o
       }
     });
   }
+  const applyModel = (choice: Choice) => operate(async () => {
+    if (!item?.choice) return;
+    const saved = await studioRequest<Detail>(taskId, '/drafts/' + item.item_key + '/model',
+      { choice, revision: item.revision, model_version: item.choice.version });
+    setItem(saved);
+    setStale(false);
+  });
   const perform = (action: Action) => operate(async () => {
     if (!item) return;
     await queue(item, action);
@@ -186,7 +230,7 @@ export default function AuthoringStudio({ account, taskId, search, onNavigate, o
     await refresh();
   });
   const cancel = (job: Run) => {
-    if (job.action === 'release' && !window.confirm('暂停试考入库？已发出的模型请求可能计费。')) return;
+    if (job.action === 'release' && !window.confirm('暂停试考入库？已返回的用量仍计入参考费用，当前不收费。')) return;
     void operate(async () => {
       await studioRequest(taskId, '/drafts/' + job.item_key + '/runs/' + job.id + '/cancel', {});
       await refresh();
@@ -234,7 +278,13 @@ export default function AuthoringStudio({ account, taskId, search, onNavigate, o
           </button>)}
           {setup && <div className="studio-add-placeholder"><WorkspaceIcon name="edit" />{sourcing ? '重新确认范围' : original ? '补齐题目' : '待添加题目'}</div>}
         </div>}
-        {usage && <div className="studio-meter">
+        {!setup && item?.choice && task.models && <ModelPicker key={item.item_key + '-' + item.choice.version}
+          current={item.choice} models={task.models} scoped={!!item.content.scope}
+          disabled={!!task.read_only || pending || !!active || item.stage === 'local'} running={!!active} apply={applyModel}
+          archived={item.stage === 'published'} refresh={updateFees} />}
+        {task.fees ? <StudioFees key={item?.item_key} fees={task.fees} currency={task.models?.currency}
+          item={setup ? undefined : item?.item_key} items={task.items} refresh={updateFees} stale={meterStale} />
+        : usage && <div className="studio-meter">
           <button type="button" className="studio-text" popoverTarget={usageId}>任务用量 · {usage.requests} 次</button>
           <div className="studio-usage-detail" popover="auto" id={usageId} role="region" aria-label="命题用量明细">
             <div className="studio-row">
@@ -262,7 +312,7 @@ export default function AuthoringStudio({ account, taskId, search, onNavigate, o
           <button onClick={() => select(active.item_key)}>查看进度</button></div>}
         {setup && task.read_only ? <a href={path + back}>前往本地命题与上传</a> : setup ? <StudioSetup key={(sourcing ? 'scope' : 'add') + (original?.item_key ?? '')}
           inputId={inputKey(account, taskId, 'goal', sourcing ? currentView : original?.item_key)}
-          task={taskId} detail={sourcing ? item : undefined} original={original}
+          task={taskId} models={task.models} detail={sourcing ? item : undefined} original={original}
           sources={sources} registered={s => setSources(old => [s, ...old.filter(x => x.id !== s.id)])}
           pending={pending || !!active} expire={onExpired} submit={submit}
           cancel={task.items.length ? () => select(item?.item_key ?? task.items[0].item_key) : undefined} />

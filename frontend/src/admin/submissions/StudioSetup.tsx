@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { ModelOptions } from './StudioModels';
+import { initialChoice, selectedModel, type Models } from './studioPricing';
 import { useStudioInput } from './studioInput';
 import { ApiError } from '../../shared/api';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
@@ -104,13 +106,13 @@ function GitHubRead({ busy, disabled, loading, reference = false, read }: {
 }
 
 type Props = {
-  task: string; detail?: Detail; original?: Original; sources: Source[]; pending: boolean;
+  task: string; models?: Models; detail?: Detail; original?: Original; sources: Source[]; pending: boolean;
   registered: (source: Source) => void; cancel?: () => void; expire: () => void;
   inputId: string;
   submit: (value: Form, run: boolean) => Promise<boolean>;
 };
 
-export default function StudioSetup({ task, inputId, detail, original, sources, pending, registered, cancel, expire, submit }: Props) {
+export default function StudioSetup({ task, models, inputId, detail, original, sources, pending, registered, cancel, expire, submit }: Props) {
   const scope = detail?.content.scope;
   const [kind, setKind] = useState(original?.kind ?? detail?.kind ?? 'auto');
   const input = useStudioInput(inputId, { text: detail?.content.goal ?? (original ? '保留《' + original.title + '》的考点与约束，按原题补齐考试材料。' : '') });
@@ -125,6 +127,10 @@ export default function StudioSetup({ task, inputId, detail, original, sources, 
   const [reference, setReference] = useState(scope?.reference?.id ?? '');
   const [fix, setFix] = useState('');
   const [consent, setConsent] = useState(false);
+  const [choice, setChoice] = useState(() => initialChoice(models, detail?.choice));
+  const selectedOption = selectedModel(models, choice);
+  const external = selectedOption?.provider === 'aihubmix';
+  const unavailable = !!models && !selectedOption;
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(!!scope);
   const [preview, setPreview] = useState<{ path: string; content: string }>();
@@ -209,7 +215,9 @@ export default function StudioSetup({ task, inputId, detail, original, sources, 
     if (source && (selected.length > limit || (fixed && selected.includes('tests/test_public.py')))) {
       setError('请为平台的 tests/test_public.py 预留一个文件位置，并移除同名文件。'); return;
     }
-    void submit({ kind, goal: goal.trim(), ...(original && { from_item: original.item_key }),
+    if (unavailable) { setError('请先选择可用的命题模型和档位。'); return; }
+    void submit({ kind, goal: goal.trim(), ...(choice && { choice: { ...choice, allow_aihubmix: external && !!source && consent },
+        model_version: detail?.choice?.version }), ...(original && { from_item: original.item_key }),
       ...(source && { selection: { source_id: source.id, consent: true, files: selected,
         writable: fixed ? writable : [], ...(kind === 'bug_fix' && reference && { reference_id: reference }) } }) }, start)
       .then(saved => { if (saved) input.clear(); });
@@ -329,16 +337,21 @@ export default function StudioSetup({ task, inputId, detail, original, sources, 
       </div>}
       {!!selected.length && <Preflight key={source.id + selection} task={task} source={source.id} selection={selection} expire={expire}
         busy={busy} add={paths => select([...new Set([...selected, ...paths])])} />}
-      <label className="studio-consent"><input type="checkbox" disabled={busy || !selected.length} checked={consent} onChange={e => setConsent(e.target.checked)} />
-        <span>我有权使用这些材料，已检查可见范围，同意将所选文件{original && '、原题私有材料'}和命题内容交给服务器上的 OpenCode 与 DeepSeek 处理。<small>选中的源码会对考生开放，避免选入参考实现、答案或私有测试。</small></span>
-      </label>
     </>}
+    {models && <ModelOptions models={models} choice={choice} disabled={busy} change={value => {
+      if (selectedOption?.provider !== selectedModel(models, value)?.provider) setConsent(false);
+      setChoice(value);
+    }} />}
+    {source &&
+      <label className="studio-consent"><input type="checkbox" disabled={busy || !selected.length} checked={consent} onChange={e => setConsent(e.target.checked)} />
+        <span>我有权使用这些材料，已检查可见范围，同意将所选文件{(original || detail?.content.original) && '、原题私有材料'}、对话与命题内容交给服务器上的 OpenCode、{external && 'AIHubMix、Google 和 '}DeepSeek 处理。<small>选中的源码会对考生开放，避免选入参考实现、答案或私有测试。</small></span>
+      </label>}
     {error && <div role="alert" className="studio-problem">{error}</div>}
     <footer className="studio-row">
       <span>{missingFix ? '请读取修复对照或清空提交号。' : !source ? (scope || original ? '请重新选择源码并核对范围。' : '可先保存目标，稍后再添加源码。') : needsWritable ? '请勾选可编辑的 Python 文件。' : '每道题独立保存版本与审核记录。'}</span>
-      <div><button type="button" disabled={busy || !goal.trim() || (!!source && missing) || ((!!original || !!scope) && !source)}
+      <div><button type="button" disabled={busy || unavailable || !goal.trim() || (!!source && missing) || ((!!original || !!scope) && !source)}
         onClick={() => save(false)}>{detail ? '保存范围' : '先保存'}</button>
-        <button type="button" className="studio-primary" disabled={busy || !goal.trim() || missing} onClick={() => save(true)}>
+        <button type="button" className="studio-primary" disabled={busy || unavailable || !goal.trim() || missing} onClick={() => save(true)}>
           <WorkspaceIcon name="agent" />{pending ? '正在提交…' : '让 Agent 分析'}</button></div>
     </footer>
   </section>;

@@ -1,3 +1,4 @@
+import type { Choice, Fees, Models, SavedChoice } from './studioPricing';
 import { ApiError } from '../../shared/api';
 
 export type Source = {
@@ -9,11 +10,11 @@ export type Scope = Inventory & {
   writable: string[]; consent_at: number; selected_hash: string; reference: Source | null;
 };
 export type Selection = { source_id: string; files: string[]; writable: string[]; consent: true; reference_id?: string };
-export type Form = { kind: string; goal: string; selection?: Selection; from_item?: string };
+export type Form = { choice?: Choice; model_version?: number; kind: string; goal: string; selection?: Selection; from_item?: string };
 export type Original = { item_key: string; title: string; kind: string; repository: string; source_version: string };
 export type Usage = { requests: number; input: number; output: number; cached: number; uncertain: number };
 export type Run = {
-  tested_questions?: number[];
+  tested_questions?: number[]; reuse_trial?: boolean;
   source_issue?: { files: string[]; reason: 'missing' | 'dependency' };
   probe_preview?: { question: number; python: string; results: ({value: unknown} | {raised: string})[] }[];
   can_resume?: boolean; question?: number | null; limit_question?: number | null;
@@ -26,7 +27,7 @@ export type Item = {
   task_id: string; item_key: string; kind: string; title: string; revision: number;
   digest: string; status: string; stage: string; updated_at: number; online: boolean;
 };
-export type Task = { id: string; read_only?: boolean; items: Item[]; usage: Usage; model_usage?: (Usage & { name: string })[]; active: Run | null; sequence: number };
+export type Task = { models?: Models; fees?: Fees; id: string; read_only?: boolean; items: Item[]; usage: Usage; model_usage?: (Usage & { name: string })[]; active: Run | null; sequence: number };
 export type Line = { path: string; start: number; end: number; quote: string };
 export type Review = { method?: string; verdict: string; fields: string[]; refs: string[]; issues: string[]; conclusion: string; warnings?: string[];
   contrast?: { basis: string } };
@@ -104,6 +105,7 @@ export type Proof = {
       reconciliation?: Record<string, { citation: Line; basis: string }> };
 };
 export type Detail = Item & {
+  choice?: SavedChoice;
   explored?: string | null;
   trial_risk?: { hash: string; proof: string; criterion: string; maximum: number;
     scores: Record<string, number>; reason?: string | null; other_changes?: number[];
