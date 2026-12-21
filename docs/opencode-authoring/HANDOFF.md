@@ -2,12 +2,58 @@
 
 ## 从这里接续
 
-- 工作树为 `C:\Users\Virne\.codex\worktrees\opencode-authoring\AI Coding 平台`，分支为 `codex/opencode-authoring`。不要在原始项目目录或 `examiner-paper` 工作树上继续修改。2026-12-21 用户授权本次仅推送到 [同名 GitHub 分支](https://github.com/thuse2026-project/VibeEval/tree/codex/opencode-authoring)，不建 PR、不合并、不改共享部署。历史记录中的“未推送”描述当时的状态。
+- 工作树为 `C:\Users\Virne\.codex\worktrees\opencode-authoring\AI Coding 平台`，分支为 `codex/opencode-authoring`。不要在原始项目目录、main 或 `examiner-paper` 工作树上开发。经用户授权，已推送[同名分支](https://github.com/thuse2026-project/VibeEval/tree/codex/opencode-authoring)并创建独立草稿 [PR #20](https://github.com/thuse2026-project/VibeEval/pull/20)。未合并，未修改共享部署。
 - 创建前和结束前均核对了 [PR #19](https://github.com/thuse2026-project/VibeEval/pull/19) 的 `refs/pull/19/head`，为 `e582de584718c9131ba5cd2be46edd3101c11c89`。核对后如有更新，先评估差异，保留本分支提交和本地验证材料。PR #19 创建分支时的源分支为 `codex/dynamic-paper-integration`。
 - [设计方案](design.md) 是已讨论的产品与技术方向，尤其看第 4、5、6、8 节。最新状态见下方接续点，第三轮记录及更早的运行环境信息仅作历史参考。原命题 Skill 五文件保持原样。提交 `cb84d6f` 为测试探针，`bec45d6` 为独立的动态探索页修正。
 - 考官首页已落地。保留下载 Skill、复制任务、上传 ZIP 和修订。命题与考试中考生使用的 Agent 分开。所有“考官确认”实测均为本机隔离测试身份操作。
 
-## 最新接续 · 2026-12-21 公开仓库首次读取与授权
+## 最新接续 · 2026-12-21 17:30 北京时间 · 多模型与参考费用
+
+**接下来要做的事**　考官希望能在在线命题时选择模型，按模型能力开关推理、选择推理强度。使用前看平台参考单价，使用过程中和结束后看本题累计参考费用以及明细。平台报价应在上游成本上适当加价。**本阶段只展示，明确标注“参考费用，当前不收费”**。不接支付、不生成应付账单、不做充值或余额扣减，不通过新功能限制考官使用。现有防失控预算仍然有效。
+
+本次只做交接，尚未开发模型选择、价表或金额展示。可将 [NEXT_CHAT.md](NEXT_CHAT.md) 的提示词直接复制到新对话。旧接续点中的额度、模型试验、账号、开放范围和交付状态是历史记录。
+
+### 当前代码、服务与保护范围
+
+- 远端 [PR #20](https://github.com/thuse2026-project/VibeEval/pull/20) 为独立草稿，提交 `ec65bbd0c4c500db8c4a9f6fcdd7006a3761f6cf`，基于 [#19](https://github.com/thuse2026-project/VibeEval/pull/19) 的 `codex/dynamic-paper-integration`（`e582de5`），#19 又基于 [#18](https://github.com/thuse2026-project/VibeEval/pull/18)（`6311dae`）。三者均未合并。[#20 的 7 项 CI](https://github.com/thuse2026-project/VibeEval/actions/runs/50766958571) 已通过。上一轮业务修复 `87b961e`，格式整理 `b214876`。本次交接文档只在本地提交。新对话先查 `git status -sb`、`git worktree list`、本地 HEAD、远端分支及三个 PR 的状态与基线，若有更新先比较差异。不要自动推送、修改 PR、合并或改共享部署。
+- 17:27 至 17:30 只读核查。WSL Ubuntu，PostgreSQL 在 127.0.0.1:55863。[本机考官体验](http://127.0.0.1:55884/admin/r2/authoring) 使用 API 55883、`studio_facts` 和 `studio_facts_trial`。[隔离验收](http://127.0.0.1:55904/admin/r2/authoring) 使用 API 55903、`studio_study7` 和 `studio_study7_trial`。两个前端均返回 200，入口 `index-7Sel6UxO.js`。两套 API、命题 Worker 和评分 Worker 在运行。两套业务库的 `authoring_runs` 无 queued/running，本机中继日志的 1,356 个请求 ID 都有结束记录。此统计只反映当时的在途情况，不能视作额度。恢复前重新检查进程、端口、队列和账本。
+- 两套预览**共享** `runtime/phase0/next/round4/study7/pack7`，源码也共用。先用独立输出目录和测试端口，不要在开发时覆盖共享预览。体验端的账号临时密码已轮换。用户的所有原题、历史版本、试考、评分和入库记录只读，不要代发起、重试、改题或发布。旧的 Helium 试验凭据已清除，不打印或提交密钥、服务配置、原始账本、账号密码。
+- 本次没有新增付费调用。旧的不限额、本机体验和 Gemini 美元额度均不作为新一轮的授权。外部真实调用前，先核对获准发送的材料、供应商、预算和凭据配置，若无授权集中询问一次。无需等回复即可推进不依赖付费的代码与验证。平台暂不收费仍可能产生真实的供应商支出。
+
+### 从现有实现接入
+
+| 关注点 | 已核实的入口与边界 |
+| --- | --- |
+| 模型与推理 | `backend/app/authoring/worker.py` 的 `model_settings/configured` 默认作者为 `deepseek-flash`，审核用 `VIBEEVAL_AUTHORING_AUDIT_MODEL`，推理用 `VIBEEVAL_AUTHORING_REASONING_EFFORT`。保留当前 Flash 关闭思考的默认体验。现有 `deepseek-v4-pro` 能用作审核配置，尚无考官选择器。 |
+| 实际请求 | `agent.py` 的 `model_for/turn`、旧会话与检查点校验，`opencode.py` 的 `MODELS/EFFORTS/policy/effort_options/relay` 和 `guest.py` 的 `providerID`、模型及档位白名单都要检查。当前 medium 在 OpenCode 映射为 high，DeepSeek 请求仍发 medium。不能把旧映射套到所有供应商，也不能只改前端选项。不要保存思维链。 |
+| 历史 Gemini 实验 | 见 [Helium 对照](helium-2026-12-19.md)、[Flash/Pro 对照](flash-pro-2026-12-18.md)、[推理档位实测](flash-medium-2026-12-19.md)。当时 `gemini-helium` 通过 AIHubMix 的 OpenAI 兼容接口和独立 OpenCode 提供商适配验证。可只读参考被忽略的 `runtime/phase0/next/round4/helium/`，包括 `heBridge.py`、`host.py`。现有 `facts5/relay5.py` 仍限制 DeepSeek 型号。不要把实验脚本或历史报价当作生产配置。 |
+| 任务与用量 | `router.py`、`records.py` 的 `enqueue/_schedule/follow_up/job_task/usage/model_usage`，`jobs.py` 的 `reserve/meter` 和 `backend/app/db/models.py` 的 `AuthoringRun.calls`。预留会先写入，上游响应后才有 `actual`。当前 `job_task` 按整个任务汇总，任务可有多题。区分单题与任务合计，不能靠前端事件累加。 |
+| 试考 | `trial.py` 的 `grade/verify_locked`、`records.py` 的 `risk_source/completed_trial`、`backend/app/grading/four_worker.py`。试考独立加载评分配置，评分尝试记录与命题用量分开。当前答卷回执常见 `input_tokens/output_tokens`，不保证有缓存、推理及完整型号。还要检查过程评分、失败尝试的记录覆盖。不要仅为计价改写已封存的证据。 |
+| 页面 | `frontend/src/admin/submissions/StudioSetup.tsx`、`AuthoringStudio.tsx`、`studioModel.ts` 和 `studio.css`。已有“任务用量”弹层，显示请求、输入、输出、缓存和待核对次数，当前明确不含试考和正式考试。复用现有界面，保持对话宽度和原有命题操作。 |
+
+### 供新一轮采用的设计建议
+
+1. **服务端提供可用模型与能力信息。** 首选复用 Flash、Pro、AIHubMix 的 Gemini Helium，再按代码理解、工具调用、结构化输出、延迟、价格筛选其他优质候选。开发时查实际渠道的官方文档与当前价格，标明来源、时间和币种。未配置或未验证的能力明确说明，不能静默换模型。浏览器只提交受控选项，密钥、上游地址和计价规则由服务端管理。新供应商涉及源码外发，须尊重原授权范围。
+2. **让考官知道谁在工作。** 建议单题选择一个主模型，必要时展示独立审核和试考实际采用的不同模型，避免让考官逐环节配置。对确实支持的模型展示推理开关和原生档位。记录用户选择与有效配置，已开始的任务、自动跟进、暂停恢复和历史回执保持一致。主动切换从后续新操作生效，避免复用不兼容会话或错误继承旧审核结论。独立审核、原 Skill、原生 Python 沙箱、四类题型和本地命题路径都要保留。
+3. **区分成本、平台参考价和预算预留。** 加价比例、展示币种、汇率和舍入方式尚未确定，先做可配置的演示方案，说明假设，不确定价格不编数字。可按同币种成本乘以 `1 + 加价率` 生成平台单价。面向考官展示平台单价及计价单位、已发生用量对应的参考金额和“当前不收费”。保留费率版本、有效时间和必要的汇率快照，更新价表不重算过去已展示的记录。旧题缺少当时费率时显示历史用量和缺失状态。
+4. **金额按唯一请求核算。** 同一笔调用的重放、恢复、回执复制、刷新只计一次。真正重新发出的请求按各自用量处理。缓存已含在总输入时先拆出命中量，推理已含在输出时不再次计入。缺失字段不能被规范化成真实的零。保留待核对笔数，金额不完整时标为“已知部分”。采用高精度十进制或定点数，先汇总再展示舍入结果。建议命题与隔离试考分项显示，核实完整后再合计。正式考试和考生 Agent 不混入命题费用。
+5. **先做低成本验证。** 从 `backend/tests/test_authoring_agent.py`、`test_authoring_studio.py`、`test_authoring_trial_runtime.py` 和前端 Playwright 用例入手。覆盖模型实际请求、档位限制、单题与多题、用量缺失、断流和重试、调价、换模型、恢复和旧记录。用真实浏览器检查初次选择、执行中查看金额、出稿后咨询与局部修订、试考及刷新回查。真实付费验证只做已授权的小样本，区分离线回放、模拟接口、真实模型和正式部署。
+
+### 可直接复算的离线样例
+
+只使用统计数，不携带题目正文。历史 JMESPath 第 9 版只读核验如下。
+
+| 环节 | 请求 | 总输入 | 缓存命中 | 未命中 | 输出 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 在线命题、咨询、验证和审核 | 19 | 712,192 | 236,032 | 476,160 | 32,741 |
+| 隔离试考评分 | 2 | 17,431 | 未在试考回执中拆分 | 未在试考回执中拆分 | 2,485 |
+| 合计 | 21 | 729,623 | 不完整 | 不完整 | 35,226 |
+
+试考两笔分别为输入 8,714、输出 1,029 和输入 8,717、输出 1,456。两份结果已在风险暂停任务中保存，确认风险后归档凭据再次引用，仍只有两次评分。不要把暂停和最终回执相加。
+
+**仅作单元测试的虚拟费率**　若每百万 Token 的未命中输入、命中输入和输出分别为 2、0.5、8 个计价单位，前 19 次命题调用的成本应为 `(476160 × 2 + 236032 × 0.5 + 32741 × 8) / 1000000 = 1.332264`。用 10% 测试加价，平台参考金额为 `1.4654904`。这些数值不代表实际报价或用户指定的加价率。试考若按缓存分档且无拆分数据，不可直接把两笔当成全部未命中。
+
+## 前一接续 · 2026-12-21 公开仓库首次读取与授权
 
 - **问题和复现**　旧页面折叠私有授权后仍包含密码输入框。浏览器可将上一个版本字段和该输入框识别成登录框。旧版 Chrome 页面使用模拟填充值、拦截请求复现了首次携带令牌、第二次匿名的差异。原服务仅记录了获取凭据票据时的 401，未记录提交的值。已按授权轮换本机体验考官的临时密码，确认旧密码失效、新密码可登录。
 - **修复**　`87b961e` 将公开读取和私有授权分开。默认页面无密码框，公开请求只发仓库和版本，允许版本留空，也允许与账号同名的真实分支。私有授权仅提交一次，切换来源、目标版本或仓库需重新授权。历史修复的对照版本单独授权。前后端拒绝不符合 GitHub 令牌格式的值，私有读取遇到拒绝时保留错误，不静默改为匿名。未改变草稿、审核、验证、试考和发布流程。`b214876` 只按 CI 的 Black 版本格式化了 13 个文件，前后语法树一致。
