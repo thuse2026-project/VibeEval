@@ -427,6 +427,7 @@ def prepare(agent, numbers, *, review=None):
         if sum(map(len, parsed.values())) > 20:
             raise ValueError("整题检查超过 20 条，请合并相关步骤")
         observations.clear()
+        origins.clear()
         repeated.clear()
         baselines.clear()
         verified_rows.clear()
@@ -456,13 +457,17 @@ def prepare(agent, numbers, *, review=None):
                             repeat = run(case)
                             if encode(actual) != encode(repeat):
                                 raise RunError("UNSTABLE_CHECK")
-                        cache[stamp] = (actual, repeat)
+                        # A preview may edit a program and later return to it.
+                        # A checkpoint key alone does not identify its trace.
+                        cache[stamp] = (actual, repeat, origins.get(case.key))
                     except verification.InvalidCheck as exc:
                         errors[key] = str(exc)
                         break
                     except ValueError:
                         raise RunError("RUNTIME") from None
-                actual, repeat = cache[stamp]
+                actual, repeat, trace = cache[stamp]
+                if trace is not None:
+                    origins[case.key] = trace
                 if measuring:
                     baselines.add(case.key)
                     group[index] = PythonCase.model_validate(

@@ -101,6 +101,35 @@ class PreparedTests(unittest.TestCase):
         ):
             return examples.prepare(self.agent, [1, 2])
 
+    def test_reverting_inspected_program_restores_its_own_line_map(self):
+        from app.authoring import native
+
+        self.data["probe_protocol"] = "python-v2"
+
+        def measure(case, *args, trace, **kwargs):
+            trace[case.key] = [dict(line=len(case.python.splitlines()), steps=[2])]
+            return native.PythonCase.model_validate(
+                {**case.model_dump(), "expected": [dict(value=1)]}
+            )
+
+        def ask(step, role, prompt, validate, refs):
+            first = dict(q1=dict(python="import items\nprint(items.item({'key':1}))"))
+            validate(first)
+            validate(
+                dict(q1=dict(python="import items\na=items.item({'key':1})\nprint(a)"))
+            )
+            result = validate(first)
+            return result, dict(output_hash=digest(result), session_hash="examples")
+
+        with (
+            patch.object(self.agent, "ask", side_effect=ask),
+            patch.object(examples.images, "create_image", return_value="image"),
+            patch.object(verification, "measure_probe", side_effect=measure) as run,
+        ):
+            prepared = examples.prepare(self.agent, [1])
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(prepared["origins"]["q1_case1"][0]["line"], 2)
+
     def test_isolation_and_precise_reference_diagnostics(self):
         self.assertEqual(examples.targets(self.data, {}), [1, 2])
         self.assertEqual(examples.targets(self.data, dict(question=2)), [2])

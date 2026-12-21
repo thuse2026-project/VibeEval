@@ -619,6 +619,7 @@ def validate(agent):
         checks, table, review, receipt = gate.inspect(agent, doc, behavior, packet)
     public = dict(
         **packet,
+        **({"answer_passages": True} if doc.kind == "repository_understanding" else {}),
         review=review,
         release_hash=digest(compiled.release),
         image=image,

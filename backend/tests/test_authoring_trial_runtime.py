@@ -55,12 +55,15 @@ class FixtureGrader:
 
     def mark(self, answers, criterion):
         answer = answers[criterion["answer_id"]]
+        indexed = isinstance(answer, dict) and "reports" not in answer
         parts = list(
             four_worker.strings(
-                answer["reports"] if isinstance(answer, dict) else answer
+                answer["reports"]
+                if isinstance(answer, dict) and not indexed
+                else answer
             )
         )
-        text = " ".join(parts)
+        text = ("" if indexed else " ").join(parts)
         score = criterion["maximum"]
         if not text.strip():
             score = 0
@@ -72,6 +75,13 @@ class FixtureGrader:
             score = 0
         elif "待查" in text:
             score /= 2
+        if indexed:
+            return dict(
+                key=criterion["key"],
+                score=score,
+                reason="仅供协议验证的测试替身",
+                passage=next(iter(answer), ""),
+            )
         return dict(
             key=criterion["key"],
             score=score,
@@ -179,7 +189,7 @@ class TrialRuntimeTests(unittest.TestCase):
         data = example(kind)
         data["sources"]["src"]["quote"] = "def inc(x):"
         for i, q in enumerate(data["questions"]):
-            q["sample"] = f"返回 {i+1}，输入值在返回前递增一。"
+            q["sample"] = f"返回 {i + 1}，输入值在返回前递增一。"
         doc = Draft.model_validate(data)
         path = "maths.py"
         variants = dict(

@@ -659,7 +659,16 @@ def pending_review(db, draft, data, last):
     trial permission. Only the direct child of the exact rejected document
     may carry that work across this single review-only revision.
     """
-    if draft.status == "review" and data.get("document"):
+    if (
+        draft.status == "review"
+        or (
+            draft.status == "draft"
+            and last
+            and last.action == "release"
+            and (risk := risk_source(db, draft, last))
+            and risk.error_code == "TRIAL_CONTRAST"
+        )
+    ) and data.get("document"):
         from app.authoring import observed_claims
 
         return observed_claims.pending(data, proof_for(db, draft, "validation"))
@@ -998,7 +1007,12 @@ def enqueue(db, owner, task, key, body):
             )
             if (data.get("advice") or {}).get("verdict") == "需考官决定":
                 check(bool(message), "请先回答待确认的问题")
-            if not message and previous and previous.error_code == "TRIAL_CONTRAST":
+            if (
+                not carried
+                and not message
+                and previous
+                and previous.error_code == "TRIAL_CONTRAST"
+            ):
                 number = int(
                     previous.checkpoint["contrast_failure"]["probe"]["question"][1:]
                 )
@@ -1006,7 +1020,9 @@ def enqueue(db, owner, task, key, body):
                     body.question in (None, number), "请保留试考发现问题的小问范围", 422
                 )
                 body = body.model_copy(update={"question": number})
-        if (
+        if carried and carried.get("stage") == "explanation":
+            feedback = carried
+        elif (
             previous
             and previous.status == "failed"
             and not (
@@ -1868,7 +1884,7 @@ def current(db, draft):
             result.update(stage="blocked", status="blocked", release_enabled=False)
             result["pending_review"]["measured_conflict"] = True
     source = risk_source(db, draft, latest)
-    if source and source.error_code == "TRIAL_CONTRAST":
+    if not carried and source and source.error_code == "TRIAL_CONTRAST":
         risk = trial_risk(draft, source, proof_for(db, draft, "validation"))
         if risk:
             result["trial_risk"] = risk
@@ -1886,6 +1902,11 @@ def current(db, draft):
             result["proof"] = dict(
                 hash=proof.evidence_hash, **proof.evidence.get("public", {})
             )
+            if draft.status == "review":
+                from app.authoring.incremental import needs_contrast_refresh
+
+                if needs_contrast_refresh(proof.evidence):
+                    result["proof"]["refresh_contrast"] = True
             if draft.status == "review" and (
                 preview := completed_trial(db, draft, proof)
             ):

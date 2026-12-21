@@ -44,7 +44,10 @@ class IncrementalTests(TestCase):
     def audit(self, step, role, prompt, validate, refs):
         import json
 
-        units = json.loads(prompt.splitlines()[-1])["questions"]
+        packet = json.loads(prompt.splitlines()[-1])
+        units = packet["questions"]
+        options = packet.get("segments", {})
+        selected = min(options or units)
         self.asked.append(sorted(units))
         evidence = {
             k: next(iter(u["observations"] or u["marks"]))
@@ -58,7 +61,8 @@ class IncrementalTests(TestCase):
                 checked=[int(k[1:]) for k in units],
                 issues=[],
                 probe=dict(
-                    question=min(units),
+                    question=selected,
+                    **({"segment": min(options[selected])} if options else {}),
                     mark="m1",
                     equivalent="因为输入递增一次，所以结果加一。",
                     mistake="输入保持原值，没有任何运算。",
@@ -160,9 +164,15 @@ class IncrementalTests(TestCase):
         )
         same = self.inspect(delta)
         self.assertEqual(len(self.asked), 2)
+        probe = same["checks"]["result"]["probe"]
+        sample = self.doc.questions[1].sample
+        self.assertEqual(sample.count(probe["before"]), 1)
+        self.assertNotEqual(sample, probe["before"])
+        contrast = compact.probe_for(self.doc, probe)
         self.assertEqual(
-            same["checks"]["result"]["probe"]["before"], self.doc.questions[1].sample
+            contrast["mistake"], sample.replace(probe["before"], probe["mistake"])
         )
+        self.assertFalse(incremental.needs_contrast_refresh(same))
         for key in ("input_hash", "output_hash", "delivery", "model"):
             forged = deepcopy(delta)
             forged["checks"]["batches"][0]["receipt"][key] = "changed"

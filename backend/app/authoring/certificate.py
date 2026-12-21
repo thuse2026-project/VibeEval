@@ -146,7 +146,8 @@ def compatible(archive, receipt):
     coding = archive.stage.get("submission_kind") == "code"
     trials = receipt.get("trials")
     if (
-        receipt.get("worker") != worker_contract(coding)
+        receipt.get("worker")
+        not in (worker_contract(coding), worker_contract(coding, indexed=True))
         or receipt.get("version") != archive.question_version_id
         or not isinstance(trials, list)
     ):

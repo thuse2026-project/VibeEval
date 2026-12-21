@@ -76,6 +76,8 @@ export type CallEvidence = { step: number; lines: Record<string, number[]>;
   references?: [[string, ...(string | number)[]], number | null, number | null][];
   arguments: Record<string, { changed: boolean; returned: boolean }> };
 export type Proof = {
+  answer_passages?: boolean;
+  refresh_contrast?: boolean;
   hash: string; image: string; release_hash: string; review: Review; question_version_id?: string;
   verification?: { protocol?: string; profile?: 'standard' | 'expanded'; models: { solve?: string; audit: string }; reused: string[];
     questions: Record<string, QuestionEvidence>;

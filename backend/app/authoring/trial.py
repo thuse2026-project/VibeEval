@@ -518,6 +518,15 @@ def grade(
         if result["status"] != "retryable":
             break
     note = reviewable_note(result, contrast) if not compiled.draft.coding else None
+    attempts = result.get("attempts") or []
+    if attempts and attempts[-1].get("failure") in (
+        "ANSWER_QUOTE_MISMATCH",
+        "UNKNOWN_ANSWER_PASSAGE",
+    ):
+        raise Rejected(
+            "TRIAL_FAILED",
+            "评分服务给出的依据无法在对应作答中定位。已保留草稿和已完成的样例，本次无效评分不会用于入库。",
+        )
     ensure(
         note
         or (
@@ -748,6 +757,9 @@ def run(
             seal = binding_hash(db.get(PaperVersionBinding, version))
         app.state.question_bank = TrialCatalogue(username, version)
         app.state.stage_resources.authoring_trial = TrialPermit(version, seal)
+        app.state.stage_resources.authoring_trial_worker = compiled.release["worker"][
+            "prompt"
+        ]
         # Only one application lifespan. Each candidate gets a clean cookie jar.
         trials = list(retained)
         with TestClient(app, headers=HEADERS) as admin:

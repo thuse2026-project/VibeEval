@@ -83,6 +83,73 @@ _RAISE = re.compile(
 _INLINE = re.compile(r"[\x60]([^\x60\n]{1,240})[\x60]")
 
 
+def receiver(value):
+    """Return the root of a named method chain without evaluating anything."""
+    while isinstance(value, (ast.Call, ast.Attribute)):
+        value = value.func if isinstance(value, ast.Call) else value.value
+    return value if isinstance(value, ast.Name) else None
+
+
+def instance_conflicts(part, cases):
+    """Spot the same public assignment run on a separately initialized object.
+
+    Require matching target, arguments and call chain, and independently
+    bound roots. Aliases, repeated stores and multi-case scopes are ambiguous.
+    """
+    if len(cases) != 1 or cases[0].get("protocol") != "python-v2":
+        return []
+    tree = ast.parse(cases[0]["python"])
+    counts = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+            counts[n.id] = counts.get(n.id, 0) + 1
+
+    def target(n):
+        if isinstance(n, ast.Assign) and len(n.targets) == 1:
+            name = n.targets[0]
+            if isinstance(name, ast.Name) and counts.get(name.id) == 1:
+                return name.id
+        return None
+
+    bound = {key: n for n in tree.body if (key := target(n))}
+    result = []
+    for match in _INLINE.finditer(part.get("body") or ""):
+        text = match.group(1).strip()
+        if "=" not in text:
+            continue
+        try:
+            nodes = ast.parse(text).body
+        except (SyntaxError, ValueError, RecursionError, OverflowError):
+            continue
+        if len(nodes) != 1 or not (actual := bound.get(target(nodes[0]))):
+            continue
+        public = nodes[0]
+        seen, ran = receiver(public.value), receiver(actual.value)
+        if not seen or not ran or seen.id == ran.id:
+            continue
+        left, right = bound.get(seen.id), bound.get(ran.id)
+        if not (
+            left
+            and right
+            and isinstance(left.value, ast.Call)
+            and isinstance(right.value, ast.Call)
+            and left.lineno < actual.lineno
+            and right.lineno < actual.lineno
+            and ast.dump(left.value.func) == ast.dump(right.value.func)
+        ):
+            continue
+        seen.id = ran.id
+        if ast.dump(public) == ast.dump(actual):
+            result.append(
+                f"题面 `{text}` 与实测 `{ast.unparse(actual)}` 使用不同的初始化对象。"
+            )
+    if result:
+        result.append(
+            "请按验证程序写明各对象的初始化和后续查询，逐步核对对应状态，同步题面、参考答案、评分点和试考作答。"
+        )
+    return result
+
+
 def conflicts(document, report):
     rows = {v["key"]: v for v in report.get("checks", []) if v.get("origins")}
     if not rows:
@@ -95,9 +162,11 @@ def conflicts(document, report):
                 continue
             for expr, fact in direct_facts(case, row):
                 lookup.setdefault(expr, []).append(fact)
-        if not lookup:
+        found = instance_conflicts(
+            part, [case for case in part.get("checks", []) if case["key"] in rows]
+        )
+        if not lookup and not found:
             continue
-        found = []
         for field in ("sample", "reference", "body"):
             text = part.get(field) or ""
             for match in _INLINE.finditer(text):

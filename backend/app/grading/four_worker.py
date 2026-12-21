@@ -7,9 +7,11 @@ import time
 from dataclasses import replace
 
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 
-from app.db.models import ExamGradePublication, StageGradingJob
+from app.db.models import AuthoringRelease, ExamGradePublication, StageGradingJob
 from app.exam_flow.types import EvidenceCutoff, digest
+from app.grading import answer_passages
 from app.grading.interview import EventRef, FileRef, unique_object, validate_response
 from app.llm.client import LLMClient
 from app.llm.config import LLMError, load_settings
@@ -171,6 +173,25 @@ def blank_suggestion(criteria, answers):
     )
 
 
+def passage_grader(db, resources, meta):
+    """Choose the text protocol from a local trial or an admitted archive only."""
+    version = meta.get("question_version_id")
+    if not version or not str(meta.get("task_version", "")).startswith("auth-"):
+        return False
+    permit = getattr(resources, "authoring_trial", None)
+    if permit and permit.version == version:
+        return (
+            getattr(resources, "authoring_trial_worker", None)
+            == answer_passages.VERSION
+        )
+    receipt = db.scalar(
+        select(AuthoringRelease.receipt)
+        .where(AuthoringRelease.question_version_id == version)
+        .limit(1)
+    )
+    return (receipt or {}).get("worker", {}).get("prompt") == answer_passages.VERSION
+
+
 def propose(loaded, client=None, *, retry_unavailable_after=None):
     meta, exported, resources, _, questions, answers, rubric, interview = loaded
     sid = meta["submission_id"]
@@ -198,16 +219,22 @@ def propose(loaded, client=None, *, retry_unavailable_after=None):
         history = current.get("attempts", [])
         # In-flight retries must retain the exact prompt and schema of their
         # first attempt. Fixed editions and coding interviews keep the v2 contract.
+        previous_prompt = (current.get("worker_binding") or {}).get("prompt_version")
         text_only = (
             not interview
             and meta.get("definition") == "r2-custom-paper"
             and (
                 not history
-                or (current.get("worker_binding") or {}).get("prompt_version")
-                == TEXT_PROMPT_VERSION
+                or previous_prompt in (TEXT_PROMPT_VERSION, answer_passages.VERSION)
             )
         )
+        indexed = text_only and (
+            previous_prompt == answer_passages.VERSION
+            if history
+            else passage_grader(db, resources, meta)
+        )
         system = TEXT_SYSTEM if text_only else SYSTEM
+        prompt_version = TEXT_PROMPT_VERSION if text_only else PROMPT_VERSION
         if text_only and not history and (blank := blank_suggestion(criteria, answers)):
             component = dict(
                 status="suggested",
@@ -267,13 +294,20 @@ def propose(loaded, client=None, *, retry_unavailable_after=None):
                 cutoff=cutoff.model_dump(),
                 file_lines=file_lines,
             )
+        elif indexed:
+            system = answer_passages.SYSTEM
+            prompt_version = answer_passages.VERSION
+            context["answers"] = answer_passages.index(answers)
+            context["output_schema"] = (
+                answer_passages.LocatedSuggestion.model_json_schema()
+            )
         else:
             schema = AnswerSuggestion if text_only else TextSuggestion
             context["output_schema"] = schema.model_json_schema()
         content = json.dumps(context, ensure_ascii=False, sort_keys=True)
         binding = dict(
             basis=digest(row.basis),
-            prompt_version=TEXT_PROMPT_VERSION if text_only else PROMPT_VERSION,
+            prompt_version=prompt_version,
             input_hash=digest(context),
             model=settings.model,
             reasoning_effort=settings.grading_effort,
@@ -314,6 +348,8 @@ def propose(loaded, client=None, *, retry_unavailable_after=None):
             )
             if match:
                 raw = match[1]
+            if indexed:
+                raw = answer_passages.resolve(raw, criteria, context["answers"])
             suggestion = validate_text(
                 raw, criteria, answers, interview=bool(interview)
             )

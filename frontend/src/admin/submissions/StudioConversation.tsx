@@ -397,6 +397,13 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
           {item.job.error_code === 'UNRESOLVED_CHECK' ? <details onToggle={revealDetails}><summary>查看复核疑点（未采信）</summary>
             <p className="studio-preline">{item.feedback}</p></details> : <>
             {item.feedback && <p className="studio-preline">{item.feedback}</p>}
+            {item.job.error_code === 'TRIAL_FAILED' && item.job.step === 'grading' &&
+              item.kind === 'repository_understanding' && item.proof && !item.proof.answer_passages &&
+              !item.proof.trial_preview && editable && <>
+                <p>新版评分可以直接定位作答原文。重新验证会保留当前草稿，使用新版规则重新试考时需要重新评分。</p>
+                <button className="studio-text" disabled={busy} onClick={() => void run({ action: 'validate' })}>
+                  保留草稿，用新版评分重新验证</button>
+              </>}
             {item.job.error_code && <small>原因编号 {item.job.error_code}</small>}
           </>}
         </>}
@@ -435,6 +442,10 @@ export default function StudioConversation({ inputId, item, readOnly, active, ev
           {editing ? <p>修改后会重新验证，当前版本的入库确认不会沿用。</p> : item.release_enabled === false ? <p>此题型的试考发布暂未开放，可以保留本版和验证结果。</p> : chat && !checking ?
             <p>{item.proof.trial_preview ? '可继续交流。请核对本版试考回执后再决定是否入库。' : '可继续交流或修改。请核对材料后再开始试考。'}</p> : <>
           {item.proof.trial_preview ? <p>已完成隔离试考，尚未入库。确认时将复核并沿用本版试考回执。</p> : <p>{item.proof.verification?.profile === 'standard' ? '将用参考答案和一份关键事实写错的答卷隔离试考。' : item.proof.verification?.contrast ? '将用五份答卷隔离试考，检查评分能否识别等义改写和关键误解。' : '确认后先隔离试考，用真实评分服务检查示例答卷。'}全部通过后将这一版写入私有题库。</p>}
+          {item.proof.refresh_contrast && !item.proof.trial_preview && <>
+            <p>易错作答比参考作答短很多，可能混入漏答。可保留草稿，重新审核这一问并只替换一个片段。</p>
+            <button className="studio-text" disabled={busy} onClick={() => void run({ action: 'validate' })}>更新试考对照</button>
+          </>}
           <label className="studio-consent">
             <input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />
             <span>{item.proof.trial_preview_hash ? '我已核对题目和评分差异，接受本次试考风险。' : '我已核对当前题面、源码、权限和私有评分材料。'}<small>验证凭据 {short(item.proof.hash)}</small></span>

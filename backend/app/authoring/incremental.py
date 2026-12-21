@@ -271,19 +271,88 @@ def coverage(packet, issues, supplied):
     return supplied
 
 
+def contrast_options(questions):
+    """Only offer exact, unique spans. A wrong sample must preserve other facts."""
+    from app.grading.answer_passages import index
+
+    samples = {
+        k: v["sample"] for k, v in questions.items() if isinstance(v.get("sample"), str)
+    }
+    choices = {
+        k: {
+            code: s
+            for code, s in pieces.items()
+            if len(s.strip()) >= 2 and samples[k].count(s) == 1
+        }
+        for k, pieces in index(samples).items()
+    }
+    return {
+        k: v
+        for k, v in choices.items()
+        if v and not (len(v) == 1 and samples[k] in v.values())
+    }
+
+
+def broad_contrast(packet, probe):
+    """Old verified packets can have a whole-answer replacement for a single point."""
+    if not probe or packet.get("segments"):
+        return False
+    key = probe["question"]
+    unit = packet["questions"].get(key) or {}
+    original = unit.get("sample")
+    return bool(
+        isinstance(original, str)
+        and probe.get("before") == original
+        and len(probe["mistake"]) * 2 < len(original)
+        and contrast_options({key: unit})
+    )
+
+
+def needs_contrast_refresh(evidence):
+    checks = evidence.get("checks") or {}
+    if checks.get("protocol") != PROTOCOL:
+        return False
+    chosen = checks.get("result", {}).get("probe")
+    return bool(
+        chosen
+        and any(
+            chosen["question"] in b["active"] and broad_contrast(b["packet"], chosen)
+            for b in checks["batches"]
+        )
+    )
+
+
 def request(packet):
     keys = list(sorted(packet["questions"]))
-    return (
+    head = (
         prompts.header("独立交付审核员，与命题会话隔离")
         + """
 平台已检查结构、分值、权限、用例完整性，已验证每个实测输出和复跑路径。只核对本批 questions 中各问，其他问没有变更，不要假设缺题。
 结合 shared 的约束逐问独立检查题意与考点、可答性、防泄露、真实源码、程序输入与题干是否一致、参考及样卷因果、各评分条件是否正确。observations 是实测，calls.execution 是本次运行路径，不能推断未测分支。不得要求添加题外情形、重复验证同一事实或指定等价措辞。
 issues 每项格式 {"question":1,"severity":"major|risk|suggestion|decision","category":"fact|scope|grading|answerability|leak|coverage","description":"具体影响","quote":"问题原句","evidence":"直接反证与源码行号、观测编号或明确冲突的约束","suggestion":"最小更正"}。
 major 仅限有直接反证且影响正确作答或判分的硬错误。quote 必须逐字复制有问题的短句（遗漏则引用题目要求原句），evidence 明确指出矛盾，不得推测。评分边界、可选解释和证据可更充分仅为 risk 或 suggestion。仅互斥的考官要求用 decision。无问题 issues=[]。有 decision 或 major 时 probe=null。结论由平台按等级计算。
-否则选本批一个能确定扣分的关键评分点，写试考对照。理解题 equivalent 和 mistake 分别给出该问完整等义作答、完整错答。错答只改变此项对应的一个事实，所有位置和推导统一改成同一个误解，保留其他事实，不可同时出现正确与错误两种说法。不要提判分或试考，不要写 before。审阅题改为仅替换一项发现的一个完整字段，另写 before 为该字段原文。
-仅交 JSON，checked 必须恰为 """
+"""
+    )
+    if packet.get("segments"):
+        instruction = (
+            "否则只选 segments 中一个有明确给分依据的作答片段。segment 填原编号。平台保持其他片段不动。"
+            "只写该片段的同义替换和一处事实写错的替换，保留片段中其他结论、编号、标点，不要写整问答案。"
+            "选不与别处重复、能明确判分的事实。不要提判分或试考。\n"
+        )
+        example = (
+            '"segment":"q1.001","equivalent":"同义片段","mistake":"一处错误的片段"'
+        )
+    else:
+        instruction = "否则选本批一个能确定扣分的关键评分点，写试考对照。理解题 equivalent 和 mistake 分别给出该问完整等义作答、完整错答。错答只改变此项对应的一个事实，所有位置和推导统一改成同一个误解，保留其他事实，不可同时出现正确与错误两种说法。不要提判分或试考，不要写 before。审阅题改为仅替换一项发现的一个完整字段，另写 before 为该字段原文。\n"
+        example = '"equivalent":"完整同义答案","mistake":"完整错误答案"'
+    return (
+        head
+        + instruction
+        + "仅交 JSON，checked 必须恰为 "
         + prompts.json_text([int(k[1:]) for k in keys])
-        + '，格式 {"checked":[1],"issues":[],"probe":{"question":"q1","mark":"m1","equivalent":"完整同义答案","mistake":"完整错误答案","basis":"说明对应依据与扣分理由"}}。\n'
+        + '，格式 {"checked":[1],"issues":[],"probe":{"question":"q1","mark":"m1",'
+        + example
+        + ',"basis":"说明对应依据与扣分理由"}}。\n'
         + coverage_prompt(packet)
         + prompts.json_text(packet)
     )
@@ -357,7 +426,13 @@ def parse(doc, packet, row):
         if p.get("question") not in packet["questions"]:
             raise ValueError("请选择本批实际审核的一个评分点")
         q = facts.numbered(doc)[p["question"]]
-        if not q.findings:
+        if packet.get("segments"):
+            choices = packet["segments"].get(p["question"], {})
+            selected = p.pop("segment", None)
+            if not isinstance(selected, str) or selected not in choices:
+                raise ValueError("segment 必须是同一道小问的作答片段编号")
+            p["before"] = choices[selected]
+        elif not q.findings:
             p["before"] = q.sample
         elif p.get("before") not in [v["text"] for v in facts.sample_parts(q).values()]:
             raise ValueError("before 需为对应发现一个完整字段的原文")
@@ -381,6 +456,11 @@ def carry(current, prior, effort):
     if not prior:
         return []
     selected = []
+    refresh = (
+        prior["checks"]["result"]["probe"]["question"]
+        if needs_contrast_refresh(prior)
+        else None
+    )
     for batch in prior["checks"]["batches"]:
         packet = batch["packet"]
         if (
@@ -391,7 +471,8 @@ def carry(current, prior, effort):
         active = [
             key
             for key in batch["active"]
-            if key in current["questions"]
+            if key != refresh
+            and key in current["questions"]
             and digest(packet["questions"][key]) == digest(current["questions"][key])
         ]
         if active:
@@ -466,8 +547,14 @@ def inspect(agent, doc, behavior, image, prior):
                 "observations 中 expression 和 actual 是同一次实测的输出语句和结果。"
                 "未进入的异常或条件分支没有输出。不要按程序中 print 的书写次序重排结果。"
                 "平台实测与考生只读作答是不同的权限，禁止考生运行不限制平台核验。"
+                "instructions 和 requirement 是考官历史要求及修改意见，引用的旧稿措辞不能当作现稿内容。"
+                "指出题面事实错误时，须能在当前 body 中直接找到相关表述，区分对象身份和状态变化。"
             ),
         )
+        if doc.kind == "repository_understanding" and (
+            choices := contrast_options(packet["questions"])
+        ):
+            packet["segments"] = choices
         result, receipt = agent.ask(
             "final",
             "final",
@@ -515,6 +602,14 @@ def verify(material, doc, evidence, *, approved=True):
         raise ValueError("独立审核批次不完整")
     for batch in batches:
         packet, receipt, result = batch["packet"], batch["receipt"], batch["result"]
+        if "segments" in packet:
+            options = contrast_options(packet["questions"])
+            probe = result.get("probe")
+            if packet["segments"] != options or (
+                probe
+                and probe["before"] not in options.get(probe["question"], {}).values()
+            ):
+                raise ValueError("试考对照与封存样卷片段不一致")
         compact.independent(material.data, receipt)
         delivered = receipt.get("delivery")
         prompt, attachment = delivery.prepare(

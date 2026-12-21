@@ -90,6 +90,12 @@ def reconstruct(lease, material, raw, evidence):
     candidate = validation.compile_version(doc, material, files, public["image"])
     with ZipFile(BytesIO(raw)) as z:
         packaged = json.loads(z.read("materials/vibeeval-release.json"))
+    # Restore only a known earlier contract from the approved immutable package.
+    # A fresh validation is required to switch graders. Never mix sealed trials.
+    if doc.kind == "repository_understanding" and packaged.get(
+        "worker"
+    ) == compiler.worker_contract(False):
+        candidate.release["worker"] = compiler.worker_contract(False)
     if (
         digest(candidate.release) != public["release_hash"]
         or digest(packaged) != public["release_hash"]

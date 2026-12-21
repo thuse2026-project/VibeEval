@@ -552,6 +552,10 @@ def check_visits(case, files, visits):
         ):
             raise ValueError("源码轨迹无效")
         prev = row["step"]
+        if case.protocol and isinstance(
+            tree.body[prev - 1], (ast.Import, ast.ImportFrom)
+        ):
+            raise ValueError("导入阶段不能充当仓库调用轨迹")
         for path, nums in row["lines"].items():
             if (
                 path not in files

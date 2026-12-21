@@ -68,6 +68,74 @@ def optional_projection(node):
     return isinstance(value, ast.Name) and value.id == node.test.id
 
 
+def check_observations(tree, prints, excluded):
+    """Reject detached components even when a sibling called the repository.
+
+    Runtime provenance is recorded per statement. A repository visit elsewhere
+    in that statement cannot certify a constant, a discarded call or an input
+    chosen from a literal tuple. Leave normal projections and comparisons intact.
+    """
+    recorded = set()
+    assignments = {}
+    writes = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+            writes[n.id] = writes.get(n.id, 0) + 1
+    for n in tree.body:
+        if isinstance(n, ast.Assign) and len(n.targets) == 1:
+            target = n.targets[0]
+            if isinstance(target, ast.Name) and writes[target.id] == 1:
+                assignments[target.id] = n.value
+
+    def validate(value):
+        if isinstance(value, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
+            items = value.values if isinstance(value, ast.Dict) else value.elts
+            if items:
+                for child in items:
+                    validate(child)
+                return
+        if not any(
+            isinstance(n, ast.Name)
+            and isinstance(n.ctx, ast.Load)
+            and n.id not in excluded
+            and not isinstance(assignments.get(n.id), ast.Constant)
+            for n in ast.walk(value)
+        ):
+            _reject(value, "每个输出都需来自仓库结果，不能把固定值和真实调用一起输出")
+        for n in ast.walk(value):
+            if isinstance(n, ast.Subscript):
+                target = n.value
+                if isinstance(target, ast.Name):
+                    target = assignments.get(target.id)
+                if isinstance(target, (ast.Tuple, ast.List, ast.Dict)):
+                    items = (
+                        target.values if isinstance(target, ast.Dict) else target.elts
+                    )
+                    if any(isinstance(c, ast.Call) for c in ast.walk(target)) and any(
+                        isinstance(c, ast.Constant) for c in items
+                    ):
+                        _reject(
+                            n,
+                            "不要从混合常量和调用的容器中选取结果，请直接观测仓库返回值",
+                        )
+
+    for statement in prints:
+        if statement.lineno in recorded:
+            _reject(statement, "每行只允许一个观测点")
+        recorded.add(statement.lineno)
+        for expr in statement.value.args:
+            validate(expr)
+            if isinstance(expr, ast.Name) and expr.id in assignments:
+                source = assignments[expr.id]
+                if isinstance(source, (ast.Subscript, ast.IfExp, ast.BoolOp)):
+                    if isinstance(source, ast.BoolOp) or (
+                        isinstance(source, ast.IfExp)
+                        and not optional_projection(source)
+                    ):
+                        _reject(source, "输出表达式不能按条件替换真实结果")
+                    validate(source)
+
+
 def parse(code, files=None):
     try:
         if not isinstance(code, str) or not 0 < len(code) <= 6000:
@@ -258,6 +326,7 @@ def parse(code, files=None):
                     prints.append(parent)
     if not 1 <= len(prints) <= 32:
         raise ValueError("需用 1 到 32 个 print 记录仓库的真实结果")
+    check_observations(tree, prints, set(BUILTINS) | helpers.keys())
     return tree, imports, sorted(prints, key=lambda n: n.lineno)
 
 

@@ -186,6 +186,87 @@ class FourStageMarkTests(unittest.TestCase):
                 {"q1": "实答"},
             )
 
+    def test_passage_identity_requires_the_same_sealed_answer(self):
+        from app.grading import answer_passages
+
+        criteria = [dict(key="q1.m1", maximum=4, answer_id="q1")]
+        answers = {"q1": "保留空格。\n `x` 为 1。", "q2": "无关作答"}
+        passages = answer_passages.index(answers)
+
+        def response(key, **extra):
+            raw = dict(
+                marks=[dict(key="q1.m1", score=3, reason="复核", passage=key, **extra)],
+                review_note="",
+            )
+            return validate_text(
+                answer_passages.resolve(json.dumps(raw), criteria, passages),
+                criteria,
+                answers,
+            )
+
+        self.assertEqual(response("q1.002")["marks"][0]["quote"], " `x` 为 1。")
+        for passage in ("q2.001", "q1.999", "伪造回答", "", False, 1):
+            with self.subTest(passage=passage), self.assertRaises(ValueError):
+                response(passage)
+        with self.assertRaises(ValueError):
+            response("q1.001", quote="伪造")
+        answers["q1"] = " "
+        passages = answer_passages.index(answers)
+        with self.assertRaisesRegex(ValueError, "EMPTY_ANSWER"):
+            response("")
+
+    def test_admitted_text_contract_locates_quotes_and_freezes_retries(self):
+        from app.grading import answer_passages
+
+        row = SimpleNamespace(basis={}, components={"answers": {"status": "pending"}})
+        db = MagicMock()
+        db.get.return_value = row
+        db.scalar.return_value = dict(worker=dict(prompt=answer_passages.VERSION))
+        resources = SimpleNamespace(
+            factory=SimpleNamespace(begin=lambda: nullcontext(db))
+        )
+        meta = dict(
+            submission_id="a",
+            definition="r2-custom-paper",
+            question_version_id="old",
+            task_version="auth-version",
+        )
+        loaded = (
+            meta,
+            {},
+            resources,
+            {},
+            [],
+            {"q1": "甲。乙。"},
+            [dict(key="q1.m1", maximum=3, group="answers", answer_id="q1")],
+            None,
+        )
+        data = dict(
+            marks=[dict(key="q1.m1", score=2, reason="依据", passage="q1.002")],
+            review_note="",
+        )
+        client = SimpleNamespace(
+            complete=AsyncMock(
+                side_effect=[
+                    {},
+                    {"choices": [{"message": {"content": json.dumps(data)}}]},
+                ]
+            )
+        )
+        first = propose(loaded, client)
+        self.assertEqual(first["status"], "retryable")
+        self.assertEqual(
+            first["worker_binding"]["prompt_version"], answer_passages.VERSION
+        )
+        db.scalar.return_value = None
+        final = propose(loaded, client)
+        self.assertEqual(final["worker_binding"], first["worker_binding"])
+        self.assertEqual(final["status"], "suggested")
+        self.assertEqual(final["suggestion"]["marks"][0]["quote"], "乙。")
+        self.assertEqual(
+            client.complete.call_args_list[0], client.complete.call_args_list[1]
+        )
+
     def test_text_prompt_retries_preserve_initial_contract(self):
         from app.grading import four_worker as worker
 

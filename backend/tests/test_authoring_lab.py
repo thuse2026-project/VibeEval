@@ -88,6 +88,12 @@ class PolicyTests(unittest.TestCase):
             "import time\ntime.sleep(2)",
             "import datetime\ndatetime.sys",
             "print(42)",
+            "print(events.parse(1), 40+2)",
+            "out = 42\nprint(events.parse(1), out)",
+            "print((events.parse(1), 42)[1])",
+            "out = [events.parse(1), 42][1]\nprint(out)",
+            "out = events.parse(1) and 42\nprint(out)",
+            "print({'fact': events.parse(1), 'value': 42})",
             "print(print(events.parse('4')))",
             "print=events.parse",
             "events.parse = int",
@@ -231,6 +237,19 @@ class ObservedClaimTests(unittest.TestCase):
         self.assertEqual({}, self.check("`len(events.rows())` 为 3。"))
         self.case.pop("protocol")
         self.assertEqual({}, self.check("`events.parse('1')` 抛出 ValueError。"))
+
+    def test_named_inputs_cannot_silently_switch_state(self):
+        self.case["python"] = (
+            "import events\nleft=events.Store()\nright=events.Store()\n"
+            "order=right.fetch('A')\nprint(order.valid)"
+        )
+        self.result["origins"][0]["line"] = 5
+        self.assertIn("q1", self.check("创建 `order=left.fetch('A')`。", "body"))
+        self.assertEqual({}, self.check("创建 `order = right.fetch('A')`。", "body"))
+        self.case["python"] = self.case["python"].replace(
+            "right=events.Store()", "right=left"
+        )
+        self.assertEqual({}, self.check("创建 `order=left.fetch('A')`。", "body"))
         self.assertEqual(
             [],
             observed_claims.completions(

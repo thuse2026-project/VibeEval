@@ -99,7 +99,18 @@ def sha(payload):
     return hashlib.sha256(payload).hexdigest()
 
 
-def worker_contract(coding):
+def worker_contract(coding, *, indexed=False):
+    if indexed and not coding:
+        from app.grading import answer_passages
+
+        return {
+            "prompt": answer_passages.VERSION,
+            "system_sha256": digest(answer_passages.SYSTEM),
+            "schema_sha256": digest(
+                answer_passages.LocatedSuggestion.model_json_schema()
+            ),
+            "process": [],
+        }
     return {
         "prompt": (
             four_worker.PROMPT_VERSION if coding else four_worker.TEXT_PROMPT_VERSION
@@ -232,7 +243,9 @@ def compile_draft(draft, repository, commit, spec, files, *, control_hashes):
         "public_test_profile": objective.get("profile"),
         "marking_sha256": rule.fingerprint,
         "objective_sha256": objective.get("fingerprint"),
-        "worker": worker_contract(draft.coding),
+        "worker": worker_contract(
+            draft.coding, indexed=draft.kind == "repository_understanding"
+        ),
         "observation_driver": (
             sha(observation_driver(draft).encode())
             if any(q.checks for q in draft.questions)
