@@ -326,6 +326,26 @@ class PriceTests(unittest.TestCase):
         self.assertEqual(metering.stage("draft", "preliminary", {}), "review")
         self.assertEqual(metering.stage("validate", "blind", {}), "verify")
 
+    def test_legacy_revision_markers_and_version_breakdown(self):
+        call = dict(
+            role="draft",
+            model=catalog.FLASH,
+            actual=dict(prompt_tokens=800, completion_tokens=45),
+        )
+        first = job("a", [call], "draft", question=4)
+        second = job("b", [call, call], "draft", feedback_for_revision="private")
+        second.revision += 1
+        result = metering.statement([second, first])
+        self.assertEqual(len(result["details"]), 1)
+        detail = result["details"][0]
+        self.assertEqual(detail["phase"], "revise")
+        self.assertEqual(
+            [(v["revision"], v["requests"], v["input"]) for v in detail["revisions"]],
+            [(9, 1, 800), (10, 2, 1600)],
+        )
+        self.assertEqual(result["total"]["input"], 2400)
+        self.assertNotIn("private", json.dumps(result))
+
     def test_allowlist_and_missing_card(self):
         with patch.dict(
             os.environ,

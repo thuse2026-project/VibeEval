@@ -228,6 +228,12 @@ class ModelAdapters(unittest.TestCase):
         with self.assertRaisesRegex(opencode.RunError, "MODEL_MISMATCH"):
             opencode._receive(source, Mock(), FLASH, receipt, {})
         self.assertTrue(receipt["mismatch"])
+        channel = Mock()
+        channel.check.side_effect = jobs.Stale()
+        receipt = dict(actual={}, mismatch=False, require_model=True)
+        with self.assertRaises(jobs.Stale):
+            opencode._receive(source, channel, FLASH, receipt, {})
+        self.assertTrue(receipt["mismatch"])
 
     def test_trial_cost_only_with_trial_permit_and_includes_provider_errors(self):
         meter = Mock()

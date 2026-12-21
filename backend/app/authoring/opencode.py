@@ -516,14 +516,15 @@ def _receive(response, channel, model, receipt, signatures):
                 channel.send(chunk=base64.b64encode((line + "\n").encode()).decode())
             except Exception as error:
                 disconnected = error
-    if disconnected:
-        raise disconnected
-    if receipt["mismatch"] or (
+    if (
         (model == catalog.HELIUM or receipt.get("require_model"))
         and not receipt.get("identified")
         and bool(receipt["actual"])
     ):
         receipt["mismatch"] = True
+    if disconnected:
+        raise disconnected
+    if receipt["mismatch"]:
         raise RunError("MODEL_MISMATCH")
     if (
         not receipt["actual"].get("prompt_tokens")

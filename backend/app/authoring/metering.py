@@ -108,6 +108,15 @@ PHASES = {
 }
 
 
+REVISION_MARKERS = (
+    "question",
+    "questions",
+    "continue_review",
+    "feedback_for_revision",
+    "revising",
+)
+
+
 def stage(action, step, checkpoint):
     role = (step or "").partition("_repair")[0]
     if role in ("preliminary", "final", "reconcile") or role.startswith("audit"):
@@ -115,12 +124,8 @@ def stage(action, step, checkpoint):
     if action == "validate" or role in ("solve", "blind"):
         return "verify"
     if action == "draft" and (
-        checkpoint.get("question")
-        or checkpoint.get("questions")
-        or checkpoint.get("continue_review")
-        or checkpoint.get("feedback_for_revision")
+        any(checkpoint.get(key) for key in REVISION_MARKERS)
         or (checkpoint.get("cycle") or 0) > 1
-        or checkpoint.get("revising")
     ):
         return "revise"
     return action if action in PHASES else "other"
@@ -137,7 +142,9 @@ def calls_for(jobs):
             seen.add(key)
             row = dict(call, item=job.item_key, revision=job.revision)
             if not row.get("phase"):
-                row["phase"] = stage(job.action, call.get("role"), {})
+                row["phase"] = stage(
+                    job.action, call.get("role"), getattr(job, "checkpoint", {})
+                )
             if row.get("submission"):
                 trials[(job.item_key, row["submission"])] = None
             if "closed_at" not in row and not row.get("actual"):
@@ -258,6 +265,9 @@ def statement(jobs):
         groups[key].append(row)
     details = []
     for (item, phase, model, effort, _), group in groups.items():
+        versions = defaultdict(list)
+        for call in group:
+            versions[call["revision"]].append(call)
         details.append(
             dict(
                 item=item,
@@ -271,6 +281,10 @@ def statement(jobs):
                 ),
                 first_at=min((c["at"] for c in group if c.get("at")), default=None),
                 rate=pricing.public_rate(group[0].get("rate")),
+                revisions=[
+                    dict(revision=version, **summary(calls))
+                    for version, calls in sorted(versions.items())
+                ],
                 **summary(group),
             )
         )

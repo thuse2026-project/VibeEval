@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import Field, StringConstraints, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app.admin.authoring import owned_task
 from app.authoring import (
@@ -2217,6 +2217,21 @@ def expense_report(db, task):
             AuthoringRun.attempts,
             AuthoringRun.calls,
             AuthoringRun.checkpoint["trials"].label("trials"),
+            # Old calls have a role but no phase. Only project the revision
+            # indicators, never the feedback text or the rest of the draft.
+            func.jsonb_build_object(
+                "cycle",
+                AuthoringRun.checkpoint["cycle"],
+                "revising",
+                or_(
+                    *(
+                        AuthoringRun.checkpoint[key].astext.not_in(
+                            ["", "0", "false", "[]", "{}"]
+                        )
+                        for key in metering.REVISION_MARKERS
+                    )
+                ),
+            ).label("checkpoint"),
         )
         .where(AuthoringRun.task_id == task)
         .order_by(AuthoringRun.created_at, AuthoringRun.id)
