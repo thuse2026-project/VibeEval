@@ -40,7 +40,8 @@ function sortFiles(files: FileEntry[]): FileEntry[] {
 }
 
 export function FileTree({ files, activePath, onSelect, directories = false }: Props) {
-  const themed = useCandidateTheme() !== null
+  const appearance = useCandidateTheme()
+  const themed = !!appearance && !appearance.legacyWorkspace
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const tree = useMemo(() => directories ? directoryTree(files) : null, [directories, files])

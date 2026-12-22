@@ -94,7 +94,8 @@ function operationTarget(item: AgentOperation) {
 }
 
 export function AgentPanel({ sessionId, prefix, modelReady, canExecute = true, hidden, beforeRun, onBusy, docked, onDockStatus, onClose, onWorkspaceChange }: Props) {
-  const themed = useCandidateTheme() !== null
+  const appearance = useCandidateTheme()
+  const themed = !!appearance && !appearance.legacyWorkspace
   const transcript = useRef<HTMLDivElement>(null)
   const followLatest = useRef(true)
   const previewEntry = import.meta.env.MODE === 'design-review' ? import.meta.env.VITE_AGENT_PREVIEW_ENTRY : undefined

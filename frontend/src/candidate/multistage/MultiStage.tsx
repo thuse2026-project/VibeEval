@@ -355,8 +355,24 @@ export default function MultiStage() {
       : <CodeStage key={state.current_phase.id} state={state} modelReady={modelReady} refresh={refresh} remaining={remaining} />
   }
   if (state?.status === 'completed') return <CandidateFrame>
-    <section className="exam-departure"><span className="departure-mark"><WorkspaceIcon name="check" /></span>
-      <h1>答卷已提交</h1><p className="flow-intro">感谢作答，可以离场。</p>
+    <section className="exam-departure exam-receipt" aria-labelledby="exam-receipt-title">
+      <header className="exam-receipt-head">
+        <span className="departure-mark" aria-hidden="true"><WorkspaceIcon name="check" /></span>
+        <div><h1 id="exam-receipt-title">答卷已提交</h1><p className="flow-intro">考试已结束，可以离场。</p></div>
+      </header>
+      {!!state.stages.length && <section className="exam-receipt-records" aria-labelledby="exam-receipt-records">
+        <h2 id="exam-receipt-records">作答记录</h2>
+        <ol>{state.stages.map((stage, index) => <li key={stage.id}>
+          <span className="exam-receipt-order" aria-label={'第 ' + (stage.ordinal ?? index + 1) + ' 题'}>{stage.ordinal ?? index + 1}</span>
+          <div>
+            <strong>{stage.title}</strong>
+            {stage.receipt && <small>回执 <code>{stage.receipt.id}</code></small>}
+          </div>
+          <span className="exam-receipt-status">{stage.receipt?.close_reason === 'expired' ? '到时提交'
+            : stage.receipt ? '已提交' : '无提交回执'}</span>
+        </li>)}</ol>
+      </section>}
+      <a className="flow-link" href="/">返回身份选择</a>
     </section>
   </CandidateFrame>
   const firstStage = state && state.stages[0]?.id === state.current_stage.id

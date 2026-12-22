@@ -47,3 +47,30 @@ for (const width of [375, 768, 1440]) {
     expect(calls.every(path => ['/api/v1/admin/me', '/api/v1/sessions/current'].includes(path))).toBe(true);
   });
 }
+
+test('one appearance persists across the role selector, examiner and candidate entry', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.route('**/api/**', route => route.fulfill({ status: 401, json: { detail: '请登录' } }));
+  await page.goto('/');
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  for (const theme of ['cool', 'warm', 'mint', 'graphite']) {
+    await page.getByLabel('界面主题').selectOption(theme);
+    await expect(page.locator('[data-candidate-theme]')).toHaveAttribute('data-candidate-theme', theme);
+  }
+  await page.getByLabel('字体大小').selectOption('large');
+  await page.keyboard.press('Escape');
+  await page.getByRole('link', { name: /考官入口/ }).click();
+  await expect(page.getByLabel('账号', { exact: true })).toBeVisible();
+  await expect(page.locator('[data-candidate-theme]')).toHaveAttribute('data-candidate-theme', 'graphite');
+  await page.getByRole('link', { name: '返回身份选择' }).click();
+  await page.getByRole('link', { name: /考生入口/ }).click();
+  await expect(page.getByLabel('入场凭证')).toBeVisible();
+  await expect(page.locator('[data-candidate-theme]')).toHaveAttribute('data-candidate-theme', 'graphite');
+  await page.reload();
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await expect(page.getByLabel('字体大小')).toHaveValue('large');
+  await page.getByLabel('界面主题').selectOption('mint');
+  await page.goto('/workspace');
+  await expect(page.locator('[data-legacy-workspace]')).toHaveAttribute('data-candidate-theme', 'mint');
+  await expect(page.getByRole('button', { name: '设置', exact: true })).toBeVisible();
+});

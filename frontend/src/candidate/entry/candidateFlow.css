@@ -16,11 +16,22 @@
   --success: #27714b;
   --warning: #975a0b;
   --danger: #aa363a;
+  --veil-color: #87aaf0;
+  --veil-alt: #63bcae;
+  --veil: color-mix(in srgb, var(--veil-color) 13%, var(--surface));
+  --veil-primary: color-mix(in srgb, var(--veil-color) 24%, transparent);
+  --veil-secondary: color-mix(in srgb, var(--veil-alt) 24%, transparent);
+  --veil-dot: color-mix(in srgb, var(--muted) 22%, transparent);
+  --veil-line: color-mix(in srgb, var(--accent) 16%, var(--line));
   --type-mono: "Cascadia Code", Consolas, "Noto Sans SC", monospace;
   color: var(--ink);
   background: var(--surface);
 }
+[data-candidate-theme="warm"] { --veil-color: #b9a9e1; --veil-alt: #b8a67c; }
+[data-candidate-theme="mint"] { --veil-color: #8dbbc6; --veil-alt: #6bb59d; }
 [data-candidate-theme="graphite"] {
+  --veil-primary: color-mix(in srgb, var(--veil-color) 11%, transparent);
+  --veil-secondary: color-mix(in srgb, var(--veil-alt) 11%, transparent);
   color-scheme: dark;
   --success: #8ad5a6;
   --warning: #edbc78;
@@ -45,10 +56,6 @@
   border-bottom: 1px solid var(--line); background: var(--chrome);
 }
 .candidate-frame-bar > a { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); font-size: var(--text-17); font-weight: 700; }
-.candidate-frame-bar i {
-  display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px;
-  background: var(--ink); color: var(--surface); font: 600 var(--text-11)/1 Consolas,monospace;
-}
 .candidate-frame-bar > span { border-left: 1px solid var(--line); padding-left: 16px; color: var(--muted); font-size: var(--text-13); }
 .candidate-frame-bar .appearance-settings { margin-left: auto; }
 .candidate-frame-bar button { display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); }
@@ -110,3 +117,52 @@
   .exam-overview { grid-template-columns: minmax(0,1fr); max-width: 440px; gap: 28px; }
   .exam-outline { border: 0; border-top: 1px solid var(--line); padding: 18px 0 0; }
 }
+
+/* Entry and the foyer use the same tinted canvas as the examiner workbench. */
+[data-candidate-theme] .candidate-frame:not(.examiner-frame),
+[data-candidate-theme] .examiner-auth-frame .candidate-frame-main {
+  background: linear-gradient(155deg, var(--veil), var(--surface) 76%);
+}
+[data-candidate-theme] :is(.candidate-frame:not(.examiner-frame),.examiner-auth-frame) .candidate-frame-bar {
+  background: var(--veil);
+  border-bottom: 1px solid var(--veil-line);
+}
+[data-candidate-theme] .examiner-auth-frame .candidate-frame-bar > a { color: var(--ink); }
+[data-candidate-theme] .examiner-auth-frame .candidate-frame-bar > span,
+[data-candidate-theme] .examiner-auth-frame .candidate-frame-bar button { color: var(--muted); border-color: var(--veil-line); }
+[data-candidate-theme] .examiner-auth-frame .candidate-frame-bar button:hover { color: var(--ink); background: var(--soft); }
+[data-candidate-theme] .examiner-auth-frame .candidate-frame-bar :is(a,button):focus-visible { outline-color: var(--accent); }
+[data-candidate-theme] .examiner-auth-frame .examiner-login { border-color: var(--veil-line); border-radius: 16px; }
+
+.exam-departure.exam-receipt {
+  width: min(100%, 700px);
+  padding: clamp(20px, 3.5vw, 42px);
+  text-align: start;
+  background: var(--surface);
+  border: 1px solid var(--veil-line);
+  border-radius: 16px;
+}
+.exam-receipt-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 15px;
+}
+.exam-receipt-head .departure-mark { margin: 0; }
+.exam-receipt-head h1 { margin: 0; }
+.exam-receipt-head .flow-intro { margin: 4px 0 0; }
+.exam-receipt-records { margin-top: 20px; }
+.exam-receipt-records ol { margin: 8px 0 18px; padding: 0; list-style: none; }
+.exam-receipt-records li {
+  display: grid;
+  grid-template-columns: 25px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+}
+.exam-receipt-records small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.exam-receipt-order, .exam-receipt-status { color: var(--muted); font-size: var(--text-13); }
+.exam-receipt-order { font-variant-numeric: tabular-nums; }
+[data-candidate-theme="warm"] .exam-departure.exam-receipt { border-width: 1px 0; border-radius: 0; }
+[data-candidate-theme="graphite"] .exam-departure.exam-receipt { border-radius: 8px; }

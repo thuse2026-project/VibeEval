@@ -10,8 +10,8 @@ export function TerminalPane({ sessionId, inputEnabled, apiPrefix = '/api/v1/ses
 }) {
   const appearance = useCandidateTheme()
   const theme = appearance?.theme
-  const polished = Boolean(theme)
-  const fontSize = polished ? 14 + fontSizes[appearance?.fontSize ?? 'standard'].offset : 13
+  const polished = !!appearance && !appearance.legacyWorkspace
+  const fontSize = (polished ? 14 : 13) + fontSizes[appearance?.fontSize ?? 'standard'].offset
   const refit = useRef<(() => void) | null>(null)
   const menu = useRef<HTMLDivElement>(null)
   const [hasSelection, setHasSelection] = useState(false)
@@ -28,6 +28,7 @@ export function TerminalPane({ sessionId, inputEnabled, apiPrefix = '/api/v1/ses
     if (!container.current) return
     const term = new XTerm({
       cursorBlink: true,
+      minimumContrastRatio: 4.5,
       fontSize: polished ? 14 : 13,
       ...(polished && {
         fontFamily: '"Cascadia Mono", Consolas, "Noto Sans Mono CJK SC", monospace',

@@ -31,10 +31,11 @@ type Props = {
 export function CodeEditor(props: Props) {
   const appearance = useCandidateTheme()
   const theme = appearance?.theme
+  const compactTabs = !!theme && !appearance?.legacyWorkspace
   const fontSize = 14 + fontSizes[appearance?.fontSize ?? 'standard'].offset
   const [markdownModes, setMarkdownModes] = useState<Record<string, 'source' | 'preview'>>({})
   const path = props.path
-  const markdown = Boolean(theme && path && /\.(md|markdown)$/i.test(path))
+  const markdown = Boolean(compactTabs && path && /\.(md|markdown)$/i.test(path))
   const mode = (path && markdownModes[path]) || 'source'
   const preview = markdown && mode === 'preview'
   const rendered = useMemo(() => preview ? renderMarkdown(props.value, true) : null, [preview, props.value])
@@ -154,15 +155,15 @@ export function CodeEditor(props: Props) {
       {props.tabs.map(tab => <div key={tab.path} className={`editor-tab${tab.path === props.path ? ' active' : ''}`}>
         <button type="button" className="etab" aria-pressed={tab.path === props.path} title={tab.path}
           disabled={props.selectDisabled} onClick={() => props.onSelect(tab.path)}>
-          <span className="editor-tab-name">{theme ? tab.path.split('/').pop() : tab.path}</span>
+          <span className="editor-tab-name">{compactTabs ? tab.path.split('/').pop() : tab.path}</span>
           {tab.dirty && <span aria-label="未保存修改">●</span>}
-          {tab.readonly && <span className="tag gray" title="只读" aria-label="只读">{theme ? <WorkspaceIcon name="lock" /> : '只读'}</span>}
+          {tab.readonly && <span className="tag gray" title="只读" aria-label="只读">{compactTabs ? <WorkspaceIcon name="lock" /> : '只读'}</span>}
         </button>
         <button type="button" className="editor-tab-close" aria-label={`关闭 ${tab.path}`} title={`关闭 ${tab.path}`}
           disabled={props.closeDisabled} onClick={() => void closeTab(tab.path)}>×</button>
       </div>)}
     </nav>
-    {theme && path && <div className="editor-path">
+    {compactTabs && path && <div className="editor-path">
       <span title={path}>{path}</span>
       {preview && props.onPinMarkdown && <button className="pin-document" onClick={() => {
         props.onPinMarkdown?.(path, readingPosition(reader.current))

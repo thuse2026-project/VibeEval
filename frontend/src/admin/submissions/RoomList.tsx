@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError } from '../../shared/api';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
-import { bankUrl, composeUrl, recentDraft } from './paperDraft';
+import { composeUrl, recentDraft, roomsPath } from './paperDraft';
 import { archivePath, minute, readRoomView, request, resultUrl, reviewUrl, saveRoomView, states, time,
   type Creation, type Listing, type Room, type RoomMeta, type RoomProps } from './roomModel';
 import RoomCredential from './RoomCredential';
@@ -24,8 +24,12 @@ type Props = RoomProps & {
 };
 
 export default function RoomList({ account, onNavigate, onExpired, onStart, created, onDismiss, notice, storageError }: Props) {
-  const queue = new URLSearchParams(location.search).get('view') === 'review';
-  const [view] = useState(() => readRoomView(account, queue));
+  const params = new URLSearchParams(location.search);
+  const queue = params.get('view') === 'review';
+  const requestedStatus = params.get('status') ?? '';
+  const [view] = useState(() => Object.hasOwn(states, requestedStatus) && !queue
+    ? { query: '', filter: requestedStatus, shown: 0, anchor: undefined }
+    : readRoomView(account, queue));
   const [recent] = useState(() => recentDraft(account));
   const [query, setQuery] = useState(view.query);
   const [filter, setFilter] = useState(queue ? 'completed' : view.filter);
@@ -37,7 +41,7 @@ export default function RoomList({ account, onNavigate, onExpired, onStart, crea
   const [revision, setRevision] = useState(0);
   const generation = useRef(0);
   const restore = useRef({ shown: view.shown, anchor: view.anchor });
-  const anchorRow = useRef<HTMLTableRowElement>(null);
+  const anchorRow = useRef<HTMLLIElement>(null);
   const canCreate = !!(meta?.can_create_paper || meta?.current_template?.can_create);
 
   function reset(text = query, status = filter, refresh = false) {
@@ -48,6 +52,12 @@ export default function RoomList({ account, onNavigate, onExpired, onStart, crea
     onDismiss();
     restore.current = { shown: refresh ? list?.items.length ?? 0 : 0, anchor: undefined };
     if (text !== query || status !== filter) setList(null);
+    if (status !== filter && params.has('status')) {
+      if (status) params.set('status', status);
+      else params.delete('status');
+      const search = params.toString();
+      onNavigate(location.pathname + (search ? '?' + search : ''), true);
+    }
     setQuery(text);
     setFilter(status);
     setRevision(v => v + 1);
@@ -134,8 +144,9 @@ export default function RoomList({ account, onNavigate, onExpired, onStart, crea
   return <section className="examiner-rooms rooms-home">
     <header className="examiner-heading room-page-heading">
       <h1>{queue ? '阅卷' : '考试房间'}</h1>
+      {queue && <a className="back-trail" href={roomsPath}>返回考试房间</a>}
       {!queue && <div className="room-page-actions" role="group" aria-label="考试管理">
-        <a href={bankUrl('public', null)}><WorkspaceIcon name="book" />题库</a>
+        <a className="review-queue-link" href={roomsPath + '?view=review'}><WorkspaceIcon name="clipboard" />阅卷</a>
         <button className="flow-primary" disabled={!canCreate} onClick={() => meta && onStart(!!meta.can_create_paper, meta)}>
           <WorkspaceIcon name="add" />创建房间
         </button>
@@ -171,33 +182,33 @@ export default function RoomList({ account, onNavigate, onExpired, onStart, crea
       <strong>{filtered ? '没有符合条件的房间' : queue ? '尚无已交卷的房间' : '还没有考试房间'}</strong>
       <p>{filtered ? '换一个姓名或清除筛选条件。' : queue ? '考生交卷后，可在这里查看作答并评定成绩。' : canCreate ? '创建房间后，在这里查看入场凭证和考试进度。' : '暂时没有可查看的考试。'}</p>
     </div>}
-    {!!list?.items.length && <table className="room-table" aria-label="考试房间列表" aria-busy={pending === 'list'}>
-      <colgroup>{['candidate','paper','status','deadline','grade','action'].map(col => <col className={'room-col-' + col} key={col} />)}</colgroup>
-      <thead><tr><th>考生</th><th>试卷</th><th>考试状态</th><th>入场截止</th><th>评阅进度</th><th>操作</th></tr></thead>
-      <tbody>{list.items.flatMap(item => {
+    {!!list?.items.length && <ul className="room-cards" aria-label={queue ? '待阅答卷列表' : '考试房间列表'} aria-busy={pending === 'list'}>
+      {list.items.map(item => {
         const expanded = credential?.room.id === item.id;
-        const duplicate = duplicates.has(item.candidate_name);
-        return [
-          <tr key={item.id} ref={view.anchor === item.id ? anchorRow : undefined} className="room-row">
-            <td><strong title={item.candidate_name}>{item.candidate_name}</strong>
-              {duplicate && <small title={(item.created_at ? '创建于 ' + time(item.created_at) + ' · ' : '') + item.id}>房间 {item.id.slice(-6)}</small>}</td>
-            <td data-label="试卷">{item.exam_title} <small>{item.stage_count} 题</small></td>
-            <td><span className="examiner-badge" data-status={item.exam_status}>{states[item.exam_status] ?? item.exam_status}</span></td>
-            <td data-label="入场截止"><time dateTime={new Date(item.admission_expires_at * 1000).toISOString()}>{minute(item.admission_expires_at)}</time></td>
-            <td data-label="评阅进度"><GradeProgress grading={item.grading} /></td>
-            <td className="room-row-actions">
-              {!item.token_available && item.exam_status !== 'completed' && item.exam_status !== 'blank' && <span className="room-na">—</span>}
+        return <li key={item.id} ref={view.anchor === item.id ? anchorRow : undefined} className="room-card">
+          <div className="room-card-heading">
+            <div>
+              <h2>{item.candidate_name}</h2>
+              {duplicates.has(item.candidate_name) && <small title={(item.created_at ? '创建于 ' + time(item.created_at) + ' · ' : '') + item.id}>房间 {item.id.slice(-6)}</small>}
+              <p>{item.exam_title} <small>{item.stage_count} 题</small></p>
+            </div>
+            <span className="examiner-badge" data-status={item.exam_status}>{states[item.exam_status] ?? item.exam_status}</span>
+          </div>
+          <div className="room-card-footer">
+            <div>
+              <span className="room-card-deadline">入场截止 <time dateTime={new Date(item.admission_expires_at * 1000).toISOString()}>{minute(item.admission_expires_at)}</time></span>
+              {item.grading && <GradeProgress grading={item.grading} />}
+            </div>
+            <div className="room-row-actions">
               {(item.exam_status === 'completed' || item.exam_status === 'blank') && <button onClick={() => review(item)}>{item.grading?.published ? '查看成绩' : item.grading ? '阅卷' : '查看结果'}</button>}
               {item.token_available && <button disabled={!!pending} aria-expanded={expanded || created?.room.id === item.id}
                 onClick={() => void moreOrToken(item)}>{pending === item.id ? '读取中…' : '入场凭证'}</button>}
-            </td>
-          </tr>,
-          ...(expanded ? [<tr className="examiner-token" key={item.id + ':token'}><td colSpan={6}>
-            <RoomCredential value={credential} onClose={() => setCredential(null)} created={false} />
-          </td></tr>] : []),
-        ];
-      })}</tbody>
-    </table>}
+            </div>
+          </div>
+          {expanded && credential && <RoomCredential value={credential} onClose={() => setCredential(null)} created={false} />}
+        </li>;
+      })}
+    </ul>}
     {!!list?.items.length && <div className="list-end"><span>已显示 {list.items.length} 间房</span>
       {list.next_cursor && <button disabled={!!pending} onClick={() => void moreOrToken()}>{pending === 'more' ? '正在读取…' : '加载更多'}</button>}
     </div>}

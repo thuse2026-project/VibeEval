@@ -15,7 +15,7 @@ import { bankPath, clearFilters } from '../admin/submissions/paperDraft';
 import { saveRoomView } from '../admin/submissions/roomModel';
 import { api, ApiError, setActiveExaminer, type Examiner } from '../shared/api';
 import './style.css';
-import { CandidateAppearance } from '../shared/components/CandidateAppearance';
+import { AppearanceSettings, CandidateAppearance } from '../shared/components/CandidateAppearance';
 import { CandidateFrame } from '../shared/components/CandidateFrame';
 import '../candidate/entry/candidateFlow.css';
 import '../admin/examiner.css';
@@ -169,7 +169,7 @@ function App() {
   const content = loading ? <div className="status-panel" role="status">正在确认登录状态…</div>
         : connectionError ? <div className="status-panel"><h1>暂时无法连接服务</h1><p role="alert">{connectionError}</p><button className="primary" onClick={() => void checkSession()}>重新连接</button></div>
         : user ? stagedAdmin
-          ? home ? <ExaminerHome account={user.username} />
+          ? home ? <ExaminerHome key={user.username} account={user.username} onExpired={expireSession} />
             : authoringAdmin
             ? <QuestionAuthoring key={[user.username, authoringTask ?? 'home', new URLSearchParams(search).get('revise')].join(':')}
               taskId={authoringTask} search={search} onNavigate={navigate} onExpired={expireSession} />
@@ -201,7 +201,7 @@ function App() {
 
   if (stagedAdmin || !user) return <CandidateFrame
     entryHref="/admin/r2" label={fourId && user ? '阅卷工作台' : '考官工作台'} homeLabel="考官工作台"
-    className={`examiner-frame ${user ? (fourId ? 'examiner-workspace-frame' : 'examiner-list-frame') : 'examiner-auth-frame'}`}
+    className={`examiner-frame ${user && stagedAdmin && !authoringAdmin ? 'examiner-studio-frame ' : ''}${user ? (fourId ? 'examiner-workspace-frame' : 'examiner-list-frame') : 'examiner-auth-frame'}`}
     actions={user && <div className="examiner-account"><span>{user.name}</span>
       <button type="button" onClick={() => void logout()} disabled={loggingOut}>{loggingOut ? '正在退出…' : '退出'}</button></div>}
   >
@@ -211,7 +211,7 @@ function App() {
   </CandidateFrame>;
 
   return <div className="shell">
-    <header className="topbar"><a className="brand" href="/admin?source=live">VibeEval<span className="brand-separator">/</span><span className="brand-context">考核管理</span></a><a className="r2-review-entry" href="/admin/r2">返回考官工作台</a></header>
+    <header className="topbar"><a className="brand" href="/admin?source=live">VibeEval<span className="brand-separator">/</span><span className="brand-context">考核管理</span></a><a className="r2-review-entry" href="/admin/r2">返回考官工作台</a><AppearanceSettings /></header>
     <main className="dashboard-main">{content}</main>
     <footer>VibeEval · 考官管理端</footer>
   </div>;
@@ -223,7 +223,9 @@ const workspace = window.location.pathname === '/workspace' || window.location.p
 const multiStage = window.location.pathname === '/r2-workspace';
 const loadingWorkspace = <p role="status">正在加载工作台…</p>;
 createRoot(document.getElementById('root')!).render(
-  welcome ? <Welcome /> : candidateEntry || multiStage ? <CandidateAppearance>
-    {candidateEntry ? <Entry /> : <Suspense fallback={<CandidateFrame>{loadingWorkspace}</CandidateFrame>}><MultiStage /></Suspense>}
-  </CandidateAppearance> : workspace ? <Suspense fallback={loadingWorkspace}><CandidateWorkspace /></Suspense> : <StrictMode><CandidateAppearance><App /></CandidateAppearance></StrictMode>
+  <CandidateAppearance legacyWorkspace={workspace}>
+    {welcome ? <Welcome /> : candidateEntry ? <Entry /> : multiStage
+      ? <Suspense fallback={<CandidateFrame>{loadingWorkspace}</CandidateFrame>}><MultiStage /></Suspense>
+      : workspace ? <Suspense fallback={loadingWorkspace}><CandidateWorkspace /></Suspense> : <StrictMode><App /></StrictMode>}
+  </CandidateAppearance>
 );
