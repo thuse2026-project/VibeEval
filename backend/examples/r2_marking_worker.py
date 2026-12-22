@@ -38,6 +38,9 @@ def pending_query(version, session_id=None):
     answers = func.coalesce(parts["answers"]["status"].astext, "pending").in_(
         ("pending", "retryable")
     )
+    target = state["definition"]["key"].astext == "r2-custom-paper"
+    if version:
+        target = or_(state["definition"]["version"].astext == version, target)
     query = (
         select(sid, objective, answers)
         .select_from(ExamFlowAttempt)
@@ -56,10 +59,7 @@ def pending_query(version, session_id=None):
             ExamGradePublication.session_id == ExamFlowAttempt.session_id,
         )
         .where(
-            or_(
-                state["definition"]["version"].astext == version,
-                state["definition"]["key"].astext == "r2-custom-paper",
-            ),
+            target,
             sid.is_not(None),
             ExamGradePublication.session_id.is_(None),
             parts["examiner_review"].is_(None),
@@ -75,7 +75,7 @@ def pending_query(version, session_id=None):
 
 def sweep(app, *, session_id=None):
     factory = app.state.stage_resources.factory
-    version = app.state.datasette_definition.version
+    version = getattr(getattr(app.state, "datasette_definition", None), "version", None)
     request = SimpleNamespace(app=app)
     with factory() as db:
         pending = db.execute(pending_query(version, session_id)).all()

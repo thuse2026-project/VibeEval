@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError } from '../../shared/api';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { bankUrl, composeUrl, recentDraft } from './paperDraft';
-import { archivePath, minute, readRoomView, request, resultUrl, reviewUrl, saveRoomView, states, time,
+import { archivePath, minute, readRoomView, request, resultUrl, reviewUrl, roomFilters, saveRoomView, states, time,
   type Creation, type Listing, type Room, type RoomMeta, type RoomProps } from './roomModel';
 import RoomCredential from './RoomCredential';
 
@@ -24,7 +24,13 @@ type Props = RoomProps & {
 };
 
 export default function RoomList({ account, onNavigate, onExpired, onStart, created, onDismiss, notice, storageError }: Props) {
-  const [view] = useState(() => readRoomView(account));
+  const [view] = useState(() => {
+    const status = new URLSearchParams(location.search).get('status');
+    if (status === 'all' || (status && Object.hasOwn(roomFilters, status))) {
+      return { query: '', filter: status === 'all' ? '' : status, shown: 0, anchor: undefined };
+    }
+    return readRoomView(account);
+  });
   const [recent] = useState(() => recentDraft(account));
   const [query, setQuery] = useState(view.query);
   const [filter, setFilter] = useState(view.filter);
@@ -41,6 +47,11 @@ export default function RoomList({ account, onNavigate, onExpired, onStart, crea
 
   function reset(text = query, status = filter, refresh = false) {
     generation.current++;
+    const url = new URL(location.href);
+    if (url.searchParams.has('status')) {
+      url.searchParams.delete('status');
+      history.replaceState(history.state, '', url);
+    }
     setError('');
     setPending('');
     setCredential(null);
@@ -156,7 +167,7 @@ export default function RoomList({ account, onNavigate, onExpired, onStart, crea
       </label>
       <select aria-label="考试状态" value={filter} onChange={e => reset(query, e.target.value)}>
         <option value="">全部状态</option>
-        {Object.entries(states).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+        {Object.entries(roomFilters).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
       </select>
       <button className="tool-action" aria-label="刷新房间" title="刷新房间" disabled={!!pending} onClick={() => reset(query, filter, true)}><WorkspaceIcon name="refresh" /></button>
       {filtered && <button className="text-action reset-filter" onClick={() => reset('', '')}>清除筛选</button>}

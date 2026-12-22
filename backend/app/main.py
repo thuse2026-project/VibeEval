@@ -14,6 +14,7 @@ from .admin.authoring_bank import ImportedQuestionBank
 from .admin.authoring_bank import router as authoring_bank_router
 from .admin.evaluation import router as evaluation_router
 from .admin.four_stage import router as four_stage_router
+from .admin.home import router as examiner_home_router
 from .admin.overview import router as overview_router
 from .admin.rooms import router as examiner_rooms_router
 from .admin.router import AuthState, current_session, router
@@ -21,6 +22,7 @@ from .admin.stage_evaluation import router as stage_evaluation_router
 from .admin.submissions import router as submission_router
 from .agent_integration.router import router as agent_router
 from .agent_integration.worker import StageAgentWorker
+from .authoring.router import router as studio_router
 from .exam_flow.router import bridge as exam_flow_bridge
 from .exam_flow.router import router as exam_flow_router
 from .exam_flow.types import FlowError
@@ -128,7 +130,9 @@ def create_app(
     app.include_router(evaluation_router)
     app.include_router(stage_evaluation_router)
     app.include_router(examiner_rooms_router)
+    app.include_router(examiner_home_router)
     app.include_router(authoring_router)
+    app.include_router(studio_router)
     app.include_router(authoring_bank_router)
     app.include_router(four_stage_router)
     app.include_router(llm_router)

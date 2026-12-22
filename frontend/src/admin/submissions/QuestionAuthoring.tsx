@@ -9,12 +9,12 @@ import './examiner-rooms.css';
 const base = '/api/v1/admin/r2';
 const authoring = 'authoring';
 const page = '/admin/r2/authoring';
-type Task = { id: string; created_at: number; titles?: string[]; imported?: number; failed?: number };
+type Task = { online?: boolean; studio?: boolean; drafts?: number; id: string; created_at: number; titles?: string[]; imported?: number; failed?: number };
 type Item = {
   task_id: string; item_key: string; title: string; kind: string; repository: string;
   source_version: string; binding_status?: string; status: 'imported' | 'failed'; message: string; selectable: boolean; question_version_id: string | null;
 };
-type Home = { tasks: Task[]; questions: Item[] };
+type Home = { online?: boolean; tasks: Task[]; questions: Item[] };
 type Detail = Task & { items: Item[]; source?: Item };
 type TaskSection = 'home' | 'instructions' | 'upload' | 'records' | 'revision';
 const date = minute;
@@ -63,7 +63,7 @@ async function revisionSource(value: string, task: string) {
   return item;
 }
 
-function safeReturn(search: string) {
+export function safeReturn(search: string) {
   const value = new URLSearchParams(search).get('return_to');
   if (!value?.startsWith('/') || value.startsWith('//')) return null;
   try {
@@ -196,9 +196,9 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
   const importsQuery = returnQuery + (returnQuery ? '&' : '?') + 'view=imports';
   const recordsQuery = homeView === 'questions'
     ? importsQuery + (version ? '&' + new URLSearchParams({ locate: version }) : '') : returnQuery;
-  function createTask(item?: Item) {
+  function createTask(item?: Item, online = false) {
     if (fileName && !window.confirm('已选的 ZIP 尚未上传。离开后需重新选择文件，继续新建任务吗？')) return;
-    const ref = item ? item.task_id + ':' + item.item_key : '';
+    const ref = item ? item.task_id + ':' + item.item_key : online ? 'online' : '';
     setRecordKey(item?.item_key ?? '');
     void run(item ? 'revision' : 'home', async () => {
       const key = requestKeys.current.get(ref) ?? crypto.randomUUID();
@@ -209,7 +209,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
       requestKeys.current.delete(ref);
       const next = new URLSearchParams(returnQuery);
       if (item) next.set('revise', ref);
-      onNavigate(page + '/' + value.id + (next.size ? '?' + next : ''));
+      onNavigate(page + '/' + value.id + (online ? '/studio' : '') + (next.size ? '?' + next : ''));
     });
   }
 
@@ -269,11 +269,18 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
         </div>}
       </div>
       {taskId && <a className="task-return" href={destination}>{fromPaper ? '返回组卷' : '返回题库'} <WorkspaceIcon name="forward" /></a>}
-      {!taskId && home && <button type="button" className="flow-primary" disabled={busy} onClick={() => createTask()}>
-        <WorkspaceIcon name="add" />新建出题任务
-      </button>}
+      {!taskId && home && <div className="examiner-toolbar">
+        {home.online && <button type="button" className="flow-primary" disabled={busy} onClick={() => createTask(undefined, true)}>
+          <WorkspaceIcon name="agent" />在线命题</button>}
+        <button type="button" className={home.online ? '' : 'flow-primary'} disabled={busy} onClick={() => createTask()}>
+          <WorkspaceIcon name={home.online ? 'download' : 'add'} />{home.online ? '本地 Skill 命题' : '新建出题任务'}
+        </button>
+      </div>}
     </div>
     {section === 'home' && feedback}
+    {task?.online && !source && <div className="examiner-toolbar">
+      <a className="text-action" href={page + '/' + task.id + '/studio' + returnQuery}><WorkspaceIcon name="agent" />打开在线命题</a>
+    </div>}
     {!(taskId ? task : home) && (error
       ? <div className="examiner-toolbar">
         <button type="button" onClick={() => { setError(''); setReload(value => value + 1); }}>重新读取</button>
@@ -291,18 +298,23 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
           const title = item.titles?.[0] || imported[0]?.title;
           const success = item.imported ?? imported.length;
           const failed = item.failed ?? 0;
-          const count = success + failed;
+          const count = success + failed + (item.drafts ?? 0);
           return <li key={item.id}>
-            <a href={page + '/' + item.id + returnQuery}>
+            <a href={page + '/' + item.id + (item.studio || item.drafts ? '/studio' : '') + returnQuery}>
               <span><strong>{title || '出题任务'}{count > 1 && ' 等 ' + count + ' 题'}</strong>
-                <small>{count ? '已入库 ' + success + ' 题' : '尚未上传'}
+                <small>{count ? '已入库 ' + success + ' 题' : home.online ? '尚无题目' : '尚未上传'}
+                  {!!item.drafts && <span> · 在线草稿 {item.drafts} 题</span>}
                   {failed > 0 && <span className="task-correction"> · 待修正 {failed} 题</span>}
                   {' · #' + item.id.slice(-8)}
                 </small>
               </span><time>{date(item.created_at)}</time><WorkspaceIcon name="forward" />
             </a>
           </li>;
-        })}</ul> : <p className="empty-state">还没有出题任务。新建任务后可下载命题 Skill 并上传题包。</p>}
+        })}</ul> : home.online ? <div className="empty-state">
+          <strong>从一句命题想法开始</strong>
+          <p>选择“在线命题”，填入仓库地址和版本，勾选允许读取的源码。</p>
+          <p>Agent 会先读源码，和你商量考点。确认方案后，它会起草题目并验证。</p>
+        </div> : <p className="empty-state">还没有出题任务。新建任务后可下载命题 Skill 并上传题包。</p>}
       </section> : <section className="author-records">
         {version && <div className="examiner-toolbar bank-locate">
           <span>当前版本的入库记录</span>
@@ -385,6 +397,8 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
               onClick={() => createTask(item)}>{section === 'revision' && recordKey === item.item_key && busy ? '正在创建…' : '新建修订任务'} <WorkspaceIcon name="forward" /></button>}
           </details>}
           {item.status === 'imported' && <div className="import-actions">
+            {task.online && !item.selectable && <a className="text-action" href={page + '/' + task.id + '/studio?' +
+              new URLSearchParams({ ...(returnTo && { return_to: returnTo }), from: item.item_key })}><WorkspaceIcon name="agent" />在线补齐考试材料</a>}
             {!item.selectable && <button type="button" disabled={busy} onClick={() => recheck(item)}>
               {busy && section === 'records' && recordKey === item.item_key ? '校验中…' : '重新校验资源'}
             </button>}

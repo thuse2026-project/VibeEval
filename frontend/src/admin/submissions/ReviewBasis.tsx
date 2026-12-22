@@ -70,7 +70,7 @@ export function ReviewBasis({ data, locked, busy, evaluate, suggest, adopt, jump
     {showAnswers && <div className="review-basis-line">
       <span>{controlled ? "AI 问答评分（只读） · " + (fixed != null ? fixed + " / 20" : "待定") +
         " · " + answerLabel :
-        suggestion ? "AI 评分建议已生成" : canSuggest ? "可参考 AI 建议，也可直接评定" : "AI 问答建议"}</span>
+        suggestion ? "AI 评分建议已生成" : canSuggest ? "评分建议尚未就绪，可先评定。建议不会覆盖已填分数。" : "AI 问答建议"}</span>
       {retryable ?
         <button type="button" disabled={locked} onClick={() => suggest({ retry_unavailable_after: data.retry_unavailable_after })}>
           重新运行 AI 问答评分

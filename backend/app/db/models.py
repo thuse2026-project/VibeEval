@@ -795,3 +795,176 @@ class Submission(Base):
     submitted_at: Mapped[int] = mapped_column(BigInteger, index=True)
     task_version_id: Mapped[str | None] = mapped_column(String(128))
     sandbox_image_ref: Mapped[str | None] = mapped_column(String(512))
+
+
+class AuthoringSource(Base):
+    __tablename__ = "authoring_sources"
+    __table_args__ = (
+        Index("ix_authoring_sources_creator_created_at", "creator", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    creator: Mapped[str] = mapped_column(String(64))
+    repository: Mapped[str] = mapped_column(String(512))
+    version: Mapped[str] = mapped_column(String(71))
+    origin: Mapped[str] = mapped_column(String(24))
+    manifest: Mapped[dict] = mapped_column(JSONB)
+    snapshot: Mapped[dict] = mapped_column(JSONB, deferred=True)
+    created_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class AuthoringDraft(Base):
+    __tablename__ = "authoring_drafts"
+    __table_args__ = (Index("ix_authoring_drafts_updated_at", "updated_at"),)
+
+    task_id: Mapped[str] = mapped_column(
+        String(39), ForeignKey("authoring_tasks.task_id"), primary_key=True
+    )
+    item_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source_id: Mapped[str | None] = mapped_column(
+        String(40), ForeignKey("authoring_sources.id")
+    )
+    kind: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(120))
+    revision: Mapped[int] = mapped_column(BigInteger)
+    digest: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(24))
+    session: Mapped[dict] = mapped_column(JSONB, deferred=True)
+    updated_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class AuthoringRevision(Base):
+    __tablename__ = "authoring_revisions"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["task_id", "item_key"],
+            ["authoring_drafts.task_id", "authoring_drafts.item_key"],
+        ),
+        UniqueConstraint("task_id", "request_key"),
+    )
+
+    task_id: Mapped[str] = mapped_column(String(39), primary_key=True)
+    item_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    revision: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64))
+    snapshot: Mapped[dict] = mapped_column(JSONB, deferred=True)
+    request_key: Mapped[str] = mapped_column(String(96))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    reason: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class AuthoringRun(Base):
+    __tablename__ = "authoring_runs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["task_id", "item_key"],
+            ["authoring_drafts.task_id", "authoring_drafts.item_key"],
+        ),
+        UniqueConstraint("task_id", "request_key"),
+        Index(
+            "ix_authoring_runs_task_id_item_key_created_at",
+            "task_id",
+            "item_key",
+            "created_at",
+        ),
+        Index("ix_authoring_runs_status_available_at", "status", "available_at"),
+        Index(
+            "ix_authoring_runs_running_author",
+            "creator",
+            unique=True,
+            postgresql_where=text("status = 'running'"),
+        ),
+        Index(
+            "ix_authoring_runs_active_task",
+            "task_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued','running')"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    task_id: Mapped[str] = mapped_column(String(39))
+    item_key: Mapped[str] = mapped_column(String(64))
+    creator: Mapped[str] = mapped_column(String(64))
+    revision: Mapped[int] = mapped_column(BigInteger)
+    digest: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(24))
+    request_key: Mapped[str] = mapped_column(String(96))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(24))
+    step: Mapped[str] = mapped_column(String(32))
+    error_code: Mapped[str | None] = mapped_column(String(80))
+    lease: Mapped[str | None] = mapped_column(String(64))
+    deadline: Mapped[int] = mapped_column(BigInteger)
+    available_at: Mapped[int] = mapped_column(BigInteger)
+    attempts: Mapped[int] = mapped_column(BigInteger)
+    calls: Mapped[list] = mapped_column(JSONB)
+    checkpoint: Mapped[dict] = mapped_column(JSONB, deferred=True)
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    updated_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class AuthoringEvent(Base):
+    __tablename__ = "authoring_events"
+
+    task_id: Mapped[str] = mapped_column(
+        String(39), ForeignKey("authoring_tasks.task_id"), primary_key=True
+    )
+    sequence: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    item_key: Mapped[str] = mapped_column(String(64))
+    job_id: Mapped[str | None] = mapped_column(String(40))
+    kind: Mapped[str] = mapped_column(String(32))
+    data: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class AuthoringProof(Base):
+    __tablename__ = "authoring_proofs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["task_id", "item_key"],
+            ["authoring_drafts.task_id", "authoring_drafts.item_key"],
+        ),
+        Index(
+            "ix_authoring_proofs_task_id_item_key_revision",
+            "task_id",
+            "item_key",
+            "revision",
+        ),
+    )
+
+    job_id: Mapped[str] = mapped_column(
+        String(40), ForeignKey("authoring_runs.id"), primary_key=True
+    )
+    task_id: Mapped[str] = mapped_column(String(39))
+    item_key: Mapped[str] = mapped_column(String(64))
+    revision: Mapped[int] = mapped_column(BigInteger)
+    digest: Mapped[str] = mapped_column(String(64))
+    role: Mapped[str] = mapped_column(String(24))
+    evidence_hash: Mapped[str] = mapped_column(String(64))
+    evidence: Mapped[dict] = mapped_column(JSONB, deferred=True)
+    package: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    created_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class AuthoringRelease(Base):
+    __tablename__ = "authoring_releases"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["task_id", "item_key"],
+            ["authoring_drafts.task_id", "authoring_drafts.item_key"],
+        ),
+        Index("ix_authoring_releases_question_version_id", "question_version_id"),
+    )
+
+    task_id: Mapped[str] = mapped_column(String(39), primary_key=True)
+    item_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    question_version_id: Mapped[str] = mapped_column(
+        String(128), ForeignKey("paper_version_bindings.question_version_id")
+    )
+    job_id: Mapped[str] = mapped_column(String(40), ForeignKey("authoring_runs.id"))
+    checksum: Mapped[str] = mapped_column(String(64))
+    binding_hash: Mapped[str] = mapped_column(String(64))
+    receipt: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[int] = mapped_column(BigInteger)

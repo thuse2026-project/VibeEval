@@ -199,7 +199,8 @@ function CodeStage({ state, modelReady, refresh, remaining }: {
       setLoadingPath(null)
     }
   }
-  const serverTest = state.current_phase.public_test_profile === 'datasette_unittest_v1'
+  const profile = state.current_phase.public_test_profile
+  const serverTest = profile === 'datasette_unittest_v1' || profile === 'python_calls_v1'
   const legacyTask = state.current_stage.key ?? ''
   const terminalAvailable = files.length > 0 && remaining > 0 && state.capabilities.includes('use_terminal')
   return <div className="candidate-workspace workspace-active r2-workspace">
@@ -242,8 +243,8 @@ function CodeStage({ state, modelReady, refresh, remaining }: {
         {!taskDocument && <pre>{question || '正在读取题目…'}</pre>}
       </div>}
       verification={serverTest || hasDatasetteVerification(legacyTask) ? (openTerminal, selectFile, panel) =>
-        <DatasetteVerification panel={panel} phaseId={phase} task={legacyTask} serverTest={serverTest}
-          hasRegressionFile={!serverTest || files.some(file => file.path === 'tests/test_candidate.py' && !file.readonly)}
+        <DatasetteVerification panel={panel} phaseId={phase} task={legacyTask} serverTest={serverTest} publicOnly={profile === 'python_calls_v1'}
+          hasRegressionFile={!serverTest || (profile !== 'python_calls_v1' && files.some(file => file.path === 'tests/test_candidate.py' && !file.readonly))}
           disabled={locked || !terminalAvailable}
           flush={() => queue.flush()} openTerminal={openTerminal} openFile={selectFile} onRunningChange={setTestRunning} /> : undefined}
       agentScope={remaining > 0 && state.capabilities.includes('use_agent') ? phase : null}
@@ -288,7 +289,12 @@ export default function MultiStage() {
     document.title = '考生工作台 · VibeEval'
     const abort = new AbortController()
     async function start() {
-      const entry = await examRequest<{ session_id: string }>('/api/v1/sessions/current', 'GET', undefined, abort.signal)
+      const entry = await examRequest<{ session_id: string; workspace_mode?: 'r2' | 'legacy' }>('/api/v1/sessions/current', 'GET', undefined, abort.signal)
+      if (abort.signal.aborted) return
+      if (entry.workspace_mode === 'legacy') {
+        window.location.replace('/workspace')
+        return
+      }
       const result = await examRequest<Attempt>(`/api/v1/sessions/${entry.session_id}/exam-access`, 'POST', {}, abort.signal)
       if (abort.signal.aborted) return
       accept(result)
@@ -349,12 +355,17 @@ export default function MultiStage() {
   </CandidateFrame>
   const firstStage = state && state.stages[0]?.id === state.current_stage.id
   const ready = state?.current_stage.status === 'ready'
-  const waiting = state && (state.status === 'preparing' || ['preparing', 'sealing'].includes(state.current_stage.status) || state.current_phase.status === 'closing')
+  const waiting = state && (state.status === 'preparing' || ['preparing', 'sealing'].includes(state.current_stage.status) || state.current_phase.status === 'closing'
+    || (state.current_stage.status === 'active' && !active))
+  const kinds = state?.stages.map(questionKind) ?? []
   return <CandidateFrame>
     <div className="exam-overview"><section className="exam-next">
       <h1>{state ? firstStage && state.status === 'admitted' ? '考前准备' : stageTitle(state) : error ? '无法进入工作台' : '正在进入工作台'}</h1>
       {state && firstStage && <section className="exam-notice" aria-label="考试须知">
-        <h2>考试须知</h2><p>本场共 {state.stages.length} 题，请按页面顺序完成。部分编程题结束后会进入独立问答，最后一题提交后整场考试结束。</p>
+        <h2>考试须知</h2><p>本场共 {state.stages.length} 题，请按页面顺序完成。最后一题提交后整场考试结束。</p>
+        {kinds.includes('repository_understanding') && <p>仓库理解题先探索源码、记录笔记，再独立答题。答题时可以查看只读源码和笔记，不能修改笔记或使用 Agent。</p>}
+        {kinds.includes('code_review') && <p>代码审阅题先阅读源码，再独立填写审阅报告。</p>}
+        {kinds.some(isProgrammingKind) && <p>编程题可能在代码冻结后进入独立问答，请留意各阶段的操作权限。</p>}
       </section>}
       {error && <p className="flow-error" role="alert">{error} <a href="/entry?mode=r2">返回入场</a></p>}
       {state?.error_code && <p className="flow-error" role="alert">环境处理中：{state.error_code}</p>}

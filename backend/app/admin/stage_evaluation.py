@@ -30,7 +30,8 @@ from app.db.models import (
 )
 from app.grading import stage_jobs
 from app.grading.candidate_tests import compare_tests
-from app.grading.datasette import evaluate, load_rule, matches_archived_rule
+from app.grading.datasette import load_rule
+from app.grading.objective import evaluate, matches_archived_rule
 from app.grading.paper_rules import archived_binding, bound_rule
 from app.grading.rubrics import POLICIES
 
@@ -134,7 +135,12 @@ def archived_objective(db, metadata):
         and row.stage.get("task_version") == metadata["task_version"]
         and isinstance(row.spec, dict)
         and row.spec.get("image_ref") == metadata["image"]
-        and matches_archived_rule(row.objective, row.marking["objective_sha256"])
+        and matches_archived_rule(
+            row.objective,
+            row.marking["objective_sha256"],
+            stage=row.stage,
+            spec=row.spec,
+        )
     ):
         return row.objective
     raise HTTPException(409, "封存的客观评分材料与本题版本不一致")
@@ -732,6 +738,8 @@ def inspect_candidate_tests(
     metadata, exported, resources = context(request, submission_id, examiner)
     rule = rule_for(metadata, resources)
     root = location(resources, metadata, rule)
+    if rule.get("profile"):
+        raise HTTPException(409, "本题使用独立的行为验证，无需运行旧版测试对照")
     if not GRADE_GATE.acquire(blocking=False):
         raise HTTPException(409, "已有评测或测试对照运行中，请稍后读取结果")
     try:

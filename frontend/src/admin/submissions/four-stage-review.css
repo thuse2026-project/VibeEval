@@ -48,7 +48,7 @@
 .four-stage-review .review-narrow { display: none; }
 
 /* Candidate and paper navigation */
-.four-stage-review .answer-index { padding: 22px 14px; background: var(--panel); border-right: 1px solid var(--line); }
+.four-stage-review .answer-index { padding: 22px 14px; border-right: 1px solid var(--hairline); }
 .four-stage-review .review-back { display: inline-flex; min-height: 32px; align-items: center; padding-inline: 8px; font-size: var(--text-13); }
 .review-candidate { display: flex; flex-wrap: wrap; gap: 5px 12px; margin: 22px 8px 20px; align-items: baseline; }
 .review-candidate h2 { width: 100%; font-size: var(--text-18); font-weight: 650; }
@@ -57,10 +57,10 @@
 .review-stages { display: grid; gap: 5px; list-style: none; margin: 0; padding: 0; }
 .four-stage-review .review-stages li > :is(a,span) {
   display: grid; grid-template-columns: auto 1fr; align-content: start; gap: 3px 9px;
-  padding: 11px 9px; border-radius: 5px; line-height: 1.52; min-width: 0; color: var(--ink);
+  padding: 11px 9px; line-height: 1.52; min-width: 0; color: var(--ink);
 }
 .four-stage-review .review-stages :is(a:hover, [aria-current]) { background: var(--wash); text-decoration: none; }
-.four-stage-review .review-stages a[aria-current] { color: var(--accent); background: var(--soft); font-weight: 600; }
+.four-stage-review .review-stages a[aria-current] { color: var(--accent); box-shadow: inset 3px 0 var(--accent); font-weight: 600; }
 .review-stages b { font-size: var(--text-13); font-weight: 600; line-height: 1.7; color: var(--muted); }
 .four-stage-review .review-stages li > span { display: block; color: var(--muted); }
 .review-stages small { grid-column: 2; }
@@ -122,15 +122,18 @@
 .review-tests [data-passed=true], .publication-panel[data-published=true] > p { color: var(--success); }
 .four-stage-review .review-process .evidence-footnote { padding: 0 5px; font-size: var(--text-12); margin-inline: 3px; }
 .review-citations { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
-.four-stage-review .review-citations button { max-width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.four-stage-review .review-citations button:not(.flow-primary) {
+  max-width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere;
+  font-size: var(--text-13); border: 0; background: transparent; padding: 4px 6px;
+}
 .review-suggestion { padding: 12px 0; border-top: 1px solid var(--hairline); }
 .review-suggestion p, .review-suggestion blockquote, .review-reason p { white-space: pre-wrap; }
 .review-suggestion blockquote { border-left: 2px solid var(--control-line); color: var(--muted); margin-inline: 0; padding-left: 12px; }
 .rubric-group { margin: 0; }
 .rubric-group + .rubric-group { margin-top: 24px; }
 .rubric-heading {
-  display: flex; align-items: baseline; gap: 10px; background: var(--wash);
-  padding: 11px 12px; border-radius: 4px;
+  display: flex; align-items: baseline; gap: 10px;
+  padding: 8px 0 10px; border-bottom: 1px solid var(--control-line);
 }
 .rubric-heading h3 { flex: 1; font-size: var(--review-size); font-weight: 600; }
 .rubric-heading span { font-size: var(--text-13); color: var(--accent); font-weight: 600; }
@@ -198,7 +201,7 @@ p.rubric-note { color: var(--muted); white-space: pre-wrap; }
   .four-stage-review .rubric-score { display: contents; }
   .four-stage-review .review-criterion:has(.rubric-score) { grid-template-columns: 5.5em 1fr auto; }
   .rubric-score > span { grid-column: 1 / -1; }
-  .rubric-heading { flex-wrap: wrap; padding-inline: 9px; }
+  .rubric-heading { flex-wrap: wrap; }
   .rubric-heading h3 { flex-basis: 65%; }
   .rubric-heading span:last-child { margin-left: auto; }
 }
@@ -247,9 +250,8 @@ p.rubric-note { color: var(--muted); white-space: pre-wrap; }
 
 .four-stage-review .review-resumed {
   margin-top: 14px;
-  padding: 12px 16px;
-  border-left: 3px solid var(--accent);
-  background: var(--wash);
+  padding: 4px 14px;
+  border-left: 2px solid var(--accent);
   font-size: var(--text-14);
   white-space: pre-wrap;
   overflow-wrap: anywhere;

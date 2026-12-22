@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from workspace_network import live_client
 
-from app.db.lifecycle import SessionLifecycle
+from app.db.lifecycle import SessionBusy, SessionLifecycle
 from app.exams.postgres import PostgresEntryStore
 from app.main import create_app
 from app.sandbox.bound_adapter import BoundSandboxAdapter
@@ -24,6 +24,30 @@ from app.sandbox.runtime import SandboxRuntime
 from app.sandbox.terminal import DockerTerminalFactory
 from app.workspace.router import router
 from app.workspace.terminal import router as terminal_router
+
+
+def remove_test_container(client, view):
+    """Do not thaw frozen workspaces. Wait for runsc to reap a killed task."""
+    import docker
+
+    try:
+        container = client.containers.get(view.sandbox_resource_key)
+        if container.labels.get("vibeeval.session") != view.session_id:
+            raise ValueError("test workspace owner mismatch")
+        try:
+            container.remove(force=True, v=False)
+        except docker.errors.APIError as exc:
+            # Docker may report the killed PID as a zombie between kill
+            # and reap. Never retry a forced kill or mask other failures.
+            if exc.status_code != 500 or "is zombie" not in str(exc):
+                raise
+            container.wait(timeout=15)
+            container.reload()
+            if container.status != "exited":
+                raise
+            container.remove(v=False)
+    except docker.errors.NotFound:
+        pass
 
 
 @unittest.skipUnless(
@@ -130,12 +154,7 @@ class WorkspaceRealTests(unittest.TestCase):
             )
         finally:
             remove_writer(client, view)
-            try:
-                client.containers.get(view.sandbox_resource_key).remove(
-                    force=True, v=False
-                )
-            except docker.errors.NotFound:
-                pass
+            remove_test_container(client, view)
             try:
                 client.volumes.get(view.sandbox_resource_key + "-data").remove()
             except docker.errors.NotFound:
@@ -331,7 +350,19 @@ class WorkspaceRealTests(unittest.TestCase):
                         {"type": "input", "data": "printf '\\nBACKGROUND_READY\\n'\r"}
                     )
                     expect("\r\nBACKGROUND_READY\r\n")
-                    lifecycle.begin_submission(sid)
+                    # Terminal output can arrive before the input guard has
+                    # committed. The periodic session monitor uses that same
+                    # NOWAIT lock. Wait only for an explicitly refused lock,
+                    # never replay shell input or an accepted submission.
+                    deadline = time.monotonic() + 2
+                    while True:
+                        try:
+                            lifecycle.begin_submission(sid)
+                            break
+                        except SessionBusy:
+                            if time.monotonic() >= deadline:
+                                raise
+                            time.sleep(0.05)
                     ws.send_json(
                         {
                             "type": "input",
@@ -370,12 +401,7 @@ class WorkspaceRealTests(unittest.TestCase):
                     )
         finally:
             if view and view.sandbox_resource_key:
-                try:
-                    docker_client.containers.get(view.sandbox_resource_key).remove(
-                        force=True
-                    )
-                except docker.errors.NotFound:
-                    pass
+                remove_test_container(docker_client, view)
                 try:
                     docker_client.volumes.get(
                         view.sandbox_resource_key + "-data"

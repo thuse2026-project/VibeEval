@@ -12,6 +12,12 @@ import "./four-stage-review.css";
 
 const base = "/api/v1/admin/r2/submissions";
 
+function reviewBasis(record: Material) {
+  return JSON.stringify([
+    record.basis, record.rubric, record.components.examiner_review, record.components.process_review,
+  ]);
+}
+
 export default function FourStageReview({
   sid,
   onExpired,
@@ -152,10 +158,7 @@ export default function FourStageReview({
     setError("");
     const r = m.components.examiner_review ?? m.components.process_review;
     if (draftBasis && !m.exam.publication && !(checkSave && storedReviewMatches(r, checkSave))) {
-      const basis = (record: Material) => JSON.stringify([
-        record.basis, record.rubric, record.components.examiner_review, record.components.process_review,
-      ]);
-      if (basis(m) !== basis(draftBasis)) {
+      if (reviewBasis(m) !== reviewBasis(draftBasis)) {
         throw new ApiError(409, checkSave
           ? "服务端已有不同的评定记录，请保留草稿内容，读取最新记录后核对是否保存。"
           : "本题评定记录或评分依据已更新。请保留草稿内容，刷新后核对最新记录。");
@@ -215,6 +218,40 @@ export default function FourStageReview({
     void reload().catch(error => { if (active) fail(error); });
     return () => { active = false; reading.current = null; };
   }, [reload, fail]);
+  // A worker can finish while the examiner is reading or entering scores.
+  // Observe it without requesting another model run or replacing form values.
+  const waitingForAdvice = data && data.metadata.kind !== "code" && !data.exam.publication &&
+    !data.components.examiner_review && ["pending", "retryable"].includes(data.components.answers.status);
+  useEffect(() => {
+    if (!data || !waitingForAdvice || busy || pendingRead || conflict || error) return;
+    let active = true;
+    let timer = 0;
+    let reads = 0;
+    const check = async () => {
+      if (!active) return;
+      if (!document.hidden) {
+        reads++;
+        try {
+          const next = await api<Material>(path + "/materials", {}, base, 15000);
+          if (!active) return;
+          if (next.exam.publication || reviewBasis(next) !== reviewBasis(data)) {
+            fail(new ApiError(409, "本题已有新的评定或发布记录。请保留草稿，核对最新记录。"));
+            return;
+          }
+          if (next.revision !== data.revision) {
+            setData(previous => previous === data ? next : previous);
+            return;
+          }
+        } catch (e) {
+          if (!active) return;
+          if (e instanceof ApiError && e.status === 401) { fail(e); return; }
+        }
+      }
+      if (reads < 12) timer = window.setTimeout(check, reads < 4 ? 5000 : 15000);
+    };
+    timer = window.setTimeout(check, 4000);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [data, waitingForAdvice, path, busy, pendingRead, conflict, error, fail]);
   async function action(url: string, body: unknown, preserveDraft = false) {
     setBusy(true);
     setError("");
@@ -451,7 +488,7 @@ export default function FourStageReview({
             </details>}
             <div className="review-grading-heading">
               <h2>{published ? "评定记录" : controlled ? "确认过程分" : "考官评定"}</h2>
-              {!published && scoreWaiting && <button type="button" disabled={locked}
+              {!published && (scoreWaiting || waitingForAdvice) && <button type="button" disabled={locked}
                 onClick={() => void refreshScores()}>刷新评分</button>}
               {!published && !controlled && <span>
                 已填 {progress.done} / {editable.length} 项{progress.held > 0 && " · " + progress.held + " 项待复核"}

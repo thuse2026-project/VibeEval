@@ -135,13 +135,13 @@ class ImportedQuestionBank:
             rows = db.scalars(
                 _owned_imports(examiner).where(AuthoringItem.content_sha256.in_(hashes))
             ).all()
-            stages = authoring.ready_stages(db, rows)
+            stages = authoring.bound_stages(db, rows)
             for item in rows:
                 version = question_version_id(item.content_sha256)
                 result[version] = stages.get(version)
         return result
 
-    def list_versions(self, db, examiner, scope, status):
+    def list_versions(self, db, examiner, scope, status, resources=None):
         list_base = getattr(self.base, "list_versions", None)
         items = list(list_base(db, examiner, scope)) if list_base else []
         if status:
@@ -150,7 +150,7 @@ class ImportedQuestionBank:
             return items
         known = {item["question_version_id"] for item in items}
         rows = _catalogue_rows(db, _owned_imports(examiner))
-        stages = authoring.ready_stages(db, rows)
+        stages = authoring.ready_stages(db, rows, resources)
         for item in rows:
             version = question_version_id(item.content_sha256)
             stage = stages.get(version)
@@ -174,7 +174,7 @@ class ImportedQuestionBank:
             )
             if matches:
                 row = matches[0]
-                stage = authoring.ready_stages(db, matches).get(version)
+                stage = authoring.bound_stages(db, matches).get(version)
                 item = _private_summary(row, stage)
                 if stage is None:
                     item["message"] = (
@@ -241,7 +241,11 @@ def questions(
 ):
     with authoring.factory(request)() as db:
         items = request.app.state.imported_question_bank.list_versions(
-            db, examiner.username, scope, import_status
+            db,
+            examiner.username,
+            scope,
+            import_status,
+            request.app.state.stage_resources,
         )
         return authoring.response({"items": items})
 

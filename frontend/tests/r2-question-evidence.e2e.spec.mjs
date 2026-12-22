@@ -133,6 +133,10 @@ test('第三题恢复分页记录、已选文件和小问，新考场使用自�
   const first = Array.from({ length: 20 }, (_, n) => ({
     id: 'edit-' + n, kind: 'edit', actor: 'candidate', at: 100 + n, data: { path: n ? paths[1] : 'removed.py' },
   }))
+  first.push(
+    { id: 'prompt', kind: 'terminal', actor: 'candidate', at: 146, data: { output: 'bash-5.2$ \r  bash-5.2$ ', session_id: 'case-empty' } },
+    { id: 'shell', kind: 'terminal', actor: 'candidate', at: 147, data: { output: 'bash-5.2$ python -V\nPython 3.12.3', session_id: 'case-shell', truncated: true } },
+  )
   const run = { id: 'run', kind: 'test_run', actor: 'candidate', at: 150, data: { run_id: 'run-38', status: 'failed', exit_code: 1, output: 'Ran 2 tests\nFAILED (failures=1)' } }
   const readPaths = []
   await page.route('**/r2-preview/model', route => route.fulfill({ json: { configured: false } }))
@@ -181,6 +185,14 @@ test('第三题恢复分页记录、已选文件和小问，新考场使用自�
   await button('操作记录').click()
   await button('加载更多记录').click()
   const evidence = page.getByRole('region', { name: '本题操作记录' })
+  const prompt = evidence.locator('li').filter({ hasText: 'case-empty' })
+  await expect(prompt.getByText('case-empty')).not.toBeVisible()
+  await prompt.getByText(/终端提示符/).click()
+  await expect(prompt.getByText('case-empty')).toBeVisible()
+  const terminal = evidence.locator('li').filter({ hasText: 'case-shell' })
+  await expect(terminal.locator('.evidence-summary')).toContainText('Python 3.12.3')
+  await expect(terminal).toContainText('仅保留部分终端回显')
+  await expect(terminal.getByText('case-shell')).not.toBeVisible()
   const item = evidence.locator('li').filter({ hasText: '测试未通过' })
   await expect(item.locator('header')).toContainText('退出码 1')
   await item.getByText('技术详情').click()

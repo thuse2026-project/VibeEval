@@ -340,6 +340,33 @@ def trusted_tests(channel, rule):
     }
 
 
+def _start_worker(container):
+    """A lost start acknowledgement need not discard a running sandbox.
+
+    Only the idle container has been started here. No evaluation, command or
+    model call is replayed. The normal worker health check is still required.
+    """
+    from requests.exceptions import ReadTimeout
+
+    expected = container.id
+    try:
+        container.start()
+    except ReadTimeout:
+        container.reload()
+        state = container.attrs.get("State") or {}
+        if (
+            not expected
+            or container.id != expected
+            or state.get("Status") != "running"
+            or state.get("Running") is not True
+            or any(state.get(k) for k in ("Paused", "Restarting", "Dead", "Error"))
+        ):
+            raise
+        logging.getLogger(__name__).info(
+            "Objective sandbox running despite missing start acknowledgement"
+        )
+
+
 def evaluate(files, rule, image, docker_url, *, runner=None, worker=WORKER):
     import docker
 
@@ -419,7 +446,7 @@ def evaluate(files, rule, image, docker_url, *, runner=None, worker=WORKER):
                     raise RuntimeError("grading snapshot was not installed")
                 initializer.remove(v=False)
                 initializer = None
-                obj.start()
+                _start_worker(obj)
                 execution = client.api.exec_create(
                     obj.id,
                     ["python", "-I", "-u", "-c", worker],

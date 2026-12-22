@@ -48,6 +48,7 @@ class CandidateEntryTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(data["status"], "admitted")
+        self.assertEqual(data["workspace_mode"], "legacy")
         self.assertEqual(data["candidate"]["name"], "测试考生")
         self.assertEqual(data["exam_info"]["duration_minutes"], 60)
         self.assertIsNone(data["started_at"])

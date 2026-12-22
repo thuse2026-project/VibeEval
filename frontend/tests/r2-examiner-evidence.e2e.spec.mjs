@@ -395,6 +395,45 @@ for (const outcome of ['same', 'other', 'revised', 'published']) {
   });
 }
 
+test('text grading follows a background retry and keeps the examiner draft until explicit adoption', async ({ page }) => {
+  let complete = false;
+  let modelPosts = 0;
+  await page.route('**/api/v1/admin/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/me')) return route.fulfill({ json: identity });
+    if (path.endsWith('/suggest')) modelPosts++;
+    const attempts = [{ failure: 'CRITERION_SET_MISMATCH' }];
+    if (path.endsWith('/materials')) return route.fulfill({ json: {
+      metadata: { title: '阅读', candidate_name: '考生', kind: 'text' },
+      revision: complete ? 'second' : 'first', basis: { content_sha256: 'a'.repeat(64) },
+      questions: [{ id: 'q1', title: '行为', body: '解释 `lookup("  a  ")` 的结果' }], answers: { q1: '先读取' }, files: [],
+      rubric: [{ key: 'q1.m1', group: 'answers', maximum: 10, label: '步骤', answer_id: 'q1' }],
+      exam: reviewing,
+      components: { answers: complete ? {
+        status: 'suggested', attempts: [...attempts, { failure: null }],
+        suggestion: { marks: [{ key: 'q1.m1', score: 8, reason: '说明了读取顺序', quote: '先读取' }] },
+      } : { status: 'retryable', attempts } },
+    } });
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto('/admin/r2/four/submission_edit');
+  const score = page.getByRole('spinbutton');
+  const reason = page.getByLabel('评定依据及调整原因');
+  await expect(page.getByRole('heading', { name: '评分依据' })).toBeVisible();
+  expect(await page.locator('.reference-markdown code').first().innerText()).toBe('lookup("  a  ")');
+  await score.fill('7');
+  await reason.fill('保留我的复核意见');
+  await expect(page.getByRole('button', { name: '刷新评分' })).toBeVisible();
+  complete = true;
+  await expect(page.getByText('AI 评分建议已生成')).toBeVisible({ timeout: 13000 });
+  await expect(score).toHaveValue('7');
+  await expect(reason).toHaveValue('保留我的复核意见');
+  await expect(page.getByRole('button', { name: '刷新评分' })).toHaveCount(0);
+  await page.getByText('分项建议、理由与引用').click();
+  await expect(page.getByText('说明了读取顺序')).toBeVisible();
+  expect(modelPosts).toBe(0);
+});
+
 test('background grading unlocks explicit save without replacing the process draft', async ({ page }) => {
   let ready = false;
   let draft;

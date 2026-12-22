@@ -17,6 +17,12 @@ class AnswerCriterion(Contract):
     maximum: int = Field(strict=True, ge=1, le=100)
     answer_id: Identifier
     evidence_required: bool = False
+    reference: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=12000,
+        exclude_if=lambda value: value is None,
+    )
 
 
 class PaperRule(Contract):

@@ -103,6 +103,23 @@ function EvidenceView({ phase, frozen, viewKey, visible, filePaths, openFile }: 
         <TestRunRecord data={item.data} at={item.at * 1000} unfinished={Boolean(unfinished)}
           expanded={expanded.has(item.id)} toggleDetails={() => toggleDetails(item.id)} />
       </li>
+      if (themed && item.kind === 'terminal' && typeof item.data.output === 'string') {
+        const output = item.data.output
+        const promptOnly = !item.data.truncated && !output.replace(/bash-\d+(?:\.\d+)*\$/g, '').trim()
+        const time = new Date(item.at * 1000).toLocaleString()
+        const original = <details open={expanded.has(item.id)}><summary onClick={event => {
+          event.preventDefault()
+          toggleDetails(item.id)
+        }}>{promptOnly ? '终端提示符 · ' + time : '原始终端记录'}</summary><EvidenceFields data={item.data} /></details>
+        return <li key={item.id}>
+          {!promptOnly && <>
+            <header><strong>{actorName[item.actor]} · {kindName[item.kind]}</strong><time>{time}</time></header>
+            <div className="evidence-summary"><pre>{output.trim()}</pre></div>
+            {item.data.truncated === true && <p className="r2-unfinished">仅保留部分终端回显</p>}
+          </>}
+          {original}
+        </li>
+      }
       const showSummary = themed && (item.kind === 'edit' || item.kind === 'test_run')
       const path = item.data.path
       const fields = Object.fromEntries(Object.entries(item.data).filter(([name]) => name !== 'diff' && (item.kind !== 'message' || name !== 'text')))

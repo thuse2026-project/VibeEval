@@ -165,6 +165,156 @@ class FourStageMarkTests(unittest.TestCase):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 self.evaluate(**override)
 
+    def test_text_keys_cannot_opt_in_to_coding_evidence(self):
+        key = "q1.check"
+        raw = dict(
+            marks=[
+                dict(
+                    key=key,
+                    score=5,
+                    quote="实答",
+                    reason="命中",
+                    evidence=[{"event_id": "invented"}],
+                )
+            ],
+            review_note="",
+        )
+        with self.assertRaisesRegex(ValueError, "UNEXPECTED_EVIDENCE"):
+            validate_text(
+                json.dumps(raw),
+                [dict(key=key, maximum=10, answer_id="q1")],
+                {"q1": "实答"},
+            )
+
+    def test_passage_identity_requires_the_same_sealed_answer(self):
+        from app.grading import answer_passages
+
+        criteria = [dict(key="q1.m1", maximum=4, answer_id="q1")]
+        answers = {"q1": "保留空格。\n `x` 为 1。", "q2": "无关作答"}
+        passages = answer_passages.index(answers)
+
+        def response(key, **extra):
+            raw = dict(
+                marks=[dict(key="q1.m1", score=3, reason="复核", passage=key, **extra)],
+                review_note="",
+            )
+            return validate_text(
+                answer_passages.resolve(json.dumps(raw), criteria, passages),
+                criteria,
+                answers,
+            )
+
+        self.assertEqual(response("q1.002")["marks"][0]["quote"], " `x` 为 1。")
+        for passage in ("q2.001", "q1.999", "伪造回答", "", False, 1):
+            with self.subTest(passage=passage), self.assertRaises(ValueError):
+                response(passage)
+        with self.assertRaises(ValueError):
+            response("q1.001", quote="伪造")
+        answers["q1"] = " "
+        passages = answer_passages.index(answers)
+        with self.assertRaisesRegex(ValueError, "EMPTY_ANSWER"):
+            response("")
+
+    def test_admitted_text_contract_locates_quotes_and_freezes_retries(self):
+        from app.grading import answer_passages
+
+        row = SimpleNamespace(basis={}, components={"answers": {"status": "pending"}})
+        db = MagicMock()
+        db.get.return_value = row
+        db.scalar.return_value = dict(worker=dict(prompt=answer_passages.VERSION))
+        resources = SimpleNamespace(
+            factory=SimpleNamespace(begin=lambda: nullcontext(db))
+        )
+        meta = dict(
+            submission_id="a",
+            definition="r2-custom-paper",
+            question_version_id="old",
+            task_version="auth-version",
+        )
+        loaded = (
+            meta,
+            {},
+            resources,
+            {},
+            [],
+            {"q1": "甲。乙。"},
+            [dict(key="q1.m1", maximum=3, group="answers", answer_id="q1")],
+            None,
+        )
+        data = dict(
+            marks=[dict(key="q1.m1", score=2, reason="依据", passage="q1.002")],
+            review_note="",
+        )
+        client = SimpleNamespace(
+            complete=AsyncMock(
+                side_effect=[
+                    {},
+                    {"choices": [{"message": {"content": json.dumps(data)}}]},
+                ]
+            )
+        )
+        first = propose(loaded, client)
+        self.assertEqual(first["status"], "retryable")
+        self.assertEqual(
+            first["worker_binding"]["prompt_version"], answer_passages.VERSION
+        )
+        db.scalar.return_value = None
+        final = propose(loaded, client)
+        self.assertEqual(final["worker_binding"], first["worker_binding"])
+        self.assertEqual(final["status"], "suggested")
+        self.assertEqual(final["suggestion"]["marks"][0]["quote"], "乙。")
+        self.assertEqual(
+            client.complete.call_args_list[0], client.complete.call_args_list[1]
+        )
+
+    def test_text_prompt_retries_preserve_initial_contract(self):
+        from app.grading import four_worker as worker
+
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                row = SimpleNamespace(
+                    basis={}, components={"answers": {"status": "pending"}}
+                )
+                db = MagicMock()
+                db.get.return_value = row
+                resources = SimpleNamespace(
+                    factory=SimpleNamespace(begin=lambda: nullcontext(db))
+                )
+                meta = {
+                    "submission_id": "trial",
+                    "definition": "r2-four-stage" if legacy else "r2-custom-paper",
+                }
+                loaded = (
+                    meta,
+                    {},
+                    resources,
+                    {},
+                    [],
+                    self.answers,
+                    [dict(**self.criteria[0], group="answers")],
+                    None,
+                )
+                answer = self.evaluate()
+                response = {"choices": [{"message": {"content": json.dumps(answer)}}]}
+                client = SimpleNamespace(complete=AsyncMock(side_effect=[{}, response]))
+                retry = propose(loaded, client)
+                assert retry["status"] == "retryable"
+                original = client.complete.call_args.args[0]
+                assert original["messages"][0]["content"] == (
+                    worker.SYSTEM if legacy else worker.TEXT_SYSTEM
+                )
+                config = json.loads(original["messages"][1]["content"])["output_schema"]
+                mark = config["$defs"]["TextMark" if legacy else "AnswerMark"]
+                assert mark["properties"]["evidence"]["maxItems"] == (
+                    32 if legacy else 0
+                )
+                # Simulate a v2 custom job already in-flight at the upgrade.
+                meta["definition"] = "r2-custom-paper"
+                result = propose(loaded, client)
+                assert result["status"] == "suggested"
+                assert result["worker_binding"] == retry["worker_binding"]
+                assert client.complete.call_args.args[0] == original
+
     def test_interview_with_unverified_citations_never_offers_a_score(self):
         questions = ["q1", "q2"]
         rule = Rubric(

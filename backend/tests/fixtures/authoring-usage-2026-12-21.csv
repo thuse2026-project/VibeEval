@@ -1,0 +1,17 @@
+item,revision,phase,model,effort,input,cache_hit,output,reasoning,network_ms,upstream_currency,upstream_estimate,platform_cny_estimate
+q1,1,plan,deepseek-v4-pro,low,6624,384,3810,3356,53054,CNY,0.0795726,0.08752986
+q1,3,draft,gemini-helium,low,7409,,1709,1220,8596,USD,0.0263241,0.20269557
+q1,3,draft,gemini-helium,low,8513,,664,543,7340,USD,0.01952445,0.150338265
+q1,3,draft,gemini-helium,low,8766,6456,153,33,5957,USD,0.00560637,0.043169049
+q1,3,draft,gemini-helium,low,8843,,4046,1947,19859,USD,0.04797045,0.369372465
+q1,4,review,gemini-helium,low,12108,,2529,2032,11055,USD,0.04084245,0.314486865
+q1,4,discuss,deepseek-flash,none,11772,384,130,,1871,CNY,0.01191568,0.013107248
+q1,5,revise,deepseek-flash,none,7887,384,27,,1357,CNY,0.00761868,0.008380548
+q1,5,revise,deepseek-flash,none,10893,384,459,,2898,CNY,0.01235268,0.013587948
+q1,5,revise,deepseek-flash,none,11425,11264,403,,2825,CNY,0.00199828,0.002198108
+q1,6,review,deepseek-flash,none,11745,384,418,,2242,CNY,0.01304068,0.014344748
+q1,6,review,deepseek-flash,none,12236,12032,419,,2170,CNY,0.00212064,0.002332704
+q1,7,review,deepseek-flash,none,8367,384,179,,2055,CNY,0.00870668,0.009577348
+q1,7,trial,deepseek-flash,none,3039,0,564,,3196,CNY,0.005295,0.0058245
+q1,7,trial,deepseek-flash,none,3037,512,431,,2968,CNY,0.00425924,0.004685164
+q2,1,plan,gemini-helium,medium,6912,,3061,2638,17483,USD,0.03665805,0.282266985

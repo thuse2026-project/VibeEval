@@ -106,7 +106,7 @@
 
 .compose-title .flow-note { display: inline-flex; align-items: center; gap: 4px; }
 .compose-title svg { color: var(--success); }
-.compose-options { gap: 10px; }
+.compose-options { gap: 18px; }
 .compose-options label, .paper-repository { display: flex; gap: 10px; align-items: center; }
 .compose-options label { font-weight: 500; color: var(--muted); }
 .compose-options :is(button,select) { min-height: 38px; }
@@ -123,7 +123,7 @@
 .paper-order > header span { font-variant-numeric: tabular-nums; color: var(--muted); font-size: var(--text-13); }
 .examiner-rooms .paper-repository { padding-block: 12px 16px; font-size: var(--text-14); font-weight: 500; }
 .paper-repository select { flex: 1; }
-.paper-order .order-empty { color: var(--muted); margin: 0; padding: 20px 0; text-align: center; background: var(--panel); }
+.paper-order .order-empty { color: var(--muted); margin: 0; padding: 20px 0; border-top: 1px solid var(--hairline); }
 .paper-order ol { max-height: max(240px, 37vh); overflow-y: auto; overscroll-behavior-y: contain; }
 @media (min-width: 981px) {
   .paper-order ol:has(.chosen-question[open]) { max-height: max(420px,52vh); }

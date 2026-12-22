@@ -7,6 +7,11 @@ export const states: Record<string, string> = {
   invited: '待入场', expired: '已过期', admitted: '已入场', in_progress: '考试中', completed: '已完成',
 };
 
+export const gradeFilters: Record<string, string> = {
+  needs_review: '待复核', awaiting_grade: '待评定', awaiting_publish: '待发布', published: '已发布',
+};
+export const roomFilters = { ...states, ...gradeFilters };
+
 export const time = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-CN');
 const localDate = new Intl.DateTimeFormat('sv-SE', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
@@ -52,7 +57,7 @@ export function readRoomView(user: string): RoomView {
   try {
     const v = JSON.parse(sessionStorage.getItem(viewKey(user)) ?? 'null');
     if (v && typeof v.query === 'string' && v.query.length <= 80 &&
-        (v.filter === '' || Object.hasOwn(states, v.filter)) &&
+        (v.filter === '' || Object.hasOwn(roomFilters, v.filter)) &&
         Number.isSafeInteger(v.shown) && v.shown >= 0) return v;
   } catch { /* Filters are optional when storage is disabled. */ }
   return { query: '', filter: '', shown: 0 };

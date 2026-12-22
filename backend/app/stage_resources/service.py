@@ -695,13 +695,18 @@ class StageResources:
 
     def run_test(self, session_id, phase_id, command):
         with self.guard(session_id, phase_id, "use_terminal") as (_, state, _, view):
-            if (
-                getattr(state.stage.definition, "public_test_profile", None)
-                == "datasette_unittest_v1"
+            if getattr(state.stage.definition, "public_test_profile", None) in (
+                "datasette_unittest_v1",
+                "python_calls_v1",
             ):
                 if command is not None:
                     raise FlowError("TEST_COMMAND_FIXED", 422)
-                command = 'python -m unittest discover -s tests -p "test_*.py" -v'
+                filename = (
+                    "test_public.py"
+                    if state.stage.definition.public_test_profile == "python_calls_v1"
+                    else "test_*.py"
+                )
+                command = f'python -m unittest discover -s tests -p "{filename}" -v'
         if (
             not isinstance(command, str)
             or not command.strip()

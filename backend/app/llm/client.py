@@ -99,9 +99,27 @@ def context_limit(error):
     )
 
 
-def error_receipt(error, payload):
+def error_receipt(error, payload, expected_model=None):
     raw = payload.get("usage") if isinstance(payload, dict) else None
     if isinstance(raw, dict):
+        # Do not retain a provider-supplied identifier on an exception.
+        if expected_model:
+            error.model_mismatch = payload.get("model") != expected_model
+        # Keep the existing flat agent receipt stable. The isolated grader can
+        # also use nested cache and reasoning counts on HTTP error responses.
+        details = {}
+        for field, inner in (
+            ("prompt_tokens_details", "cached_tokens"),
+            ("completion_tokens_details", "reasoning_tokens"),
+        ):
+            info = raw.get(field)
+            if (
+                isinstance(info, dict)
+                and type(info.get(inner)) is int
+                and info[inner] >= 0
+            ):
+                details[field] = {inner: info[inner]}
+        error.usage_details = details or None
         keys = ("prompt_tokens", "completion_tokens", "total_tokens")
         values = {key: raw.get(key) for key in keys}
         for key in ("prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
@@ -149,6 +167,7 @@ class LLMClient:
             raise LLMError(
                 502, "暂时无法连接模型服务，请检查网络和 API 地址", uncertain=True
             ) from None
+        expected_model = (body or {}).get("model")
         if not response.is_success:
             try:
                 failure_payload = response.json()
@@ -161,9 +180,13 @@ class LLMClient:
                     else {}
                 )
                 if context_limit(error):
-                    raise error_receipt(ContextLimitError(), failure_payload)
+                    raise error_receipt(
+                        ContextLimitError(), failure_payload, expected_model
+                    )
             # Never expose provider bodies, URLs, headers or credentials to callers.
-            raise error_receipt(upstream_error(response.status_code), failure_payload)
+            raise error_receipt(
+                upstream_error(response.status_code), failure_payload, expected_model
+            )
         try:
             payload = response.json()
         except ValueError:
@@ -175,10 +198,12 @@ class LLMClient:
         if "error" in payload:
             error = payload["error"]
             if context_limit(error):
-                raise error_receipt(ContextLimitError(), payload)
+                raise error_receipt(ContextLimitError(), payload, expected_model)
             code = error.get("code") if isinstance(error, dict) else None
             raise error_receipt(
-                upstream_error(code if isinstance(code, int) else 502), payload
+                upstream_error(code if isinstance(code, int) else 502),
+                payload,
+                expected_model,
             )
         return payload
 

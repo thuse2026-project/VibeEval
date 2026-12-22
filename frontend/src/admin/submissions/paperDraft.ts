@@ -23,6 +23,17 @@ const draftKey = (account: string, id: string) => `vibeeval:paper:${encodeURICom
 
 const recentKey = (account: string) => 'vibeeval:last-paper:' + encodeURIComponent(account);
 
+export function startDraft(account: string, custom: boolean, templateVersion?: string, seed?: { question: Question; scope: Scope }) {
+  if (seed && (!custom || seed.question.import_status !== 'ready')) throw new Error('请先核对当前版本的组卷状态。');
+  const id = crypto.randomUUID();
+  saveDraft(account, id, {
+    name: '', expiry: '', requestKey: crypto.randomUUID(), fixed: !custom, templateVersion,
+    selection: { items: seed ? [seed.question] : [], sameRepository: null },
+    ...(seed && { scope: seed.scope }),
+  });
+  return composeUrl(id, seed?.scope ?? 'public');
+}
+
 export function recentDraft(account: string) {
   try {
     const id = sessionStorage.getItem(recentKey(account));
@@ -118,7 +129,9 @@ export function composeUrl(draft: string, scope: Scope) {
 }
 
 export function authoringUrl(returnTo: string, version?: string) {
-  const path = import.meta.env.VITE_QUESTION_AUTHORING_PATH;
+  // Local and container builds share the built-in route. An explicit
+  // empty value still disables this shortcut for split deployments.
+  const path = import.meta.env.VITE_QUESTION_AUTHORING_PATH ?? '/admin/r2/authoring';
   if (!path?.startsWith('/') || path.startsWith('//')) return null;
   try {
     const url = new URL(path, window.location.origin);
