@@ -1,5 +1,5 @@
 import { WorkspaceIcon } from './WorkspaceIcon'
-import { useId, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useId, useState, type CSSProperties, type ReactNode } from 'react'
 import { CandidateThemeContext, fontSizes, palettes, useCandidateTheme, type CandidateFontSize, type CandidateTheme } from '../candidateTheme'
 
 const storageKey = 'vibeeval.candidate.appearance'
@@ -12,9 +12,20 @@ function storedOption<T extends string>(key: string, options: Record<T, unknown>
   } catch { /* Use the default when preferences cannot be read. */ }
   return fallback
 }
-export function CandidateAppearance({children}: {children: ReactNode}) {
+export function CandidateAppearance({ children, legacyWorkspace = false }: { children: ReactNode; legacyWorkspace?: boolean }) {
   const [theme, setTheme] = useState(() => storedOption<CandidateTheme>(storageKey, palettes, 'cool'))
   const [fontSize, setFontSize] = useState(() => storedOption<CandidateFontSize>(sizeKey, fontSizes, 'standard'))
+  useEffect(() => {
+    document.documentElement.style.colorScheme = theme === 'graphite' ? 'dark' : 'light'
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+    if (meta) meta.content = palettes[theme].surface
+    const sync = (event: StorageEvent) => {
+      if (event.key === storageKey || event.key === null) setTheme(storedOption(storageKey, palettes, 'cool'))
+      if (event.key === sizeKey || event.key === null) setFontSize(storedOption(sizeKey, fontSizes, 'standard'))
+    }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [theme])
   function selectFontSize(value: CandidateFontSize) {
     setFontSize(value)
     try { localStorage.setItem(sizeKey, value) } catch { /* Keep the session preference. */ }
@@ -26,8 +37,8 @@ export function CandidateAppearance({children}: {children: ReactNode}) {
   const palette = palettes[theme]
   const style = { '--surface': palette.surface, '--ink': palette.ink, '--muted': palette.muted,
     '--accent': palette.accent, '--selection': palette.selection, '--font-adjust': fontSizes[fontSize].offset + 'px' } as CSSProperties
-  return <CandidateThemeContext.Provider value={{ theme, select, fontSize, selectFontSize }}>
-    <div data-candidate-theme={theme} style={style}>{children}</div>
+  return <CandidateThemeContext.Provider value={{ theme, select, fontSize, selectFontSize, legacyWorkspace }}>
+    <div data-candidate-theme={theme} data-legacy-workspace={legacyWorkspace || undefined} style={style}>{children}</div>
   </CandidateThemeContext.Provider>
 }
 

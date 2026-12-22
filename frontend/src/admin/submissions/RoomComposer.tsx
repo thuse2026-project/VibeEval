@@ -20,7 +20,7 @@ export default function RoomComposer({ account, id, draft, scope, initialMeta, o
   const template = meta?.current_template;
   const outdated = fixed && template && form.templateVersion && form.templateVersion !== template.version;
   const available = !outdated && (fixed ? template?.can_create : meta?.can_create_paper);
-  const author = authoringUrl(composeUrl(id, 'mine'));
+  const author = authoringUrl(pendingCreation ? bankUrl('mine', null) : composeUrl(id, 'mine'));
   const ready = (!!available || !!pendingCreation) && (fixed || canCreatePaper(selection));
 
   useEffect(() => {
@@ -56,8 +56,8 @@ export default function RoomComposer({ account, id, draft, scope, initialMeta, o
   function changeScope(value: Scope) {
     // A different catalogue does not change the idempotent creation request.
     const next = { ...form, scope: value };
+    if (!persist(next)) return;
     setForm(next);
-    persist(next);
     onNavigate(composeUrl(id, value), true);
   }
 
@@ -73,8 +73,8 @@ export default function RoomComposer({ account, id, draft, scope, initialMeta, o
     // A reload can happen after the server commits but before the response arrives.
     // Preserve the original version and key so the server can return that room even after expiry.
     const attempt = { ...form, pendingCreation: true, templateVersion: form.templateVersion ?? template?.version };
+    if (!persist(attempt)) return;
     setForm(attempt);
-    persist(attempt);
     setBusy(true);
     setError('');
     try {
@@ -103,13 +103,14 @@ export default function RoomComposer({ account, id, draft, scope, initialMeta, o
   const admission = <>
     <section className="admission-settings" id="admission">
       <h2>入场设置</h2>
+      <p className="flow-note">房间归属当前考官 {account}。</p>
       <div className="admission-fields">
         <label>考生姓名<input required maxLength={80} autoComplete="off" placeholder="填写姓名" value={name}
           onChange={e => change({ name: e.target.value })} /></label>
         <label>入场截止（本地时间）<input required type="datetime-local" value={expiry}
           onChange={e => change({ expiry: e.target.value })} /></label>
       </div>
-      <p className="flow-note">截止时间仅限首次入场，考试时长另计。</p>
+      <p className="flow-note">请在截止前入场并开始考试。已开始的考试按各阶段时限自动收卷。</p>
     </section>
     {!meta && !error && <p role="status">正在核对建房设置…</p>}
     {meta && !available && !pendingCreation && (outdated
@@ -136,7 +137,7 @@ export default function RoomComposer({ account, id, draft, scope, initialMeta, o
       if (!busy && persist(form)) onNavigate(roomsPath);
     }}>← 考试房间</a>
     <header className="examiner-heading">
-      <div className="compose-title"><h1>{fixed ? '创建房间' : '自选组卷'}</h1>
+      <div className="compose-title"><h1>创建房间</h1>
         {!storageError && (name || expiry || selection.items.length > 0) && <span className="flow-note"><WorkspaceIcon name="check" />草稿已保存到本页</span>}
       </div>
       <div className="compose-options">

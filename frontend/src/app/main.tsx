@@ -1,21 +1,22 @@
-import { lazy, Suspense, StrictMode, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import Login from '../admin/login/Login';
+import Welcome from './Welcome';
 import Entry from '../candidate/entry/Entry';
 import Overview from '../admin/submissions/Overview';
 import Detail from '../admin/submissions/Detail';
 import StageReview from '../admin/submissions/StageReview';
-import ExaminerHome, { ExaminerNav } from '../admin/submissions/ExaminerHome';
+import { ExaminerHome, ExaminerNav } from '../admin/submissions/ExaminerHome';
 import ExaminerRooms from '../admin/submissions/ExaminerRooms';
 import QuestionBank from '../admin/submissions/QuestionBank';
 import QuestionAuthoring from '../admin/submissions/QuestionAuthoring';
 import type { ReviewDraft } from '../admin/submissions/reviewModel';
 import { bankPath, clearFilters } from '../admin/submissions/paperDraft';
 import { saveRoomView } from '../admin/submissions/roomModel';
+import { api, ApiError, setActiveExaminer, type Examiner } from '../shared/api';
 import { clearStudioInputs } from '../admin/submissions/studioInput';
-import { api, ApiError, type Examiner } from '../shared/api';
 import './style.css';
-import { CandidateAppearance } from '../shared/components/CandidateAppearance';
+import { AppearanceSettings, CandidateAppearance } from '../shared/components/CandidateAppearance';
 import { CandidateFrame } from '../shared/components/CandidateFrame';
 import '../candidate/entry/candidateFlow.css';
 import '../admin/examiner.css';
@@ -27,6 +28,10 @@ const FourStageReview = lazy(() => import('../admin/submissions/FourStageReview'
 
 function App() {
   const [user, setUser] = useState<Examiner | null>(null);
+  useLayoutEffect(() => {
+    setActiveExaminer(user?.username);
+    return () => setActiveExaminer();
+  }, [user?.username]);
   const [loading, setLoading] = useState(true);
   const [connectionError, setConnectionError] = useState('');
   const [notice, setNotice] = useState('');
@@ -74,7 +79,8 @@ function App() {
   const authoringTask = pathname.match(/^\/admin\/r2\/authoring\/(author_[a-f0-9]{32})$/)?.[1] ?? null;
   const studioId = pathname.match(/^\/admin\/r2\/authoring\/(author_[a-f0-9]{32})\/studio$/)?.[1] ?? null;
   const authoringAdmin = pathname === '/admin/r2/authoring' || authoringTask !== null || studioId !== null;
-  const roomAdmin = (!roomHome && pathname === '/admin/r2') || pathname === '/admin/r2/rooms' || roomId !== null;
+  const home = roomHome || (pathname === '/admin/r2' && !new URLSearchParams(search).has('draft'));
+  const roomAdmin = pathname === '/admin/r2' || pathname === '/admin/r2/rooms' || roomId !== null;
   const stagedId = pathname.match(/^\/admin\/r2\/submissions\/([^/]+)$/)?.[1] ?? null;
   const submissionsAdmin = pathname === '/admin/r2/submissions' || stagedId !== null;
   const source = new URLSearchParams(search).get('source') === 'demo' ? 'demo' : 'live';
@@ -105,10 +111,11 @@ function App() {
   useEffect(() => {
     let title = '管理首页';
     if (!user) title = '考官登录';
-    else if (roomHome) title = '考官首页';
+    else if (home) title = '考官工作台';
+    else if (roomAdmin && !roomId && new URLSearchParams(search).get('view') === 'review') title = '阅卷';
     else if (roomAdmin) title = roomId ? '考试结果' : new URLSearchParams(search).has('draft') ? '创建房间' : '考试房间';
     else if (bankAdmin) title = '题库';
-    else if (authoringAdmin) title = authoringTask ? '出题任务' : '命题工作台';
+    else if (authoringAdmin) title = studioId ? '在线命题' : authoringTask ? '出题任务' : '命题工作台';
     else if (fourId) title = '阅卷工作台';
     else if (stagedId || detailId) title = '答卷详情';
     else if (submissionsAdmin) title = '历史答卷与评分';
@@ -117,7 +124,7 @@ function App() {
     if (loading || connectionError || detailId || stagedAdmin) return;
     if (user && pathname === '/admin/login') navigate(search ? `/admin${search}` : '/admin/r2', true);
     else if (!user && pathname !== '/admin/login') navigate(`/admin/login${search}`, true);
-  }, [user, loading, connectionError, detailId, stagedAdmin, bankAdmin, roomHome, roomAdmin, roomId, fourId, stagedId, submissionsAdmin, authoringAdmin, authoringTask, pathname, search, navigate]);
+  }, [user, loading, connectionError, detailId, stagedAdmin, home, bankAdmin, roomAdmin, roomId, fourId, stagedId, submissionsAdmin, authoringAdmin, authoringTask, studioId, pathname, search, navigate]);
 
   useEffect(() => {
     if (!user) return;
@@ -148,6 +155,7 @@ function App() {
       await api('logout', {});
       if (user) {
         saveRoomView(user.username, null);
+        saveRoomView(user.username, null, true);
         clearFilters(user.username);
         clearStudioInputs(user.username);
       }
@@ -155,15 +163,17 @@ function App() {
       clearInterrupted();
       setNotice('已安全退出登录。'); navigate(stagedAdmin ? '/admin/r2' : '/admin/login', true);
     }
-    catch (error) { setLogoutError((error as Error).message); }
+    catch (error) {
+      if (error instanceof ApiError && error.status === 401) expireSession();
+      else setLogoutError((error as Error).message);
+    }
     finally { setLoggingOut(false); }
   }
 
   const content = loading ? <div className="status-panel" role="status">正在确认登录状态…</div>
         : connectionError ? <div className="status-panel"><h1>暂时无法连接服务</h1><p role="alert">{connectionError}</p><button className="primary" onClick={() => void checkSession()}>重新连接</button></div>
         : user ? stagedAdmin
-          ? roomHome
-            ? <ExaminerHome key={user.username} name={user.name} account={user.username} onNavigate={navigate} onExpired={expireSession} />
+          ? home ? <ExaminerHome key={user.username} account={user.username} onExpired={expireSession} />
             : studioId
             ? <Suspense fallback={<p className="examiner-frame-alert" role="status">正在加载在线命题…</p>}>
               <AuthoringStudio key={[user.username, studioId, search].join(':')} taskId={studioId} search={search}
@@ -185,7 +195,7 @@ function App() {
             : <section className="examiner-rooms unknown-page">
               <h1>页面不存在</h1>
               <p>请检查链接，或从考试房间重新进入。</p>
-              <a href="/admin/r2/rooms">← 返回考官工作台</a>
+              <a href="/admin/r2">← 返回考官工作台</a>
             </section>
           : detailId
           ? <Detail key={`${source}:${detailId}`} submissionId={detailId} source={source} search={search}
@@ -200,28 +210,31 @@ function App() {
 
   if (stagedAdmin || !user) return <CandidateFrame
     entryHref="/admin/r2" label={fourId && user ? '阅卷工作台' : '考官工作台'} homeLabel="考官工作台"
-    className={`examiner-frame ${user ? (fourId ? 'examiner-workspace-frame' : 'examiner-list-frame') : 'examiner-auth-frame'}`}
-    navigation={user && <ExaminerNav current={roomHome ? 'home' : bankAdmin ? 'bank' : authoringAdmin ? 'authoring' : 'rooms'} />}
+    className={`examiner-frame ${user && stagedAdmin && !authoringAdmin ? 'examiner-studio-frame ' : ''}${user ? (fourId ? 'examiner-workspace-frame' : 'examiner-list-frame') : 'examiner-auth-frame'}`}
     actions={user && <div className="examiner-account"><span>{user.name}</span>
       <button type="button" onClick={() => void logout()} disabled={loggingOut}>{loggingOut ? '正在退出…' : '退出'}</button></div>}
   >
     {logoutError && <p className="flow-error examiner-frame-alert" role="alert">{logoutError}</p>}
+    {user && stagedAdmin && !home && !fourId && <ExaminerNav account={user.username} path={pathname} search={search} />}
     {content}
   </CandidateFrame>;
 
   return <div className="shell">
-    <header className="topbar"><a className="brand" href="/admin?source=live">VibeEval<span className="brand-separator">/</span><span className="brand-context">考核管理</span></a><a className="r2-review-entry" href="/admin/r2">返回考官工作台</a></header>
+    <header className="topbar"><a className="brand" href="/admin?source=live">VibeEval<span className="brand-separator">/</span><span className="brand-context">考核管理</span></a><a className="r2-review-entry" href="/admin/r2">返回考官工作台</a><AppearanceSettings /></header>
     <main className="dashboard-main">{content}</main>
     <footer>VibeEval · 考官管理端</footer>
   </div>;
 }
 
+const welcome = window.location.pathname === '/' && !new URLSearchParams(window.location.search).has('mode');
 const candidateEntry = window.location.pathname === '/' || window.location.pathname === '/entry' || window.location.pathname === '/entry/';
 const workspace = window.location.pathname === '/workspace' || window.location.pathname === '/workspace/';
 const multiStage = window.location.pathname === '/r2-workspace';
 const loadingWorkspace = <p role="status">正在加载工作台…</p>;
 createRoot(document.getElementById('root')!).render(
-  candidateEntry || multiStage ? <CandidateAppearance>
-    {candidateEntry ? <Entry /> : <Suspense fallback={<CandidateFrame>{loadingWorkspace}</CandidateFrame>}><MultiStage /></Suspense>}
-  </CandidateAppearance> : workspace ? <Suspense fallback={loadingWorkspace}><CandidateWorkspace /></Suspense> : <StrictMode><CandidateAppearance><App /></CandidateAppearance></StrictMode>
+  <CandidateAppearance legacyWorkspace={workspace}>
+    {welcome ? <Welcome /> : candidateEntry ? <Entry /> : multiStage
+      ? <Suspense fallback={<CandidateFrame>{loadingWorkspace}</CandidateFrame>}><MultiStage /></Suspense>
+      : workspace ? <Suspense fallback={loadingWorkspace}><CandidateWorkspace /></Suspense> : <StrictMode><App /></StrictMode>}
+  </CandidateAppearance>
 );

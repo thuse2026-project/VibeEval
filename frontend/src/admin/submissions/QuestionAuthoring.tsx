@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, ApiError } from '../../shared/api';
+import { api, ApiError, examinerHeaders } from '../../shared/api';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { composeUrl, bankUrl, roomsPath } from './paperDraft';
 import { bindingMessage, questionKinds as kinds, questionStatuses, versionHints } from './questionLabels';
@@ -37,7 +37,7 @@ async function transfer(path: string, file?: Blob) {
     return await fetch(`${base}/${authoring}/${path}`, {
       method: file ? 'POST' : 'GET',
       credentials: 'same-origin', cache: 'no-store',
-      headers: { 'X-VibeEval-Request': '1', ...(file && { 'Content-Type': 'application/zip' }) },
+      headers: { ...examinerHeaders(), 'X-VibeEval-Request': '1', ...(file && { 'Content-Type': 'application/zip' }) },
       body: file,
       signal: AbortSignal.timeout(15000),
     });
@@ -173,7 +173,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
     }
     const label = importNotice(result, source);
     if (result.binding_status === 'failed') setError(label + '，资源绑定失败。请核对导入记录。');
-    else setNotice(label + (result.selectable ? '，可以组卷。' : '，待绑定资源。'));
+    else setNotice(label + (result.selectable ? '，可以组卷。' : '，请查看校验结果。'));
     if (uploadInput.current) uploadInput.current.value = '';
     setFileName('');
   }
@@ -288,6 +288,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
       </div>
       : <p role="status">正在读取…</p>)}
     {!taskId && home && <>
+      <p className="desk-guide">新建任务后，将任务说明交给出题 Agent。上传生成的 ZIP 后，题目自动存入我的题库，通过校验即可组卷。</p>
       <div className="ink-tabs" role="group" aria-label="命题记录">
         <button aria-pressed={homeView === 'tasks'} onClick={() => onNavigate(page + returnQuery)}>出题任务 <small>{home.tasks.length}</small></button>
         <button aria-pressed={homeView === 'questions'} onClick={() => onNavigate(page + importsQuery)}>入库记录 <small>{home.questions.length}</small></button>
@@ -380,7 +381,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
             {item.selectable && item.question_version_id
               ? <a className="import-locate" href={locate(item.question_version_id)}
                 aria-label={(fromPaper ? '在组卷中查看 ' : '在题库中查看 ') + [item.title, hintFor(item)].filter(Boolean).join(' · ')}>
-                <strong>{item.title || item.item_key}</strong><WorkspaceIcon name="forward" />
+                <strong>{item.title || item.item_key}</strong> · {fromPaper ? '返回选题' : '查看题目'}<WorkspaceIcon name="forward" />
               </a> : <strong>{item.title || item.item_key}</strong>}
             <span className="import-state" data-status={item.status === 'failed' ? 'failed' : item.selectable ? 'ready' : item.binding_status ?? 'pending'}>
               {item.status === 'imported' && '已入库 · '}{importLabel(item)}

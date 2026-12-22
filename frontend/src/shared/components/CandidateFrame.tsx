@@ -1,3 +1,4 @@
+import { BrandIcon } from './BrandIcon'
 import type { ReactNode } from 'react'
 import { AppearanceSettings } from './CandidateAppearance'
 
@@ -6,7 +7,7 @@ export function CandidateFrame({ children, entryHref = '/entry?mode=r2', label =
 }) {
   return <div className={className ? `candidate-frame ${className}` : 'candidate-frame'}>
     <header className="candidate-frame-bar">
-      <a href={entryHref} aria-label={`VibeEval ${homeLabel}`}><i aria-hidden="true">&lt;/&gt;</i>VibeEval</a>
+      <a href={entryHref} aria-label={`VibeEval ${homeLabel}`}><BrandIcon />VibeEval</a>
       <span>{label}</span>
       {navigation}
       <AppearanceSettings />

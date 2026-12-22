@@ -6,6 +6,7 @@ import secrets
 import time
 from collections import defaultdict
 from dataclasses import dataclass
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -52,6 +53,12 @@ def token_key(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def check_displayed_account(request: Request, session: Session) -> None:
+    expected = request.headers.get("X-VibeEval-Examiner")
+    if expected is not None and unquote(expected) != session.username:
+        raise HTTPException(401, "登录账号已切换，请使用原考官账号重新登录")
+
+
 def current_session(request: Request, auth: AuthState = Depends(state)) -> Session:
     token = request.cookies.get(COOKIE_NAME, "")
     key = token_key(token)
@@ -59,6 +66,7 @@ def current_session(request: Request, auth: AuthState = Depends(state)) -> Sessi
     if session is None or session.expires_at <= time.time():
         auth.sessions.pop(key, None)
         raise HTTPException(401, "尚未登录或登录已过期，请重新登录")
+    check_displayed_account(request, session)
     return session
 
 
@@ -135,5 +143,8 @@ def me(session: Session = Depends(current_session), auth: AuthState = Depends(st
 
 @router.post("/logout", status_code=204, dependencies=[Depends(require_browser_header)])
 def logout(request: Request, response: Response, auth: AuthState = Depends(state)):
-    auth.sessions.pop(token_key(request.cookies.get(COOKIE_NAME, "")), None)
+    key = token_key(request.cookies.get(COOKIE_NAME, ""))
+    if session := auth.sessions.get(key):
+        check_displayed_account(request, session)
+    auth.sessions.pop(key, None)
     response.delete_cookie(COOKIE_NAME, path="/api/v1/admin", samesite="strict")

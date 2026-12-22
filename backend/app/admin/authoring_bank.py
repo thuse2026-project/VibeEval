@@ -1,6 +1,7 @@
 """Expose the public catalogue and each examiner’s private imports."""
 
 import json
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -10,11 +11,18 @@ from sqlalchemy import select
 
 from app.admin import authoring
 from app.admin.authoring_package import VERSION_PREFIX, question_version_id
+from app.admin.paper_binding import (
+    DATASETTE_STAGES,
+    PaperBindingError,
+    bind_release,
+    resolve_bound_versions,
+)
 from app.admin.papers import check_archived_resources
 from app.admin.router import current_session
 from app.core.security import require_browser_header
 from app.db.models import AuthoringItem, AuthoringTask, PaperVersionBinding
 from app.exam_flow.types import PublicQuestion, digest
+from app.grading.four_rules import PROCESS
 
 router = APIRouter(
     prefix="/api/v1/admin/r2/questions",
@@ -52,7 +60,7 @@ def _catalogue_rows(db, query):
 
 
 class FixedPaperCatalogue:
-    """Advertise existing fixed-paper questions while their custom bindings are pending."""
+    """Expose only explicitly published or verified fixed-paper versions."""
 
     @classmethod
     def from_exam(cls, definition, specs):
@@ -101,16 +109,74 @@ class FixedPaperCatalogue:
                     "repository_id": repository.lower(),
                     "repository_name": repository,
                     "source_commit": revision or stage.task_version,
-                    "import_status": "validating",
+                    "import_status": "fixed_only",
+                    "message": "可使用原固定卷。单题尚未归档。",
                 }
             )
-        self.versions = {item["question_version_id"] for item in self.items}
+        self.public_versions = json.loads(
+            os.getenv("VIBEEVAL_PUBLIC_PAPER_VERSIONS", "{}")
+        )
 
-    def list_versions(self, _db, _examiner, scope):
-        return self.items if scope == "public" else []
+    def bind_published_code(self, app):
+        for item in self.items:
+            key = item["question_id"]
+            if key in self.public_versions or key not in DATASETTE_STAGES.values():
+                continue
+            try:
+                with app.state.entry.factory.begin() as db:
+                    stage = bind_release(db, app, item["kind"])
+                self.public_versions[key] = stage.question_version_id
+            except PaperBindingError as error:
+                item["message"] = f"题目资源绑定未完成（{error.code} · {error.field}）"
+                item["import_status"] = "failed" if error.failed else "validating"
+            except (ValueError, KeyError, TypeError):
+                item.update(
+                    import_status="failed",
+                    message="发布题面与评分规则不匹配，请核对版本。",
+                )
 
-    def resolve_versions(self, _db, _examiner, versions):
-        return {version: None for version in versions if version in self.versions}
+    def _bound(self, db, keys):
+        ids = {self.public_versions[key] for key in keys if key in self.public_versions}
+        return resolve_bound_versions(db, ids) if ids else {}
+
+    def list_versions(self, db, _examiner, scope):
+        if scope != "public":
+            return []
+        bound = self._bound(db, (item["question_id"] for item in self.items))
+        result = []
+        for item in self.items:
+            stage = bound.get(self.public_versions.get(item["question_id"]))
+            if stage is not None and stage.key == item["question_id"]:
+                item = {
+                    **item,
+                    "question_version_id": stage.question_version_id,
+                    "repository_id": stage.repository_id,
+                    "source_commit": stage.source_commit,
+                    "title": stage.title,
+                    "import_status": "ready",
+                }
+                item.pop("message", None)
+            elif item["question_id"] in self.public_versions:
+                item = {
+                    **item,
+                    "import_status": "failed",
+                    "message": authoring.ARCHIVE_WARNING,
+                }
+            result.append(item)
+        return result
+
+    def resolve_versions(self, db, _examiner, versions):
+        bound = self._bound(db, (item["question_id"] for item in self.items))
+        result = {
+            item["question_version_id"]: None
+            for item in self.items
+            if item["question_version_id"] in versions
+        }
+        for key, version in self.public_versions.items():
+            stage = bound.get(version)
+            if version in versions and stage is not None and stage.key == key:
+                result[version] = stage
+        return result
 
 
 class ImportedQuestionBank:
@@ -118,9 +184,7 @@ class ImportedQuestionBank:
         self.base = base
 
     def resolve_versions(self, db, examiner, versions):
-        ordinary = [
-            version for version in versions if not version.startswith(VERSION_PREFIX)
-        ]
+        ordinary = [version for version in versions]
         result = (
             dict(self.base.resolve_versions(db, examiner, ordinary))
             if ordinary and self.base
@@ -138,7 +202,8 @@ class ImportedQuestionBank:
             stages = authoring.bound_stages(db, rows)
             for item in rows:
                 version = question_version_id(item.content_sha256)
-                result[version] = stages.get(version)
+                if version not in result:
+                    result[version] = stages.get(version)
         return result
 
     def list_versions(self, db, examiner, scope, status, resources=None):
@@ -150,13 +215,16 @@ class ImportedQuestionBank:
             return items
         known = {item["question_version_id"] for item in items}
         rows = _catalogue_rows(db, _owned_imports(examiner))
-        stages = authoring.ready_stages(db, rows, resources)
+        stages = authoring.bound_stages(db, rows)
+        issues = authoring.resource_issues(db, resources, stages) if resources else {}
         for item in rows:
             version = question_version_id(item.content_sha256)
             stage = stages.get(version)
             if not version or version in known:
                 continue
             summary = _private_summary(item, stage)
+            if issue := issues.get(version):
+                summary.update(import_status=issue[0], message=issue[1])
             if not status or status == summary["import_status"]:
                 known.add(version)
                 items.append(summary)
@@ -164,6 +232,15 @@ class ImportedQuestionBank:
 
     def visible_detail(self, db, examiner, key, version):
         # Do not treat knowledge of a private version hash as permission.
+        if version.startswith(VERSION_PREFIX) and self.base:
+            for item in self.base.list_versions(db, examiner, "public"):
+                if (
+                    item["question_id"] == key
+                    and item["question_version_id"] == version
+                ):
+                    return item, self.base.resolve_versions(db, examiner, [version])[
+                        version
+                    ]
         if version.startswith(VERSION_PREFIX):
             matches = _catalogue_rows(
                 db,
@@ -209,6 +286,7 @@ SUMMARY_FIELDS = (
     "repository_name",
     "source_commit",
     "import_status",
+    "message",
 )
 
 
@@ -229,6 +307,15 @@ def _private_summary(item, stage):
         "source_commit": stage.source_commit if stage else item.source_version,
         "import_status": status,
         "scope": "mine",
+        **(
+            {
+                "message": item.message
+                if item.binding_status != "ready"
+                else authoring.ARCHIVE_WARNING
+            }
+            if not stage
+            else {}
+        ),
     }
 
 
@@ -236,17 +323,36 @@ def _private_summary(item, stage):
 def questions(
     scope: Literal["public", "mine"],
     request: Request,
-    import_status: Literal["ready", "validating", "failed"] | None = None,
+    import_status: Literal["ready", "fixed_only", "validating", "failed"] | None = None,
     examiner=Depends(current_session),
 ):
+    bank = request.app.state.imported_question_bank
+    if (
+        scope == "public"
+        and isinstance(bank.base, FixedPaperCatalogue)
+        and os.getenv("VIBEEVAL_R2_RELEASE")
+    ):
+        bank.base.bind_published_code(request.app)
     with authoring.factory(request)() as db:
-        items = request.app.state.imported_question_bank.list_versions(
-            db,
-            examiner.username,
-            scope,
-            import_status,
-            request.app.state.stage_resources,
+        items = bank.list_versions(db, examiner.username, scope, None)
+        versions = [
+            item["question_version_id"]
+            for item in items
+            if item["import_status"] == "ready"
+        ]
+        stages = (
+            bank.resolve_versions(db, examiner.username, versions) if versions else {}
         )
+        issues = authoring.resource_issues(
+            db, request.app.state.stage_resources, {v: stages.get(v) for v in versions}
+        )
+        for item in items:
+            if item["import_status"] != "ready":
+                continue
+            if issue := issues.get(item["question_version_id"]):
+                item.update(import_status=issue[0], message=issue[1])
+        if import_status:
+            items = [item for item in items if item["import_status"] == import_status]
         return authoring.response({"items": items})
 
 
@@ -285,6 +391,17 @@ def question_detail(
             binding = db.get(PaperVersionBinding, question_version_id)
             if binding is None or not isinstance(binding.questions, dict):
                 raise HTTPException(409, "本题公开材料暂不可读")
+            # Only public workspace paths and point totals belong in the preview.
+            code = bool(binding.marking.get("objective_sha256"))
+            answers = sum(c["maximum"] for c in binding.marking["criteria"])
+            process = sum(points for _, points, _ in PROCESS) if code else 0
+            result["resources"] = {
+                "files": len(binding.spec["files"]),
+                "writable": binding.spec.get("writable", []),
+                "answers": answers,
+                "process": process,
+                "objective": 100 - answers - process if code else 0,
+            }
             prompts = binding.questions.get(stage.phases[0].question_ref)
             if (
                 not isinstance(prompts, list)

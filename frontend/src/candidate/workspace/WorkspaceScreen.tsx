@@ -1,3 +1,4 @@
+import { BrandIcon } from '../../shared/components/BrandIcon'
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon'
 import { AppearanceSettings } from '../../shared/components/CandidateAppearance'
 import { useCandidateTheme } from '../../shared/candidateTheme'
@@ -106,7 +107,8 @@ export function WorkspaceScreen({
   onEdit,
   onSubmit,
 }: Props) {
-  const themed = useCandidateTheme() !== null
+  const appearance = useCandidateTheme()
+  const themed = !!appearance && !appearance.legacyWorkspace
   const [leftTab, setLeftTab] = useState<'files' | 'problem' | 'verification'>(initialProblem ? 'problem' : 'files')
   const [agentOpened, setAgentOpened] = useState(initialAgentOpen)
   const [agentVisible, setAgentVisible] = useState(initialAgentOpen)
@@ -240,7 +242,7 @@ export function WorkspaceScreen({
   return (
     <div className="ide">
       <div className="ide-topbar">
-        <span className="brand-mark" aria-hidden="true">&lt;/&gt;</span>
+        <BrandIcon />
         <span className="logo">VibeEval</span>
         <span className="task">{title}</span>
         {themed && <span className="spacer" />}

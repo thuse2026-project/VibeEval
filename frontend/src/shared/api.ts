@@ -5,6 +5,17 @@ export type Examiner = {
   server_time: number;
 };
 
+let activeExaminer: string | undefined;
+
+export function setActiveExaminer(username?: string) {
+  activeExaminer = username;
+}
+
+// Cookies are shared between tabs. Bind requests to the account displayed here.
+export function examinerHeaders(): Record<string, string> {
+  return activeExaminer ? { 'X-VibeEval-Examiner': encodeURIComponent(activeExaminer) } : {};
+}
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
@@ -16,7 +27,8 @@ export async function api<T>(path: string, body?: unknown, base = '/api/v1/admin
       method: body === undefined ? 'GET' : 'POST',
       credentials: 'same-origin',
       cache,
-      headers: { 'Content-Type': 'application/json', 'X-VibeEval-Request': '1' },
+      headers: { 'Content-Type': 'application/json', 'X-VibeEval-Request': '1',
+        ...(base.startsWith('/api/v1/admin') && path !== 'login' && examinerHeaders()) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });

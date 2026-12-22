@@ -17,18 +17,61 @@ async function openRooms(page, handle) {
   await page.goto('/admin/r2/rooms');
 }
 
+test('home, independent bank, draft recovery and separate grading queue', async ({ page }) => {
+  const q = { question_id: 'column', question_version_id: 'version-one', title: '列统计', kind: 'feature_extension',
+    repository_id: 'datasette', source_commit: 'a'.repeat(40), import_status: 'ready' };
+  const done = { ...room('甲'), id: 'completed-room', exam_status: 'completed', token_available: false,
+    grading: { graded: 1, total: 1, published: false, needs_review: true, review_submission_id: null },
+    stages: [{ id: 'item-1', title: q.title, receipt: { id: 'receipt' }, decision: null }] };
+  await openRooms(page, (route, url) => {
+    if (url.pathname.endsWith('/questions')) return route.fulfill({ json: { items: [q] } });
+    if (url.pathname.endsWith('/version-one')) return route.fulfill({ json: { ...q,
+      resources: { files: 8, writable: ['app.py'], answers: 20, process: 10, objective: 70 },
+      questions: [{ title: q.title, body: '实现列统计功能' }] } });
+    if (url.pathname.endsWith('/completed-room')) return route.fulfill({ json: done });
+    if (url.pathname.endsWith('/item-1')) return route.fulfill({ json: { title: q.title,
+      receipt: { id: 'receipt', kind: 'text' }, submission: { phases: [] }, grading: { state: 'four_stage' }, decision: null } });
+    return route.fulfill({ json: { items: url.searchParams.get('status') === 'completed' ? [done] : [],
+      next_cursor: null, meta } });
+  });
+  await page.goto('/admin/r2');
+  const nav = page.getByRole('navigation', { name: '考官导航' });
+  await expect(page.getByRole('link', { name: /^出题/ })).toHaveAttribute('href', '/admin/r2/authoring');
+  await expect(page.getByRole('link', { name: '考试房间' })).toHaveAttribute('href', '/admin/r2/rooms');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.getByRole('link', { name: '题库' }).click();
+  await page.getByRole('button', { name: '题目版本 列统计' }).click();
+  await expect(page.getByLabel('代码与评分')).toContainText('客观测试 70 分');
+  await page.getByText('代码范围', { exact: false }).click();
+  await expect(page.getByText('app.py')).toBeVisible();
+  await page.getByRole('button', { name: '用此题组卷 列统计' }).click();
+  await expect(page.getByLabel('本场题序')).toContainText('列统计');
+  await page.getByLabel('考生姓名').fill('甲');
+  await nav.getByText('首页').click();
+  await page.getByRole('link', { name: /继续编辑组卷草稿/ }).click();
+  await expect(page.getByLabel('考生姓名')).toHaveValue('甲');
+  await nav.getByRole('link', { name: '考试房间' }).click();
+  await page.getByRole('link', { name: '阅卷', exact: true }).click();
+  await page.getByRole('button', { name: '阅卷', exact: true }).click();
+  await expect(page.getByText('查看逐题评定')).toBeVisible();
+  await page.getByRole('link', { name: /返回阅卷列表/ }).click();
+  await expect(page.getByRole('heading', { name: '阅卷' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '阅卷', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+});
+
 test('room actions align across statuses and remain accessible on a narrow screen', async ({ page }) => {
   const items = [room('待入场的考生'), { ...room('已交卷的考生'), exam_status: 'completed', token_available: false,
     grading: { graded: 2, total: 2, published: true, needs_review: false, review_submission_id: null } }];
   await page.setViewportSize({ width: 1280, height: 800 });
   await openRooms(page, route => route.fulfill({ json: { meta, items, next_cursor: null } }));
   const actions = page.getByRole('group', { name: '考试管理' });
-  const buttons = [actions.getByRole('link', { name: '题库' }), actions.getByRole('button', { name: '自选组卷' }), actions.getByRole('button', { name: '创建房间' })];
+  const buttons = [actions.getByRole('link', { name: '阅卷' }), actions.getByRole('button', { name: '创建房间' })];
   for (const button of buttons) await expect(button).toBeVisible();
   const boxes = await Promise.all(buttons.map(button => button.boundingBox()));
-  expect(boxes.map(box => [box.y, box.width, box.height])).toEqual(Array(3).fill([boxes[0].y, boxes[0].width, boxes[0].height]));
-  const rows = page.getByRole('table', { name: '考试房间列表' }).locator('tbody tr');
-  expect((await rows.nth(1).boundingBox()).height).toBe((await rows.first().boundingBox()).height);
+  expect(boxes[0].y).toBeCloseTo(boxes[1].y, 0);
+  const rows = page.getByRole('list', { name: '考试房间列表' }).getByRole('listitem');
+  await expect(rows).toHaveCount(2);
   await page.setViewportSize({ width: 390, height: 844 });
   for (const target of [...buttons, rows.first().getByRole('button'), rows.nth(1).getByRole('button')]) {
     const box = await target.boundingBox();
@@ -56,17 +99,17 @@ for (const late of ['page', 'error', 'credential']) {
     await page.getByRole('button', { name: action }).click();
     await expect.poll(() => Boolean(pending)).toBe(true);
     await page.getByLabel('搜索考生').fill('新考生');
-    await expect(page.getByRole('cell', { name: '新考生' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '新考生' })).toBeVisible();
     if (late === 'error') await pending.fulfill({ status: 409, json: { detail: '旧页错误' } });
     if (late === 'page') await pending.fulfill({ json: { items: [room('旧分页')], meta, next_cursor: null } });
     if (late === 'credential') await pending.fulfill({ json: { token: 'obsolete-token', entry_url: '/entry' } });
     await expect(page.getByRole('button', { name: '入场凭证' })).toBeEnabled();
-    await expect(page.getByRole('cell', { name: '新考生' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '新考生' })).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
-    await expect(page.getByRole('cell', { name: '旧分页' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: '旧分页' })).toHaveCount(0);
     if (late === 'credential') {
       await page.getByLabel('搜索考生').fill('');
-      await expect(page.getByRole('cell', { name: '原考生' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: '原考生' })).toBeVisible();
       await expect(page.getByText('obsolete-token')).toHaveCount(0);
     }
   });
@@ -86,7 +129,7 @@ test('retrying a failed room search keeps its name and status filters', async ({
   await page.getByLabel('考试状态').selectOption('completed');
   await expect(page.getByRole('alert')).toHaveText('数据库暂不可用');
   await page.getByRole('button', { name: '重新读取房间' }).click();
-  await expect(page.getByRole('cell', { name: '林同学' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '林同学' })).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
   expect(queries).toHaveLength(2);
   expect(queries[1]).toBe(queries[0]);
@@ -154,6 +197,21 @@ test('switching from fixed to custom restores the draft across bank navigation a
   await expect(page.getByLabel('考生姓名')).toHaveValue('草稿考生');
   await expect(page.getByRole('button', { name: '我的题库', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel('本场题序').getByRole('listitem')).toHaveCount(1);
+  await page.goto('/admin/r2/questions?scope=public&draft=missing');
+  await page.getByRole('button', { name: '我的题库', exact: true }).click();
+  await expect(page).toHaveURL(/scope=mine&draft=missing/);
+  const nav = page.getByRole('navigation', { name: '考官导航' });
+  await expect(nav.getByRole('link', { name: '题库' })).toHaveAttribute('href', /draft=missing/);
+  await expect(nav.getByRole('link', { name: /组卷草稿/ })).toHaveCount(0);
+  await expect(nav.getByRole('link', { name: '出题' })).toHaveAttribute('href', /draft%3Dmissing/);
+  await expect(page.getByText(/当前标签页没有这份组卷草稿/)).toBeVisible();
+  await expect(page.getByRole('button', { name: '题目版本 审阅题' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /加入当前试卷/ })).toHaveCount(0);
+  const author = page.locator('.bank-page').getByRole('link', { name: '出题' });
+  expect(new URL(await author.getAttribute('href'), page.url()).searchParams.get('return_to'))
+    .toBe('/admin/r2/questions?scope=mine&draft=missing');
+  await page.goto(url);
+  await expect(page.getByLabel('考生姓名')).toHaveValue('草稿考生');
   await page.getByRole('button', { name: '取消' }).click();
   await page.goto(url);
   await expect(page.getByRole('form', { name: '创建考试房间' })).toHaveCount(0);
@@ -180,6 +238,38 @@ test('refreshing a room result reopens the selected receipt even for identically
   await expect(page.getByText('提交说明：提交说明 A')).toHaveCount(0);
 });
 
+test('creation waits for durable retry state and includes the displayed account', async ({ page }) => {
+  const accounts = [];
+  await openRooms(page, route => {
+    if (route.request().method() === 'POST') {
+      accounts.push(route.request().headers()['x-vibeeval-examiner']);
+      return route.fulfill({ json: { room: room('甲'), token: 'fixture-once', entry_url: '/entry' } });
+    }
+    return route.fulfill({ json: { items: [], next_cursor: null, meta: { ...meta,
+      current_template: { title: '固定卷', can_create: true, version: 'v1' } } } });
+  });
+  await page.getByRole('button', { name: '创建房间' }).click();
+  await page.getByRole('combobox', { name: '试卷', exact: true }).selectOption('fixed');
+  await page.getByLabel('考生姓名').fill('甲');
+  await page.getByLabel(/入场截止/).fill(new Date(Date.now() + 172800000).toISOString().slice(0, 16));
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith('vibeeval:paper:') && JSON.parse(value).pendingCreation) throw new Error('quota');
+      save.call(this, key, value);
+    };
+  });
+  const create = page.getByRole('button', { name: '生成凭证' });
+  await create.click();
+  await expect(page.getByRole('alert')).toContainText('无法保存组卷草稿');
+  expect(accounts).toEqual([]);
+  await page.reload();
+  await expect(page.getByLabel('考生姓名')).toHaveValue('甲');
+  await create.click();
+  await expect(page.getByText('fixture-once')).toBeVisible();
+  expect(accounts).toEqual(['teacher']);
+});
+
 test('rechecking an interrupted creation after a template change sends the original request', async ({ page }) => {
   const attempts = [];
   const created = room('同一场');
@@ -195,42 +285,51 @@ test('rechecking an interrupted creation after a template change sends the origi
   });
   const button = name => page.getByRole('button', { name, exact: true });
   await button('创建房间').click();
+  await page.getByRole('combobox', { name: '试卷', exact: true }).selectOption('fixed');
   await page.getByLabel('考生姓名').fill(created.candidate_name);
   await page.getByLabel('入场截止（本地时间）').fill(new Date(Date.now() + 172800000).toISOString().slice(0, 16));
+  const authorLink = page.getByRole('navigation', { name: '考官导航' }).getByText('出题');
+  const destination = async () => new URL(await authorLink.getAttribute('href'), page.url()).searchParams.get('return_to');
+  expect(await destination()).toBe('/admin/r2/questions?scope=mine');
   await button('生成凭证').click();
   await expect(page.getByText(/上次建房结果尚未确认/)).toBeVisible();
   await page.reload();
+  expect(await destination()).toBe('/admin/r2/questions?scope=mine');
   await button('按原设置重试').click();
   await expect(page.getByText('fixture-recovered')).toBeVisible();
   expect(attempts).toHaveLength(2);
   expect(attempts[0].template_version).toBe('original');
   expect(attempts[1]).toEqual(attempts[0]);
-  await expect(page.locator('tr', { hasText: created.candidate_name })).toHaveCount(1);
+  await expect(page.getByRole('listitem').filter({ hasText: created.candidate_name })).toHaveCount(1);
   expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain('fixture-recovered');
 });
 
 test('version preview verifies the selected item and keeps filters separate in bank and composer', async ({ page }) => {
   const question = { question_id: 'review', question_version_id: 'v1', title: '同名题', kind: 'code_review',
     import_status: 'ready', source_commit: 'd'.repeat(40), repository_id: 'tiny-test' };
-  let reads = 0;
+  let stale = true;
   await openRooms(page, (route, url) => {
     if (url.pathname.endsWith('/versions/v1')) return route.fulfill({ json: {
-      ...question, question_version_id: ++reads === 1 ? 'v-old' : 'v1',
-      questions: [{ title: '公开任务', body: reads === 1 ? '错误版本不可显示' : '核对缓存失效' }],
+      ...question, question_version_id: stale ? 'v-old' : 'v1',
+      questions: [{ title: '公开任务', body: stale ? '错误版本不可显示' : '核对缓存失效' }],
     } });
     if (url.pathname.endsWith('/questions')) return route.fulfill({ json: { items: [question] } });
     return route.fulfill({ json: { items: [], next_cursor: null, meta } });
   });
-  await page.getByRole('button', { name: '自选组卷' }).click();
+  await page.getByRole('button', { name: '创建房间' }).click();
   await page.getByRole('button', { name: '从题库选题' }).click();
   const button = name => page.getByRole('button', { name, exact: true });
   await page.getByLabel('搜索题目').fill('tiny-test');
   await page.getByLabel('准备状态').selectOption('ready');
   await button('题目版本 同名题').click();
   const select = button('加入当前试卷 同名题');
+  await expect(button('查看全部状态')).toBeVisible();
+  await expect(select).toHaveCount(0);
+  await button('查看全部状态').click();
   await expect(page.getByRole('alert')).toContainText('准备状态已更新');
   await expect(select).toBeDisabled();
   await expect(page.getByText('错误版本不可显示')).toHaveCount(0);
+  stale = false;
   await button('重试读取详情').click();
   await expect(page.getByText('核对缓存失效')).toBeVisible();
   await select.click();
@@ -386,7 +485,7 @@ test('an imported version is located without changing the draft or losing the pr
     return route.fulfill({ json: { items: [], next_cursor: null, meta } });
   });
   const btn = name => page.getByRole('button', { name, exact: true });
-  await btn('自选组卷').click();
+  await btn('创建房间').click();
   await btn('我的题库').click();
   await page.getByLabel('搜索题目').fill('原先');
   await btn('添加 原先的题').click();
@@ -463,7 +562,7 @@ test('PR 18 drafts restore both original paper modes and keep the shared mode fl
       requestKey: 'original-key', name: '老草稿', expiry: '', selection: { items: [], sameRepository: null }, customPaper,
     })), { key, customPaper });
     await page.goto('/admin/r2/rooms?draft=' + id + '&scope=mine');
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText(custom ? '自选组卷' : '创建房间');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('创建房间');
     await expect(page.getByLabel('考生姓名')).toHaveValue('老草稿');
     await page.getByLabel('考生姓名').fill('恢复后修改');
     await page.reload();
@@ -492,7 +591,7 @@ test('task summaries separate failed uploads from binding failures and unknown R
   await expect(home).toContainText('已入库 1 题 · 待修正 1 题');
   await home.click();
   await expect(page).toHaveTitle('出题任务 · VibeEval');
-  await expect(page.getByText('已入库 · 资源绑定失败')).toBeVisible();
+  await expect(page.getByText('已入库 · 校验失败')).toBeVisible();
   await expect(page.getByText('缺少私有评分')).toBeVisible();
   await expect(page.getByText('历史 Bug 修复', { exact: false })).toBeVisible();
   await page.goto('/admin/r2/not-a-page');
@@ -500,7 +599,7 @@ test('task summaries separate failed uploads from binding failures and unknown R
   await expect(page.getByRole('heading', { name: '页面不存在' })).toBeVisible();
   expect(requests.some(path => path.includes('/submissions'))).toBeFalsy();
   await page.getByRole('link', { name: /返回考官工作台/ }).click();
-  await expect(page).toHaveTitle('考试房间 · VibeEval');
+  await expect(page).toHaveTitle('考官工作台 · VibeEval');
 });
 
 test('an archived ZIP retries only its original version, keeps an unrelated file selection and returns to the same draft', async ({ page }) => {
@@ -538,7 +637,7 @@ test('an archived ZIP retries only its original version, keeps an unrelated file
     return route.fulfill({ json: { meta, items: [], next_cursor: null } });
   });
   const btn = name => page.getByRole('button', { name, exact: true });
-  await btn('自选组卷').click();
+  await btn('创建房间').click();
   await page.getByLabel('考生姓名').fill('原卷考生');
   const draft = new URL(page.url()).searchParams.get('draft');
   await btn('从题库选题').click();
@@ -580,7 +679,7 @@ test('same title and source use disambiguated version hints through filtering, r
     return route.fulfill({ json: { items: [], next_cursor: null, meta } });
   });
   const btn = name => page.getByRole('button', { name, exact: true });
-  await page.getByRole('button', { name: '自选组卷' }).click();
+  await page.getByRole('button', { name: '创建房间' }).click();
   await page.getByRole('button', { name: '从题库选题' }).click();
   await page.getByLabel('搜索题目').fill('1533');
   await expect(page.locator('.bank-items li')).toHaveCount(1);
@@ -634,7 +733,7 @@ test('a revision keeps the original ZIP private, reuses its key after a lost rep
     return route.fulfill({ json: { items: [], next_cursor: null, meta } });
   });
   const btn = name => page.getByRole('button', { name, exact: true });
-  await btn('自选组卷').click();
+  await btn('创建房间').click();
   await btn('我的题库').click();
   await btn('添加 表操作审阅').click();
   await page.getByLabel('考生姓名').fill('原卷考生');
@@ -750,7 +849,7 @@ test('long public prompts open a focused reader without moving or submitting the
     return route.fulfill({ json: { items: [], next_cursor: null, meta } });
   });
   const btn = name => page.getByRole('button', { name, exact: true });
-  await btn('自选组卷').click();
+  await btn('创建房间').click();
   await btn('添加 短题面').click();
   await page.getByLabel('考生姓名').fill('考生甲');
   await page.setViewportSize({ width: 390, height: 844 });
@@ -785,4 +884,42 @@ test('long public prompts open a focused reader without moving or submitting the
   await expect(page.getByLabel('考生姓名')).toHaveValue('考生甲');
   await expect(page.getByLabel('本场题序').getByRole('listitem')).toHaveCount(1);
   expect(calls).toEqual([]);
+});
+
+test('home monitors authenticated room status and opens the existing workflows', async ({ page }) => {
+  let reads = 0;
+  await openRooms(page, (route, url) => {
+    const status = url.searchParams.get('status');
+    if (status === 'in_progress') {
+      reads++;
+      return route.fulfill({ json: {
+        items: [{ ...room('正在作答'), exam_status: 'in_progress' }], next_cursor: 'fixture', meta,
+      } });
+    }
+    if (status === 'invited') return route.fulfill({ status: 503, json: { detail: '暂时不可用' } });
+    return route.fulfill({ json: { items: [], next_cursor: null, meta } });
+  });
+  await page.goto('/admin/r2');
+  const monitor = page.getByRole('complementary', { name: '考试监管' });
+  const summary = monitor.getByRole('list', { name: '房间状态摘要' });
+  await expect(summary.getByText('考试中', { exact: true })).toBeVisible();
+  await expect(summary.getByRole('listitem').filter({ hasText: '已交卷' }).getByText('无', { exact: true })).toBeVisible();
+  await expect(monitor.getByRole('link', { name: /正在作答/ })).toHaveCount(0);
+  await expect(monitor.getByRole('alert')).toHaveText('待入场读取失败');
+  const details = monitor.getByText('查看明细', { exact: true });
+  await details.focus();
+  await page.keyboard.press('Enter');
+  await expect(monitor.getByRole('link', { name: /正在作答/ })).toBeVisible();
+  await expect(monitor.getByText('暂时无法读取，请刷新。')).toBeVisible();
+  await expect(monitor.getByRole('link', { name: '阅卷列表' })).toHaveAttribute('href', '/admin/r2/rooms?view=review');
+  const previousReads = reads;
+  await monitor.getByRole('button', { name: '刷新考试监管' }).click();
+  await expect.poll(() => reads).toBeGreaterThan(previousReads);
+  await monitor.getByRole('link', { name: '查看全部考试中房间' }).click();
+  await expect(page.getByLabel('考试状态')).toHaveValue('in_progress');
+  await expect(page.getByRole('heading', { name: '正在作答' })).toBeVisible();
+  await page.getByLabel('考试状态').selectOption('');
+  await expect(page).toHaveURL(/rooms$/);
+  await page.reload();
+  await expect(page.getByLabel('考试状态')).toHaveValue('');
 });

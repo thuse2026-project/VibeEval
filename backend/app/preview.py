@@ -12,6 +12,11 @@ frontend = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 app.mount("/assets", StaticFiles(directory=frontend / "assets"), name="assets")
 
 
+@app.get("/favicon.svg", include_in_schema=False)
+def favicon():
+    return FileResponse(frontend / "favicon.svg", media_type="image/svg+xml")
+
+
 def index(submission_id: str = ""):
     return FileResponse(frontend / "index.html", headers={"Cache-Control": "no-store"})
 

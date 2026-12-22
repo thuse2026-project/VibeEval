@@ -52,6 +52,7 @@ export function saveDraft(account: string, id: string, draft: PaperDraft) {
     } else if (sessionStorage.getItem(recentKey(account)) === id) {
       sessionStorage.removeItem(recentKey(account));
     }
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('vibeeval:paper-change'));
   } catch {
     throw new Error('当前浏览器无法保存组卷草稿，请允许此站点使用标签页存储后重试。');
   }
