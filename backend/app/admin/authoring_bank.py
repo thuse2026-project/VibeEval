@@ -1,4 +1,4 @@
-"""Expose private authored versions only to their owning examiner."""
+"""Expose the public catalogue and each examiner’s private imports."""
 
 from typing import Literal
 
@@ -11,6 +11,7 @@ from app.admin.paper_binding import resolve_bound_versions
 from app.admin.router import current_session
 from app.core.security import require_browser_header
 from app.db.models import AuthoringItem, AuthoringTask
+from app.exam_flow.types import digest
 
 router = APIRouter(
     prefix="/api/v1/admin/r2/questions",
@@ -33,6 +34,42 @@ def _stages(db, items):
         if item.content_sha256 and item.binding_status == "ready"
     }
     return resolve_bound_versions(db, ready) if ready else {}
+
+
+class FixedPaperCatalogue:
+    """Advertise existing fixed-paper questions while their custom bindings are pending."""
+
+    def __init__(self, stages, specs, sources):
+        self.items = []
+        for stage in stages:
+            source = sources.get(stage.key)
+            if source is None:
+                continue
+            kind, repository, revision = source
+            spec = specs[stage.resource_ref]
+            version = digest(
+                [stage.model_dump(mode="json"), spec.model_dump(mode="json")]
+            )
+            self.items.append(
+                {
+                    "question_id": stage.key,
+                    "question_version_id": f"fixed-{version}",
+                    "title": stage.title,
+                    "kind": kind,
+                    "scope": "public",
+                    "repository_id": repository.lower(),
+                    "repository_name": repository,
+                    "source_commit": revision or stage.task_version,
+                    "import_status": "validating",
+                }
+            )
+        self.versions = {item["question_version_id"] for item in self.items}
+
+    def list_versions(self, _db, _examiner, scope):
+        return self.items if scope == "public" else []
+
+    def resolve_versions(self, _db, _examiner, versions):
+        return {version: None for version in versions if version in self.versions}
 
 
 class ImportedQuestionBank:

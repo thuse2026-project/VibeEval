@@ -65,7 +65,11 @@ jobs:
         run: python -m black --check . ../tests/deployment
       - name: Lint Python
         run: python -m ruff check --config pyproject.toml . ../tests/deployment
+      - name: Migrate isolated PostgreSQL for examiner integration tests
+        run: python -m alembic upgrade head
       - name: Run all tests against PostgreSQL
+        env:
+          VIBEEVAL_TEST_EXAMINER_ROOMS: "1"
         run: python -m coverage run -m unittest discover -s tests -v
       - name: Require at least 80 percent line coverage
         run: python -m coverage report

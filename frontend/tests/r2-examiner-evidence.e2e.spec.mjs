@@ -108,6 +108,13 @@ test('examiner can retry unavailable answer grading and save after it passes', a
   await expect(save).toBeEnabled();
   await page.getByRole('spinbutton', { name: 'process.total' }).fill('6');
   await page.getByLabel('评定依据及调整原因').fill('核对依据');
+  await expect(page.getByText('本题有未保存的修改')).toBeVisible();
+  const leave = page.waitForEvent('dialog').then(async dialog => {
+    expect(dialog.type()).toBe('beforeunload');
+    await dialog.dismiss();
+  });
+  await Promise.all([leave, page.getByRole('link', { name: /返回答卷列表/ }).click({ noWaitAfter: true })]);
+  await expect(page.getByLabel('评定依据及调整原因')).toHaveValue('核对依据');
   await save.click();
   await expect(page.getByText(/本题最终 90 分/)).toBeVisible();
 });

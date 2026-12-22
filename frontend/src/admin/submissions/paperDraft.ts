@@ -10,7 +10,7 @@ export type Question = {
 
 export type Scope = 'public' | 'mine';
 export type PaperSelection = { items: Question[]; sameRepository: boolean | null };
-export type PaperDraft = { selection: PaperSelection; name: string; expiry: string; requestKey: string };
+export type PaperDraft = { customPaper?: boolean; selection: PaperSelection; name: string; expiry: string; requestKey: string };
 
 export const bankPath = '/admin/r2/questions';
 export const roomsPath = '/admin/r2/rooms';

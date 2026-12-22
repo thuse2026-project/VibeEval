@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from threading import Event
 
+from app.admin.authoring_bank import FixedPaperCatalogue
 from app.db.models import StageWorkspace
 from app.exam_flow import ExamDefinition, PublicQuestion
 from app.stage_resources import ResourceSpec
@@ -126,6 +127,29 @@ def create_app():
         questions, specs, definition = load_exam(root, images)
     app = build_stage_app(questions, specs)
     app.state.datasette_definition = definition
+    tinydb_commit = None
+    if interview_path:
+        tinydb_manifest = (
+            Path(__file__).resolve().parents[2]
+            / "maintainer/tinydb-pilot/package-manifest-v1.json"
+        )
+        tinydb_commit = json.loads(tinydb_manifest.read_text(encoding="utf-8"))[
+            "source_commit"
+        ]
+    app.state.imported_question_bank.base = FixedPaperCatalogue(
+        definition.stages,
+        specs,
+        {
+            "tinydb-understanding": (
+                "repository_understanding",
+                "TinyDB",
+                tinydb_commit,
+            ),
+            "tinydb-review": ("code_review", "TinyDB", tinydb_commit),
+            "column-statistics": ("feature_extension", "Datasette", None),
+            "facet-pagination": ("bug_fix", "Datasette", None),
+        },
+    )
     return app
 
 

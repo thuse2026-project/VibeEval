@@ -1,13 +1,12 @@
-import QuestionList from './QuestionList';
-import type { PaperSelection, Scope } from './paperDraft';
+import type { PaperSelection } from './paperDraft';
 
 export function canCreatePaper({ items, sameRepository }: PaperSelection) {
   return sameRepository !== null && items.length > 0 && items.length <= 16
     && (!sameRepository || items.every(q => q.repository_id === items[0].repository_id));
 }
 
-export default function PaperPicker({ value, onChange, onExpired, scope, onScope }: {
-  value: PaperSelection; onChange: (value: PaperSelection) => void; onExpired: () => void; scope: Scope; onScope: (scope: Scope) => void;
+export default function PaperPicker({ value, onChange }: {
+  value: PaperSelection; onChange: (value: PaperSelection) => void;
 }) {
 
   function move(index: number, step: number) {
@@ -20,13 +19,11 @@ export default function PaperPicker({ value, onChange, onExpired, scope, onScope
       onChange={e => onChange({ ...value, sameRepository: e.target.value === '' ? null : e.target.value === 'true' })}>
       <option value="">请选择</option><option value="true">仅允许同一仓库</option><option value="false">允许跨仓库</option>
     </select></label>
-    <QuestionList scope={scope} onScope={onScope} readyOnly action="添加" disabled={value.items.length >= 16}
-      onSelect={q => onChange({ ...value, items: [...value.items, q] })} onExpired={onExpired} />
     <strong>本场试卷（{value.items.length} / 16）</strong>
     <ol aria-label="本场题序">{value.items.map((q, index) => <li key={index}>
       <span>{index + 1}. {q.title}<small>{q.repository_name || q.repository_id} · {q.source_commit.slice(0, 8)} · 题目版本 {q.question_version_id}</small></span><div>
-        <button type="button" disabled={!index} aria-label={`上移 ${q.title}`} onClick={() => move(index, -1)}>上移</button>
-        <button type="button" disabled={index === value.items.length - 1} aria-label={`下移 ${q.title}`} onClick={() => move(index, 1)}>下移</button>
+        {index > 0 && <button type="button" aria-label={`上移 ${q.title}`} onClick={() => move(index, -1)}>上移</button>}
+        {index < value.items.length - 1 && <button type="button" aria-label={`下移 ${q.title}`} onClick={() => move(index, 1)}>下移</button>}
         <button type="button" aria-label={`移除 ${q.title}`} onClick={() => onChange({ ...value, items: value.items.filter((_, i) => i !== index) })}>移除</button>
       </div></li>)}</ol>
     {value.sameRepository && value.items.some(q => q.repository_id !== value.items[0].repository_id)
