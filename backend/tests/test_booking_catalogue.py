@@ -10,18 +10,18 @@ class BookingCatalogueTest(unittest.TestCase):
         base = FixedPaperCatalogue([], {}, {})
         bank = ImportedQuestionBank(base)
         items = bank.list_versions(None, "examiner", "public", "validating")
-        self.assertEqual(len(items), 16)
-        self.assertEqual(len({item["question_id"] for item in items}), 16)
+        self.assertEqual(len(items), 36)
+        self.assertEqual(len({item["question_id"] for item in items}), 36)
         self.assertEqual(
             Counter(item["kind"] for item in items),
             {
-                "repository_understanding": 4,
-                "code_review": 4,
-                "feature_extension": 4,
-                "bug_fix": 4,
+                "repository_understanding": 9,
+                "code_review": 9,
+                "feature_extension": 9,
+                "bug_fix": 9,
             },
         )
-        self.assertEqual(len(base.versions), 16)
+        self.assertEqual(len(base.versions), 36)
         self.assertFalse(bank.list_versions(None, "examiner", "public", "ready"))
         root = Path(__file__).resolve().parents[2] / "maintainer"
         for item in items:

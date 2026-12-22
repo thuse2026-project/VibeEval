@@ -1,6 +1,42 @@
 # 校园题库 · 考官手册
 
-新增 12 道独立教学题。三个场景各含四种题型，单题 100 分，Python 3.12 标准库即可完成。所有 Bug 修复题均为原创复现练习。题源在 problems/campus-r2，命题与评阅材料在 maintainer/campus-r2。
+R2 公共题库共 40 道。原有的 4 道固定题、4 道会议室预约题和 12 道校园题全部保留。本次新增食堂、运动会、校报、失物招领和创客工坊 5 个场景，各 4 道题。此目录维护其中的 32 道校园题。每题独立计 100 分，使用 Python 3.12 标准库，Bug 修复题均为原创复现练习。
+
+| 题型 | 固定题 | 预约题 | 前三组校园题 | 本次新增 | 合计 |
+| --- | --- | --- | --- | --- | --- |
+| 仓库理解 | 1 | 1 | 3 | 5 | 10 |
+| 代码审阅 | 1 | 1 | 3 | 5 | 10 |
+| 业务拓展 | 1 | 1 | 3 | 5 | 10 |
+| Bug 修复 | 1 | 1 | 3 | 5 | 10 |
+
+在仓库内查看 [预约题手册](../booking-r2/README.md)、[TinyDB 固定题](../../problems/tinydb-pilot-v1/开始试答.md)、[Datasette 列统计](../../problems/datasette-r2/column-statistics/README.md) 和 [Datasette 筛选与分页](../../problems/datasette-r2/facet-pagination/README.md)。固定题沿用原来的考试资源。校园题源码在 `problems/campus-r2`，命题文档和评阅材料在 `maintainer/campus-r2`。只有考官可以查看整份命题文档。
+
+## 本次新增的 20 题
+
+| 题号及命题文档 | 题目 | 题型 | 分钟 | 核心考点 |
+| --- | --- | --- | --- | --- |
+| [canteen-cart](canteen-cart/QUESTION.md) | 食堂 · 购物车里的两种价格 | 仓库理解 | 20 + 15 | 追踪菜品导入、相邻行合并和价格快照 |
+| [meet-timer](meet-timer/QUESTION.md) | 运动会 · 计时门如何认定一圈 | 仓库理解 | 20 + 15 | 推导交错打卡的过滤、分圈和迭代器消费顺序 |
+| [press-history](press-history/QUESTION.md) | 校报 · 追踪草稿的撤销与重做 | 仓库理解 | 20 + 15 | 区分规范化后的相等性、历史栈和编辑分支 |
+| [lost-index](lost-index/QUESTION.md) | 失物招领 · 公告检索与撤回 | 仓库理解 | 20 + 15 | 追踪分词、倒排索引更新与多词查询 |
+| [maker-cache](maker-cache/QUESTION.md) | 创客工坊 · 哪一次会重新渲染 | 仓库理解 | 20 + 15 | 辨析缓存键、访问顺序与最久未使用项的淘汰 |
+| [canteen-audit](canteen-audit/QUESTION.md) | 食堂 · 满减券结算审阅 | 代码审阅 | 20 + 10 | 审阅参与活动的小计和抵扣范围 |
+| [meet-audit](meet-audit/QUESTION.md) | 运动会 · 跳远成绩榜审阅 | 代码审阅 | 20 + 10 | 审阅个人最佳成绩与并列后的名次 |
+| [press-audit](press-audit/QUESTION.md) | 校报 · 首页选稿规则审阅 | 代码审阅 | 20 + 10 | 核对展示数量、稿件审批和有效期的共同约束 |
+| [lost-audit](lost-audit/QUESTION.md) | 失物招领 · 分站未结工单审阅 | 代码审阅 | 20 + 10 | 审阅分站工单标识和多次上报的最终状态 |
+| [maker-audit](maker-audit/QUESTION.md) | 创客工坊 · 板材采购单审阅 | 代码审阅 | 20 + 10 | 核对逐批用板量与同材质批次汇总 |
+| [canteen-pickup](canteen-pickup/QUESTION.md) | 食堂 · 取餐柜分批装单 | 业务拓展 | 50 + 10 | 根据出餐顺序和柜容量生成整单取餐批次 |
+| [meet-relay](meet-relay/QUESTION.md) | 运动会 · 三棒接力选人 | 业务拓展 | 50 + 10 | 在分棒资格和人员互斥约束下选出总耗时最短的阵容 |
+| [press-wrap](press-wrap/QUESTION.md) | 校报 · 窄栏排版与长词换行 | 业务拓展 | 50 + 10 | 实现保留段落边界的贪心换行与超长词拆分 |
+| [lost-match](lost-match/QUESTION.md) | 失物招领 · 筛选相似失物 | 业务拓展 | 50 + 10 | 按标签集合相似度、日期差和编号确定候选顺序 |
+| [maker-cut](maker-cut/QUESTION.md) | 创客工坊 · 含锯缝的下料计划 | 业务拓展 | 50 + 10 | 实现按长度降序、优先复用最早可用原料的排料策略 |
+| [canteen-refund](canteen-refund/QUESTION.md) | 食堂 · 修复重复退款与超额退款 | Bug 修复 | 40 + 10 | 修复退款额度校验和请求号的订单作用域 |
+| [meet-result](meet-result/QUESTION.md) | 运动会 · 修复接力完赛榜 | Bug 修复 | 40 + 10 | 修复撤销记录未生效和缺棒队伍误上榜 |
+| [press-feed](press-feed/QUESTION.md) | 校报 · 修复同日稿件翻页 | Bug 修复 | 40 + 10 | 修复复合游标跳过同日稿件和末页空翻 |
+| [lost-bins](lost-bins/QUESTION.md) | 失物招领 · 修复储物格串件 | Bug 修复 | 40 + 10 | 修复储物格之间和外部查询结果之间的可变列表共享 |
+| [maker-power](maker-power/QUESTION.md) | 创客工坊 · 修复多机电量汇总 | Bug 修复 | 40 + 10 | 分设备追踪累计电表读数并正确处理清零 |
+
+## 已有的 12 道校园题
 
 | 题号 | 题目 | 题型 | 分钟 | 核心考点 |
 | --- | --- | --- | --- | --- |
@@ -17,15 +53,20 @@
 | course-clashes | 选课 · 找回漏报的排课冲突 | Bug 修复 | 40 + 10 | 修复周次集合交叠及区间判断不对称 |
 | shuttle-fare | 校车 · 修复换乘计费窗口 | Bug 修复 | 40 + 10 | 修复临界时刻扣费和免费换乘滚动续期 |
 
-## 三套分卷建议
+## 八套校园题分卷建议
 
-每套从四种题型各取一题，满分 400 分，四题净作答时间合计 175 分钟，不含过渡时间。每题独立发放，切换题目时更换源码目录。三套之间没有重复题目，未经实测校准，不宜据此宣称等难度。
+每套从四个场景各取一道，覆盖四种题型，满分 400 分，净作答时间合计 175 分钟，不含过渡时间。每题独立发放，切换题目时更换源码目录。八套覆盖全部 32 道校园题，不重复使用题目。各卷难度尚未用真实试考数据校准。
 
 | 卷别 | 仓库理解 | 代码审阅 | 业务拓展 | Bug 修复 |
 | --- | --- | --- | --- | --- |
-| A | library-route | course-audit | shuttle-next | library-transfer |
-| B | course-plan | shuttle-audit | library-notices | course-clashes |
-| C | shuttle-feed | library-audit | course-rounds | shuttle-fare |
+| A | library-route | course-audit | shuttle-next | canteen-refund |
+| B | course-plan | shuttle-audit | canteen-pickup | meet-result |
+| C | shuttle-feed | canteen-audit | meet-relay | press-feed |
+| D | canteen-cart | meet-audit | press-wrap | lost-bins |
+| E | meet-timer | press-audit | lost-match | maker-power |
+| F | press-history | lost-audit | maker-cut | library-transfer |
+| G | lost-index | maker-audit | library-notices | course-clashes |
+| H | maker-cache | library-audit | course-rounds | shuttle-fare |
 
 ## 试做与评阅
 
@@ -39,5 +80,8 @@
 
 - `python maintainer/campus-r2/verify.py` 仅运行版本库中可信的初始样例和参考实现。核对每个预期失败的测试名及数量。
 - `python maintainer/campus-r2/export.py practice-campus` 生成分阶段材料和独立考官包。打包前检查初始源码、参考实现摘要与第一阶段题面。
+- `python maintainer/campus-r2/export.py practice-new --expansion` 只生成此次新增 20 题的分阶段材料。每个题号下有阶段 1、阶段 2、仅考官三个独立 ZIP。
+- `python maintainer/campus-r2/export.py source-new --expansion --source-only` 每题仅导出 `src/*.py`。在支持在线命题的版本中，将单题源码 ZIP 用作命题素材。选中全部源码，理解与审阅题只读，编程题仅勾选对应源文件可写。为平台生成的 `tests/test_public.py` 保留路径。仍需按流程确认需求、审核、试考和发布。
 - 考官端新建出题任务后，在装有后端依赖的环境运行 `python maintainer/campus-r2/export.py upload-campus --task 实际任务编号`。工具调用项目内的打包器与后端校验器，每题生成一个私有 ZIP。请在对应的任务内上传，保留稳定的题号，勿上传离线试做包。
+- 已有旧题时，在上述命令末尾加 `--expansion` 即可仅打包此次新增的 20 题。私有题包包含评分与答案，不能当成源码 ZIP 提交给在线命题模型。
 - 部署时同步 backend/app/admin/campus_catalogue.json 与已有 booking_catalogue.json。公共目录展示首阶段预览。导入后要在平台登记相应的只读或可写工作区、每阶段可见内容和权限、评分规则及编程题隔离测试，再进行发布验收。当前没有在线绑定，不能作为已就绪题直接组卷。

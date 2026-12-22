@@ -3,6 +3,7 @@
 import json
 import runpy
 import unittest
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -19,7 +20,9 @@ class CampusPackages(unittest.TestCase):
     def test_student_archives_and_upload_versions(self):
         export = runpy.run_path(str(CAMPUS / "export.py"))["export"]
         items = json.loads(CATALOGUE.read_text(encoding="utf-8"))
-        self.assertEqual(len(items), 12)
+        self.assertEqual(len(items), 32)
+        self.assertEqual(len({i["source_commit"] for i in items}), 32)
+        self.assertEqual(len({i["title"] for i in items}), 32)
         with TemporaryDirectory() as temp:
             root = Path(temp)
             export(root / "student")
@@ -66,4 +69,44 @@ class CampusPackages(unittest.TestCase):
                         hashes.add(fingerprint)
                     self.assertEqual(len(hashes), 1)
                     versions.update(hashes)
-            self.assertEqual(len(versions), 12)
+            self.assertEqual(len(versions), 32)
+
+    def test_expansion_has_five_per_kind_and_separate_source_archives(self):
+        export = runpy.run_path(str(CAMPUS / "export.py"))["export"]
+        items = json.loads(CATALOGUE.read_text(encoding="utf-8"))
+        originals = {"library", "course", "shuttle"}
+        added = {
+            q["question_id"]: q
+            for q in items
+            if q["question_id"].split("-", 1)[0] not in originals
+        }
+        self.assertEqual(len(added), 20)
+        self.assertEqual(
+            sorted(Counter(q["kind"] for q in added.values()).values()), [5] * 4
+        )
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "source"
+            private = root / "private"
+            task = "author_" + uuid4().hex
+            export(source, expansion=True, source_only=True)
+            export(private, task, expansion=True)
+            for folder in (source, private):
+                self.assertEqual(
+                    {p.name for p in folder.iterdir()}, {k + ".zip" for k in added}
+                )
+            for key, item in added.items():
+                with self.subTest(question=key):
+                    path = ROOT / "problems/campus-r2" / key / "src"
+                    with ZipFile(source / (key + ".zip")) as z:
+                        self.assertEqual(
+                            z.namelist(),
+                            sorted("src/" + p.name for p in path.glob("*.py")),
+                        )
+                        for name in z.namelist():
+                            original = (path.parent / name).read_text(encoding="utf-8")
+                            self.assertEqual(z.read(name).decode(), original)
+                    manifest, _ = read_package((private / (key + ".zip")).read_bytes())
+                    self.assertEqual(manifest.source_version, item["source_commit"])
+            with self.assertRaises(ValueError):
+                export(root / "invalid", task, source_only=True)

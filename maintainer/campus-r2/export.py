@@ -15,6 +15,7 @@ BANK = ROOT / "backend/app/admin/campus_catalogue.json"
 PACK = ROOT / ".agents/skills/vibeeval-question-authoring/scripts/pack_question.py"
 PUBLIC = ROOT / "problems/campus-r2"
 CODING = {"feature_extension", "bug_fix"}
+EXPANSION = {"canteen", "meet", "press", "lost", "maker"}
 
 
 def contents(path):
@@ -95,16 +96,24 @@ def upload(item, task, output, document, entries):
             handle.write(data)
 
 
-def export(output, task=None):
+def export(output, task=None, *, expansion=False, source_only=False):
+    if source_only and task is not None:
+        raise ValueError("源码素材与私有上传包应分开导出")
     if task is not None:
         if not re.fullmatch(r"author_[0-9a-f]{32}", task):
             raise ValueError("请使用考官端实际创建的任务编号")
         if str(ROOT / "backend") not in sys.path:
             sys.path.insert(0, str(ROOT / "backend"))
     items = json.loads(BANK.read_text(encoding="utf-8"))
+    if expansion:
+        items = [i for i in items if i["question_id"].split("-", 1)[0] in EXPANSION]
     bundles = [(item, materials(item)) for item in items]
     output.mkdir(parents=True, exist_ok=False)
     for item, (document, prompts, public, hidden) in bundles:
+        if source_only:
+            sources = {k: v for k, v in public.items() if k.startswith("src/")}
+            archive(output / (item["question_id"] + ".zip"), sources)
+            continue
         if task:
             upload(item, task, output, document, public | hidden)
             continue
@@ -117,13 +126,16 @@ def export(output, task=None):
                 entries.update(public)
             archive(sub / f"阶段{n}.zip", entries)
         archive(sub / "仅考官.zip", {"QUESTION.md": document, **hidden})
-    if not task:
+    if not task and not source_only:
         (output / "使用说明.md").write_bytes(contents(HERE / "README.md"))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--task", help="考官端出题任务编号，提供时导出私有上传包")
+    parser.add_argument("--expansion", action="store_true", help="仅导出扩至 40 题时新增的 20 题")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--task", help="考官端出题任务编号，提供时导出私有上传包")
+    mode.add_argument("--source-only", action="store_true", help="每题仅导出在线命题用的源码 ZIP")
     args = parser.parse_args()
-    export(args.output, args.task)
+    export(args.output, args.task, expansion=args.expansion, source_only=args.source_only)

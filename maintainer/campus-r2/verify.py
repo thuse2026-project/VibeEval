@@ -19,6 +19,26 @@ FAILURES = {
     "library-transfer": {"add", "atomic", "after_failure", "reverse"},
     "course-clashes": {"weeks", "earlier", "contains", "plan"},
     "shuttle-fare": {"edge", "anchor", "repeat", "cards", "day"},
+    "canteen-cart": set(),
+    "meet-timer": set(),
+    "press-history": set(),
+    "lost-index": set(),
+    "maker-cache": set(),
+    "canteen-audit": {"quantity", "limit"},
+    "meet-audit": {"best", "rank"},
+    "press-audit": {"fill", "expiry"},
+    "lost-audit": {"site", "last"},
+    "maker-audit": {"ceil", "add"},
+    "canteen-pickup": {"batches", "ready", "fifo", "oversized", "empty", "iteration", "capacity"},
+    "meet-relay": {"eligible", "tie", "optimal", "distinct", "missing", "lexical", "inputs"},
+    "press-wrap": {"spacing", "tail", "paragraphs", "exact", "unicode", "iterator", "width"},
+    "lost-match": {"ratio", "eligible", "normalize", "bounds", "precision", "iterators", "limit"},
+    "maker-cut": {"kerf", "ordering", "first", "saw", "invalid", "iterator", "tight"},
+    "canteen-refund": {"balance", "scope", "retry", "multi"},
+    "meet-result": {"cancel", "missing", "extra", "teams"},
+    "press-feed": {"same_day", "last", "walk", "deleted", "duplicates"},
+    "lost-bins": {"separate", "outside", "same_name", "old", "unknown"},
+    "maker-power": {"machine", "reset", "repeated", "mixed"},
 }
 
 RUNNER = """
@@ -65,6 +85,10 @@ def verify(key, reference=False):
 
 if __name__ == "__main__":
     print("Python", sys.version.split()[0])
+    sources = {f.parent.name for f in SOURCES.glob("*/src")}
+    private = {f.parent.name for f in HERE.glob("*/test_private.py")}
+    if sources != FAILURES.keys() or private != FAILURES.keys():
+        raise RuntimeError("Sources, private checks and expected results must cover the same tasks")
     for key in FAILURES:
         baseline = verify(key)
         reference = verify(key, True) if FAILURES[key] else "reading"
