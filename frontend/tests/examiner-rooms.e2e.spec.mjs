@@ -543,7 +543,7 @@ test('a permitted examiner can start a paper with the exact ready version from e
   await page.goto(focused);
   await expect(start).toHaveCount(1);
   await start.click();
-  await expect(page.getByRole('heading', { name: '自选组卷' })).toBeVisible();
+  await expect(page.getByRole('form', { name: '创建考试房间' })).toBeVisible();
   const order = page.getByLabel('本场题序').getByRole('listitem');
   await expect(order).toHaveCount(1);
   await order.locator('summary').click();

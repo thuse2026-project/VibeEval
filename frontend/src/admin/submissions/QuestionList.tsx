@@ -230,6 +230,8 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
           : <p>{readyOnly ? '组卷只显示已就绪的版本，可在题库查看准备状态。' : '出题后上传题包，通过校验的题目会显示在这里。'}</p>}
       </div> : matches.length === 0 ? <div className="empty-state"><strong>没有匹配的题目</strong><button type="button" className="text-action" onClick={clear}>清除筛选</button></div>
       : <>
+        {!readyOnly && scope === 'public' && matches.some(q => q.import_status === 'validating') &&
+          <p className="flow-note">待绑定题可预览题面，绑定后可组卷。</p>}
         {!readyOnly && <div className="bank-header" aria-hidden="true">
           <span>题目</span><span>题型</span><span>仓库</span><span>准备状态</span>{actions && <span>操作</span>}
         </div>}

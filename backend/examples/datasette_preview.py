@@ -76,6 +76,10 @@ def create_preview():
     frontend = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     app.mount("/assets", StaticFiles(directory=frontend / "assets"), name="assets")
 
+    @app.get("/vibeeval-icon.png", include_in_schema=False)
+    def brand_icon():
+        return FileResponse(frontend / "vibeeval-icon.png", media_type="image/png")
+
     def index():
         return FileResponse(
             frontend / "index.html", headers={"Cache-Control": "no-store"}

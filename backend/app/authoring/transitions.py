@@ -18,10 +18,10 @@ _plain_observe = observe
 def _literal_origin(frame, module, trees):
     # Only match a return in a loop over a literal table of string pairs.
     # Expose the unique source line, never the loop's local variables.
-    import ast
+    import ast, os
     path=frame.f_code.co_filename
-    base="/workspace"+"/"+module.replace(".","/")
-    if path not in (base+".py", base+"/__init__.py"):
+    base=os.path.join("/workspace", *module.split("."))
+    if path not in (base+".py", os.path.join(base,"__init__.py")):
         return None
     if path not in trees:
         with open(path,encoding="utf-8") as file:

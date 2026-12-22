@@ -308,16 +308,15 @@ def grade_status(item):
 
 def summaries(db, request, query, now, status="", *, page_size=100):
     """One definition for dashboard, drill-down, grade filters and pagination."""
+    if status == "expired":
+        status = "blank"
     grading = status in GRADING_FILTERS
-    if status in ("invited", "expired"):
+    if status == "invited":
         query = query.where(
-            ExamSession.session_id.is_(None),
-            (
-                Invitation.expires_at <= now
-                if status == "expired"
-                else Invitation.expires_at > now
-            ),
+            ExamSession.session_id.is_(None), Invitation.expires_at > now
         )
+    elif status == "blank":
+        query = query.where(Invitation.expires_at <= now)
     elif status == "completed" or grading:
         query = query.where(ExamFlowAttempt.state_json["status"].astext == "completed")
     elif status in ("admitted", "in_progress"):
@@ -379,20 +378,6 @@ def list_rooms(
         query = room_query(examiner)
         if q:
             query = query.where(Invitation.candidate_name.icontains(q, autoescape=True))
-        # Keep the receipt check in exam_status. Reduce the number of unrelated
-        # attempts fetched when the examiner filters a large list by status.
-        if status == "invited":
-            query = query.where(
-                ExamSession.session_id.is_(None), Invitation.expires_at > now
-            )
-        elif status == "blank":
-            query = query.where(Invitation.expires_at <= now)
-        elif status == "completed":
-            query = query.where(
-                ExamFlowAttempt.state_json["status"].astext == "completed"
-            )
-        elif status in ("admitted", "in_progress"):
-            query = query.where(ExamSession.session_id.is_not(None))
         if cursor:
             previous = db.get(ExaminerRoom, cursor)
             if previous is None or previous.creator != examiner.username:

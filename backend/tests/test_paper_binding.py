@@ -6,6 +6,7 @@ import os
 import tempfile
 import time
 import unittest
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
@@ -294,14 +295,30 @@ class BindingTests(unittest.TestCase):
         ).raise_for_status()
         root = "/api/v1/admin/r2/questions"
         items = admin.get(root + "?scope=public").json()["items"]
-        self.assertEqual(len(items), 4)
+        self.assertEqual(len(items), 40)
+        self.assertEqual(len({q["question_id"] for q in items}), 40)
+        self.assertEqual(
+            Counter(q["kind"] for q in items),
+            {
+                "repository_understanding": 10,
+                "code_review": 10,
+                "feature_extension": 10,
+                "bug_fix": 10,
+            },
+        )
         versions = {q["question_version_id"] for q in items}
-        self.assertEqual(len(versions), 4)
+        self.assertEqual(len(versions), 40)
         for item in items:
-            self.assertEqual(item["import_status"], "fixed_only")
+            preview = item["question_version_id"] in bank.base.previews
+            self.assertEqual(
+                item["import_status"], "validating" if preview else "fixed_only"
+            )
             detail = admin.get(
                 f"{root}/{item['question_id']}/versions/{item['question_version_id']}"
             ).json()
+            if preview:
+                self.assertEqual(len(detail.pop("phases")), 2)
+                self.assertEqual(len(detail.pop("questions")), 1)
             self.assertEqual(detail, item)
         self.assertFalse(
             admin.get(root + "?scope=public&import_status=ready").json()["items"]

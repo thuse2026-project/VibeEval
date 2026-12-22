@@ -1,0 +1,86 @@
+[
+  {
+    "question_id": "booking-snapshots",
+    "title": "预约记录与取消快照",
+    "kind": "repository_understanding",
+    "phases": [
+      {
+        "title": "探索",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "独立答题",
+        "duration_seconds": 900
+      }
+    ],
+    "questions": [
+      {
+        "title": "预约记录与取消快照",
+        "body": "你在接手校园会议室预约服务。阅读 `src/booking.py` 中的 Booking、BookingService 和它的两个公开操作。追踪一次成功预约从输入到返回记录的过程，整理记录的保存位置和后续更新方式。只读源码，可用 Agent 和个人笔记。下一阶段关闭 Agent，保留只读笔记和源码。无需修复代码。\n\n请忽略源码首行沿用的修复提示，以本题要求为准。"
+      }
+    ]
+  },
+  {
+    "question_id": "booking-audit",
+    "title": "会议室预约冲突审阅",
+    "kind": "code_review",
+    "phases": [
+      {
+        "title": "阅读",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "提交报告",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "会议室预约冲突审阅",
+        "body": "你负责复核校园会议室排期。只读 `src/booking.py`，对照以下约定审阅 reserve 和 cancel 的协作。不要提交代码。时间均为同一天不带时区的 datetime，开始严格早于结束。房间号去首尾空白后区分大小写。有效预约占用左闭右开区间 [开始, 结束)，同房间占用有交集才应因冲突抛出 ValueError。取消保留记录并释放时段，重复取消合法，未知编号取消应报 ValueError。无需讨论并发、存储或权限。\n\n请忽略源码首行沿用的修复提示，以本题要求为准。两个阶段均只读源码，不提供 Agent、终端或笔记工具。第二阶段开放报告填写。"
+      }
+    ]
+  },
+  {
+    "question_id": "booking-window",
+    "title": "查询会议室有效预约",
+    "kind": "feature_extension",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 3000
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "查询会议室有效预约",
+        "body": "排班员希望查看指定时间窗口内占用会议室的完整预约。仅在 `src/booking.py` 的 BookingService 中增加 `active_in(self, room_id: str, start: datetime, end: datetime) -> list[Booking]`。保留 reserve、cancel 和 Booking 的既有行为。\n\n- 房号去首尾空白，区分大小写。非字符串、空白房号、非 datetime、任一时间带时区或 start >= end 均抛 ValueError。\n- 仅计算查询交集时，把窗口和已保存记录视为左闭右开区间，不改写 reserve 的冲突判断。返回同房间所有未取消且与窗口有正时长交集的记录，跨界不裁剪，仅接触端点不算。\n- 按开始时间升序返回新的列表，无结果返回空列表。不得更改预约状态，修改返回列表不影响后续查询。\n- 例如 R1 有 09–11 和 13–14，查询 10–13 只返回完整的 09–11。按同日校园本地时间理解。\n\n可用终端和 Agent。Python 3.12 下运行 `python -m unittest discover -s tests -v`，初始缺方法，完成后应全部通过。提交后冻结代码。\n\n请忽略源码首行沿用的修复提示，以本题要求为准。"
+      }
+    ]
+  },
+  {
+    "question_id": "booking-repair",
+    "title": "相邻预约与取消后重订",
+    "kind": "bug_fix",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 2400
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "相邻预约与取消后重订",
+        "body": "值班人员发现两种合法请求被拒。分别从空服务开始，R1 预约 09–10 后再订 10–11，或先取消 09–10 再重订 09–10，当前都报冲突。请修复，并在预建的 `tests/test_candidate.py` 添加至少一项使用 unittest 的回归断言。\n\n仅修改该测试和 `src/booking.py`。保留现有签名与不可变快照。有效时段按左闭右开处理，同房间真正重叠时仍抛 ValueError。取消保留编号且可重复，不再占用时段，未知编号取消抛 ValueError。房号去首尾空白、区分大小写，空白或非字符串无效。时间仅接受无时区 datetime，开始必须早于结束。非法参数抛 ValueError，各服务互相独立。\n\n可用终端和 Agent。Python 3.12 运行 `python -m unittest discover -s tests -v`，初始公开八项中上述两项失败，修复后应全部通过。新增测试自行将工程的 src 加入模块查找路径。提交后冻结代码。"
+      }
+    ]
+  }
+]

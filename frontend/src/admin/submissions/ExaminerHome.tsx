@@ -5,15 +5,16 @@ import { ApiError } from '../../shared/api';
 import { minute, request, resultUrl, reviewUrl, type Listing } from './roomModel';
 import './examiner-home.css';
 
-type MonitorGroup = { label: string; status: string; empty: string; icon: 'play' | 'lock' | 'check' };
+type MonitorGroup = { label: string; status: string; empty: string; icon: 'activity' | 'clock' | 'check' };
+type MonitorReading = { listing?: Listing; failed: boolean };
 const monitorGroups: MonitorGroup[] = [
-  { label: '考试中', status: 'in_progress', empty: '暂无进行中的考试', icon: 'play' },
-  { label: '待入场', status: 'invited', empty: '暂无待入场考生', icon: 'lock' },
+  { label: '考试中', status: 'in_progress', empty: '暂无进行中的考试', icon: 'activity' },
+  { label: '待入场', status: 'invited', empty: '暂无待入场考生', icon: 'clock' },
   { label: '已交卷', status: 'completed', empty: '暂无交卷', icon: 'check' },
 ];
 
 function ExamMonitor({ onExpired }: { onExpired: () => void }) {
-  const [snapshot, setSnapshot] = useState<PromiseSettledResult<Listing>[] | null>(null);
+  const [snapshot, setSnapshot] = useState<MonitorReading[] | null>(null);
   const [updatedAt, setUpdatedAt] = useState(0);
   const [reading, setReading] = useState(true);
   const [expanded, setExpanded] = useState(false);
@@ -35,18 +36,22 @@ function ExamMonitor({ onExpired }: { onExpired: () => void }) {
         onExpired();
         return;
       }
-      setSnapshot(results);
-      setUpdatedAt(Date.now());
+      setSnapshot(previous => results.map((result, index) => result.status === 'fulfilled'
+        ? { listing: result.value, failed: false }
+        : { listing: previous?.[index].listing, failed: true }));
+      if (results.some(result => result.status === 'fulfilled')) setUpdatedAt(Date.now());
       setReading(false);
     }
     void read();
     const timer = window.setInterval(() => void read(), 45000);
     const resume = () => { if (document.visibilityState === 'visible') void read(); };
     document.addEventListener('visibilitychange', resume);
+    window.addEventListener('focus', resume);
     return () => {
       active = false;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('focus', resume);
     };
   }, [onExpired, revision]);
 
@@ -61,10 +66,10 @@ function ExamMonitor({ onExpired }: { onExpired: () => void }) {
       {snapshot ? <ul className="desk-monitor-summary" aria-label="房间状态摘要">
         {monitorGroups.map((group, index) => {
           const result = snapshot[index];
-          const state = result.status === 'rejected' ? 'error' : result.value.items.length ? group.status : 'empty';
+          const state = result.failed ? 'error' : result.listing?.items.length ? group.status : 'empty';
           return <li key={group.status} data-state={state}>
             <span className="desk-status-icon"><WorkspaceIcon name={state === 'error' ? 'close' : group.icon} /></span>
-            {result.status === 'rejected' ? <span role="alert">{group.label}读取失败</span>
+            {result.failed ? <span role="alert">{group.label}读取失败</span>
               : <>{group.label}{state === 'empty' && <> <small>无</small></>}</>}
           </li>;
         })}
@@ -86,8 +91,8 @@ function ExamMonitor({ onExpired }: { onExpired: () => void }) {
           return <section key={group.status} className="desk-monitor-group">
             <h3><span className="desk-monitor-dot" data-status={group.status} aria-hidden="true" />{group.label}</h3>
             <div className="desk-monitor-rooms">
-              {result?.status === 'rejected' && <p>暂时无法读取，请刷新。</p>}
-              {result?.status === 'fulfilled' && (result.value.items.length ? <ul>{result.value.items.map(room =>
+              {result?.failed && <p>{result.listing ? '上次记录 · 暂时无法更新' : '暂时无法读取，请刷新。'}</p>}
+              {result?.listing && (result.listing.items.length ? <ul>{result.listing.items.map(room =>
                 <li key={room.id}>
                   <a href={group.status === 'completed' && room.grading?.review_submission_id
                     ? reviewUrl(room.grading.review_submission_id, room.id) : resultUrl(room.id)}>
@@ -104,7 +109,7 @@ function ExamMonitor({ onExpired }: { onExpired: () => void }) {
                     <WorkspaceIcon name="forward" />
                   </a>
                 </li>)}</ul> : <p>{group.empty}</p>)}
-              {group.status !== 'completed' && result?.status === 'fulfilled' && result.value.next_cursor &&
+              {group.status !== 'completed' && result?.listing?.next_cursor &&
                 <a className="desk-monitor-more" href={roomsPath + '?status=' + group.status}>查看全部{group.label}房间</a>}
             </div>
           </section>;

@@ -1,0 +1,706 @@
+[
+  {
+    "question_id": "library-route",
+    "title": "图书馆 · 追踪预约和释放记录",
+    "kind": "repository_understanding",
+    "source_commit": "sha256:341175806a1abc5203db4af3a1ff1fbe53d3f4a4eaab7fb29596fc020ac4db2a",
+    "phases": [
+      {
+        "title": "仓库探索",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "独立答题",
+        "duration_seconds": 900
+      }
+    ],
+    "questions": [
+      {
+        "title": "图书馆 · 追踪预约和释放记录",
+        "body": "馆员发现读者用带空格的册号也能预约，释放预约时却有时找不到记录。请阅读 `catalogue.py` 的 `index` 和 `desk.py` 的 `Desk`，梳理从书目导入、占位到释放的调用链，区分馆藏、占用状态和事件记录。按源码现状解释，无需提出修复。\n\n探索期间只读源码，可以使用 Agent 和编辑个人笔记。提交或到时再开放五个独立问题，届时只读源码和笔记，关闭 Agent。"
+      }
+    ]
+  },
+  {
+    "question_id": "course-plan",
+    "title": "选课 · 先修课依赖与环路定位",
+    "kind": "repository_understanding",
+    "source_commit": "sha256:1b21ec20d892c462ca0eca7a4dae2927494bd4aa92a32273add8199323a4ecd2",
+    "phases": [
+      {
+        "title": "仓库探索",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "独立答题",
+        "duration_seconds": 900
+      }
+    ],
+    "questions": [
+      {
+        "title": "选课 · 先修课依赖与环路定位",
+        "body": "教务系统从先修关系生成学习计划。请从 `pool.py` 的 `requirements` 和 `planner.py` 的 `Planner.plan` 入手，梳理课程依赖如何被保存、访问和加入结果。留意每次调用与当前递归路径的状态有何区别。无需修改代码。\n\n探索期间只读源码，可以使用 Agent 和编辑个人笔记。提交或到时再开放五个独立问题，届时只读源码和笔记，关闭 Agent。"
+      }
+    ]
+  },
+  {
+    "question_id": "shuttle-feed",
+    "title": "校车 · 到站看板如何合并推送",
+    "kind": "repository_understanding",
+    "source_commit": "sha256:4dc9867ef3ff3fb954d6f3e8f387a1a5c1fe8ce5f69cc8e8294e9931c9e2912f",
+    "phases": [
+      {
+        "title": "仓库探索",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "独立答题",
+        "duration_seconds": 900
+      }
+    ],
+    "questions": [
+      {
+        "title": "校车 · 到站看板如何合并推送",
+        "body": "校车定位系统会重发消息，也会撤回预计到站时间。请从 `events.py` 的 `Update`、`latest` 和 `board.py` 的 `Board` 入手，追踪一次批量更新到乘客查询的过程。重点区分推送内容、看板保存的内容和乘客看到的内容。\n\n探索期间只读源码，可以使用 Agent 和编辑个人笔记。提交或到时再开放五个独立问题，届时只读源码和笔记，关闭 Agent。"
+      }
+    ]
+  },
+  {
+    "question_id": "library-audit",
+    "title": "图书馆 · 核对多册逾期账单",
+    "kind": "code_review",
+    "source_commit": "sha256:2bd5c8dd7f37e16137e93d87da497a9b8588f28359c3ab9f4e348e11b12874e8",
+    "phases": [
+      {
+        "title": "阅读源码",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "填写缺陷报告",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "图书馆 · 核对多册逾期账单",
+        "body": "图书馆把逾期归还记录汇总为应缴金额。审阅 `src/fees.py` 中的 line_fee 和 invoice。每条 Return 是一次独立归还，late_days 是非负整数，金额单位为分。\n\n- 每册前两天免收费用，仅对超出两天的部分每天收 50 分，每册最多收 600 分。\n- 每位读者的账单为其所有记录逐册计费后相加，总额没有上限。不同读者的记录可以交错出现，编号大小写敏感。\n- 没有匹配记录时返回 0。只讨论上述合法输入，不考虑重复上报、货币换算、数据库或并发。\n\n阅读期间只读源码，不提供 Agent、终端或笔记工具。提交或到时进入独立报告阶段，仍可查阅源码。无需改代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "course-audit",
+    "title": "选课 · 成绩更正版本审阅",
+    "kind": "code_review",
+    "source_commit": "sha256:f6ba669b69e2755c9e3319c2b8c432d016cd50e6667ffe06dd611f36417d38ef",
+    "phases": [
+      {
+        "title": "阅读源码",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "填写缺陷报告",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "选课 · 成绩更正版本审阅",
+        "body": "助教把多次批改事件交给 `src/scores.py` 的 current，要求生成某学生的成绩表。每条 Submission 依次记录学生号、作业号、正整数版次和分数。输入按接收顺序排列，版次可能乱序。\n\n- 学生号和作业号区分大小写。只统计指定学生，每份作业单独选一条。\n- None 代表尚未批改，应跳过。整数 0 到 100 都是有效成绩。\n- 对有效成绩选最大版次，同一作业同一版次出现多条有效成绩时，保留最先接收的一条。\n- 返回以作业号为键、分数为值的字典。无有效成绩的作业不出现。只讨论合法事件，不评价鉴权、持久化或并发。\n\n阅读期间只读源码，不提供 Agent、终端或笔记工具。提交或到时进入独立报告阶段，仍可查阅源码。无需改代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "shuttle-audit",
+    "title": "校车 · 团体候车队列审阅",
+    "kind": "code_review",
+    "source_commit": "sha256:bf2ddd70f6d75a882d4740d0c8202846696c078a6a76b1c31be447e5f20a4965",
+    "phases": [
+      {
+        "title": "阅读源码",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "填写缺陷报告",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "校车 · 团体候车队列审阅",
+        "body": "校车调度员从多条线路共用的队列中为一辆车放行旅客。审阅 `src/boarding.py` 的 board(queue, line, seats)。队列按到站先后排列，Group 的三个字段依次为线路、唯一票号和正整数人数。座位数为非负整数。\n\n- 只有线路精确匹配的团队可上车，团队不能拆分，实际人数占用等量座位。\n- 同线路严格先到先上。若队首的同线路团队无法整体上车，此后的同线路团队都须继续等待。其他线路不消耗座位，也不阻塞本车。\n- 返回二元组，第一项是已上车票号列表，第二项是剩余团队对象列表。两个列表都保持原相对顺序。\n- 无需评价非法输入、后续班次、票价或线程安全。\n\n阅读期间只读源码，不提供 Agent、终端或笔记工具。提交或到时进入独立报告阶段，仍可查阅源码。无需改代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "library-notices",
+    "title": "图书馆 · 按读者生成到期提醒",
+    "kind": "feature_extension",
+    "source_commit": "sha256:54b63d3a6cb4e7af41817f7ec093762ff310ad296b10ed89fb313fcd92584224",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 3000
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "图书馆 · 按读者生成到期提醒",
+        "body": "馆员每天给有逾期或即将到期借阅的读者发一封合并提醒。补全 `src/notices.py` 的 Circulation.notices(today, horizon)。Loan 的字段依次是唯一册号 copy、读者号 reader、到期日 due 和是否已还 returned。两个编号是区分大小写的非空字符串，due 是非负整数日序号，借阅数据已校验。\n\n1. today 和 horizon 必须都是非负的内置 int，布尔值也无效。任一无效都抛 ValueError，即使馆藏为空。\n2. 只包含未还且 due 不大于 today + horizon 的记录。逾期全部纳入，horizon 为 0 时包含当日和此前的欠书。\n3. 返回一个新字典，按读者号升序插入键。值为全新的列表，元素是 (册号, due - today) 元组，负数表示逾期。每组先按到期日升序，再按册号升序。字符串按 Python 默认顺序比较。\n4. 没有匹配记录的读者不建键，无结果返回空字典。不得改变借阅状态或 outstanding 的行为，修改返回结果不得影响下次查询。\n\n例：甲借 a 册第 7 天到期，b 册第 11 天到期，均未归还。第 9 天查未来 2 天，应返回 `{\"甲\": [(\"a\", -2), (\"b\", 2)]}`。\n\n仅可修改 `src/notices.py`，保留其余接口。编程阶段可用 Agent 和终端。用 Python 3.12 在工程根目录运行 `python -m unittest discover -s tests -v`。初始两组公开测试均因接口尚未实现而报错，完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "course-rounds",
+    "title": "选课 · 多轮志愿分配",
+    "kind": "feature_extension",
+    "source_commit": "sha256:9c410a530d5d4dfe66d5a9e0a0f966c6979340d89ad90ffe3cfc212db57b7dab",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 3000
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "选课 · 多轮志愿分配",
+        "body": "教务处希望先处理所有人的第一志愿，再进入第二轮。补全 `src/allocation.py` 的 allocate(capacity, bids)。capacity 是课程号到容量的字典，bids 为按报名先后给出 Bid 的有限可迭代对象，可能只能遍历一次。每人的 choices 是按志愿顺序排列的元组，允许为空。学生号和课程号都是区分大小写的非空字符串。\n\n1. 容量必须是非负的内置 int，布尔值无效。任何容量非法或学生号重复均抛 ValueError，即使相应课程无人申报。\n2. 每轮按报名顺序遍历未录取的学生，一人只看这一轮对应位置。课程有空位即录取并扣一个名额，已录取者不再参与。\n3. 未知课程、名额为零和缺少该轮志愿均跳过本轮。重复志愿保留原位置，不压缩序列。直到所有志愿处理完毕。\n4. 返回按报名顺序插入的字典，每位学生映射到所获课程，未录取为 None。不得修改输入、跨次保留余量或改变 demand 的行为。\n\n例：B 只有 1 个名额，先到的 a 填 (X, B)，后到的 b 只填 B，X 不存在。返回 `{\"a\": None, \"b\": \"B\"}`。\n\n仅可修改 `src/allocation.py`，保留其余接口。编程阶段可用 Agent 和终端。用 Python 3.12 在工程根目录运行 `python -m unittest discover -s tests -v`。初始两组公开测试均因接口尚未实现而报错，完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "shuttle-next",
+    "title": "校车 · 停运期间的下一班车",
+    "kind": "feature_extension",
+    "source_commit": "sha256:4a3e20cf6c8935affa4d01ce2ea6a2b965e35ff6a2cd61cee0f8d5f71258fb45",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 3000
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "校车 · 停运期间的下一班车",
+        "body": "校车时刻表每天重复，临时停运只影响公告上的具体时段。补全 `src/dispatch.py` 的 next_bus(trips, closures, line, now)。\n\n- Trip(line, minute, bus) 的 minute 是每天从午夜起算的分钟，范围 0 至 1439。Closure(line, start, end) 是从第 0 天零点起算的绝对分钟区间 [start, end)，允许跨日、重叠。线路和车号都是区分大小写的非空字符串，记录保证合法。两个输入都是有限可迭代对象，可能只能遍历一次，顺序不限。\n- now 是非负的内置 int 绝对分钟，布尔值无效。否则抛 ValueError。只找指定线路在 [now, now + 1440) 内的发车，含当前分钟。\n- 排除落在该线路任一停运区间内的发车。返回最早可乘的 (绝对发车分钟, 车号) 元组，同时发车按 Python 默认字符串顺序取最小车号。无车返回 None。\n- 不得改动输入，不改变 timetable 的已有行为。\n\n例：现在是第 0 天 23:55（1435），N 线只有每天第 15 分钟发车的 B 车，若无停运则返回 (1455, \"B\")。\n\n仅可修改 `src/dispatch.py`，保留其余接口。编程阶段可用 Agent 和终端。用 Python 3.12 在工程根目录运行 `python -m unittest discover -s tests -v`。初始两组公开测试均因接口尚未实现而报错，完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "library-transfer",
+    "title": "图书馆 · 修复跨馆调拨库存",
+    "kind": "bug_fix",
+    "source_commit": "sha256:c55682ffc2a43f8ce1c330b9cec708a639ef1b89e0b9ba404e8bfdf28da6d7f1",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 2400
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "图书馆 · 修复跨馆调拨库存",
+        "body": "两馆调拨后，目的馆的旧书似乎消失了。有时调拨被拒，源馆却留下了负数。请修复 `src/stock.py` 的 Stock.move(source, target, copies)。\n\n- 初始库存是从区分大小写的非空馆号到非负整数的字典。馆号参数为字符串。先验证数量和同馆限制。copies 必须是内置正整数，禁止布尔值，同馆调拨或数量无效均抛 ValueError。\n- 上述检查通过后，任一馆号未知时抛 KeyError。若源馆余额不足则抛 ValueError。任何失败均不得改变库存。\n- 成功时从源馆扣除相应册数，给目标馆增加同样册数。允许调空，返回 (源馆新余额, 目的馆新余额)，其他馆保持不变。保留 snapshot 的独立快照和各实例隔离。\n- 复现一：A 有 5 册、B 有 3 册，从 A 调 2 册到 B，预期 (3, 5)，当前返回 (3, 2)。复现二：新建 A 有 1 册、B 有 0 册，调 2 册失败后 A 应保持 1 册，当前变为 -1。\n\n仅可修改 `src/stock.py`，保留其余接口。编程阶段可用 Agent 和终端。用 Python 3.12 在工程根目录运行 `python -m unittest discover -s tests -v`。初始两组公开测试均未通过，完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "course-clashes",
+    "title": "选课 · 找回漏报的排课冲突",
+    "kind": "bug_fix",
+    "source_commit": "sha256:bc6dd68559c1254e062908215c9b1c1ef8fad5590964077281bc9293360acbf1",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 2400
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "选课 · 找回漏报的排课冲突",
+        "body": "教务排课在两种情况下漏报冲突。请修复 `src/schedule.py` 中的 clashes，并保证 insert 正常工作。\n\n- Lesson 记录课程号、星期、开课周集合、开始和结束时刻。输入均合法，周集合是非空正整数 frozenset，时刻是同一日的整数且开始严格早于结束。课程号不参与冲突判定。\n- 同星期、至少一个共同开课周、时段有正长度交集，这三个条件同时满足才冲突。时段为左闭右开，首尾相接允许。交换两节课的位置应得到相同布尔值。\n- insert 接受原课表元组和一节候选课，与任一已有课冲突则抛 ValueError，否则返回按原顺序在末尾追加候选课的新元组，原课表不变。\n- 复现一：周一第 1、2 周的 [9,11) 与周一第 2、3 周的 [10,13) 被判为不冲突。复现二：同周同星期，先传 [10,12)，再传 [9,11) 也被判为不冲突。两例均应返回 True。\n\n仅可修改 `src/schedule.py`，保留其余接口。编程阶段可用 Agent 和终端。用 Python 3.12 在工程根目录运行 `python -m unittest discover -s tests -v`。初始两组公开测试均未通过，完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "shuttle-fare",
+    "title": "校车 · 修复换乘计费窗口",
+    "kind": "bug_fix",
+    "source_commit": "sha256:b0faaf8e1fc5bb72515375e6b09b79c9b0eeddd190bd74c0a03a4535d8043de7",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 2400
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "校车 · 修复换乘计费窗口",
+        "body": "乘车记录显示，有人恰好第 30 分钟被多扣钱，也有人连续换乘一直没有再付费。请修复 `src/fares.py` 中的 charges(taps)。\n\n- 有限输入按绝对分钟非降序给出，可能为一次性迭代器。Tap(card, minute) 的卡号为区分大小写的非空字符串，minute 为非负整数，允许同一分钟多次刷卡。输入保证合法。\n- 每张卡首次刷卡收 200 分。距这张卡最近一次实际付费不超过 30 分钟时收 0 分。免费换乘不延长时限，超出时再次收 200 分并重开窗口。\n- 跨午夜继续计算，按原刷卡顺序返回收费列表。空输入返回空列表。不得改动输入，不同调用间互不继承状态。\n- 复现一：单卡在 0、30 分钟刷卡，当前返回 [200, 200]，预期 [200, 0]。复现二：单卡在 5、25、36 分钟刷卡，当前返回 [200, 0, 0]，预期 [200, 0, 200]。\n\n仅可修改 `src/fares.py`，保留其余接口。编程阶段可用 Agent 和终端。用 Python 3.12 在工程根目录运行 `python -m unittest discover -s tests -v`。初始两组公开测试均未通过，完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "canteen-cart",
+    "title": "食堂 · 购物车里的两种价格",
+    "kind": "repository_understanding",
+    "source_commit": "sha256:abae58d280c2205bf262b7862bedafca65b9d55135346d2efedf7cb7090d5e6e",
+    "phases": [
+      {
+        "title": "仓库探索",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "独立答题",
+        "duration_seconds": 900
+      }
+    ],
+    "questions": [
+      {
+        "title": "食堂 · 购物车里的两种价格",
+        "body": "午餐时段会重新发布菜单。顾客发现同一道菜有时合并成一行，有时保留两种单价。请从 `src/menu.py` 的 `load` 读到 `src/cart.py` 的 `Cart`，梳理加入、刷新、报价和打印小票各自读取的状态。金额以分计，只解释现有行为。\n\n探索期间只读源码，可用 Agent 和编辑个人笔记。提交或到时开放五个问题，届时仅可查阅源码和只读笔记，关闭 Agent。"
+      }
+    ]
+  },
+  {
+    "question_id": "meet-timer",
+    "title": "运动会 · 计时门如何认定一圈",
+    "kind": "repository_understanding",
+    "source_commit": "sha256:7dfa746c91fe66c1705454072e3481e48703609f2559108e8253b33bd785a577",
+    "phases": [
+      {
+        "title": "仓库探索",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "独立答题",
+        "duration_seconds": 900
+      }
+    ],
+    "questions": [
+      {
+        "title": "运动会 · 计时门如何认定一圈",
+        "body": "两名选手经过计时门时产生了交错读数。请阅读 `src/gate.py` 的 `Hit` 与 `crossings`、`src/laps.py` 的 `complete` 和 `best`，梳理原始记录到最佳圈速榜的变化。留意生成器何时向上游取数。按当前源码解释，不修改规则。\n\n探索期间只读源码，可用 Agent 和编辑个人笔记。提交或到时开放五个问题，届时仅可查阅源码和只读笔记，关闭 Agent。"
+      }
+    ]
+  },
+  {
+    "question_id": "press-history",
+    "title": "校报 · 追踪草稿的撤销与重做",
+    "kind": "repository_understanding",
+    "source_commit": "sha256:051df748c4934d8451de0276934b93674bee8bc92b35c3f5a9ceb06d99a45529",
+    "phases": [
+      {
+        "title": "仓库探索",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "独立答题",
+        "duration_seconds": 900
+      }
+    ],
+    "questions": [
+      {
+        "title": "校报 · 追踪草稿的撤销与重做",
+        "body": "校报编辑器支持改标题、标签及撤销重做。请串联 `src/draft.py` 的 `draft` 与 `src/editor.py` 的 `Editor`，梳理一次保存怎样改变当前稿和两组历史记录。按源码描述行为，不需要改动编辑器。\n\n探索期间只读源码，可用 Agent 和编辑个人笔记。提交或到时开放五个问题，届时仅可查阅源码和只读笔记，关闭 Agent。"
+      }
+    ]
+  },
+  {
+    "question_id": "lost-index",
+    "title": "失物招领 · 公告检索与撤回",
+    "kind": "repository_understanding",
+    "source_commit": "sha256:b7fdda8652776e21916fe89b1ef9d8f64d0e08f63f9875b35d4ce092cbc29560",
+    "phases": [
+      {
+        "title": "仓库探索",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "独立答题",
+        "duration_seconds": 900
+      }
+    ],
+    "questions": [
+      {
+        "title": "失物招领 · 公告检索与撤回",
+        "body": "失物招领处允许按编号更新公告，学生也能用多个关键词查询。请追踪 `src/terms.py` 的 `tokens` 与 `src/notice.py` 的 `Notices`，说明同一份公告在发布、检索、替换和撤回时涉及哪些记录。只按当前实现作答。\n\n探索期间只读源码，可用 Agent 和编辑个人笔记。提交或到时开放五个问题，届时仅可查阅源码和只读笔记，关闭 Agent。"
+      }
+    ]
+  },
+  {
+    "question_id": "maker-cache",
+    "title": "创客工坊 · 哪一次会重新渲染",
+    "kind": "repository_understanding",
+    "source_commit": "sha256:b9cd786063e30fb39842ad1b5a3a5224fcb4910ac56ad91fb54a421815f9a337",
+    "phases": [
+      {
+        "title": "仓库探索",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "独立答题",
+        "duration_seconds": 900
+      }
+    ],
+    "questions": [
+      {
+        "title": "创客工坊 · 哪一次会重新渲染",
+        "body": "工坊预览器按模型及参数缓存渲染结果。请从 `src/settings.py` 的 `key`、`estimate` 看起，追踪 `src/cache.py` 中的 `Preview.show` 和 `models`，区分参数、显示值和渲染次数。只分析给定实现。\n\n探索期间只读源码，可用 Agent 和编辑个人笔记。提交或到时开放五个问题，届时仅可查阅源码和只读笔记，关闭 Agent。"
+      }
+    ]
+  },
+  {
+    "question_id": "canteen-audit",
+    "title": "食堂 · 满减券结算审阅",
+    "kind": "code_review",
+    "source_commit": "sha256:5aab312d8aa7cfe7d486b79abeb17cc2347e2c73342ffaedfffc1d9bd9b3acb8",
+    "phases": [
+      {
+        "title": "阅读源码",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "填写缺陷报告",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "食堂 · 满减券结算审阅",
+        "body": "请审阅 `src/settlement.py` 的 `payable(lines, coupon)`。lines 是已核验的 Line 列表，字段依次为非负整数单价 cents、正整数数量 count、能否参加活动的布尔值 eligible。coupon 是非负整数面额，金额单位均为分。\n\n- 订单原价是全部商品按购买数量计算的总价。仅参与活动的商品计入满减门槛，同一行买多份时每份都算。\n- 参与活动的商品总价满 1500 分可用一张券，优惠金额不能超过券面额，也不能超过参与活动的商品总价。\n- 返回订单优惠后的应付金额。空订单为 0，不考虑叠券、运费或异常输入。\n\n阅读期间仅可查阅源码，不提供 Agent、终端或笔记工具。提交或到时进入独立报告阶段，仍可只读源码。无需改动代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "meet-audit",
+    "title": "运动会 · 跳远成绩榜审阅",
+    "kind": "code_review",
+    "source_commit": "sha256:a271e23871b2672d2703fed9c0b3bd87e8eb31df3f8a99a9b4bd4d8acb27daca",
+    "phases": [
+      {
+        "title": "阅读源码",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "填写缺陷报告",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "运动会 · 跳远成绩榜审阅",
+        "body": "请审阅 `src/podium.py` 的 `ranking(jumps)`。输入是按试跳先后排列的 Jump 列表，含区分大小写的非空字符串号码 bib、以厘米为单位的非负整数成绩 distance 和布尔犯规标记 foul。选手的试跳可以交错。\n\n- 忽略犯规的试跳。每人仅以最高的有效成绩上榜一次，无有效成绩者不上榜。\n- 名次等于严格超过该选手成绩的上榜人数加一。并列者名次相同，按号码的 Python 字符串升序展示。\n- 返回按成绩降序排列的 (名次, 号码, 成绩) 元组列表。无有效记录时返回空列表。无需处理其他加赛规则或非法记录。\n\n阅读期间仅可查阅源码，不提供 Agent、终端或笔记工具。提交或到时进入独立报告阶段，仍可只读源码。无需改动代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "press-audit",
+    "title": "校报 · 首页选稿规则审阅",
+    "kind": "code_review",
+    "source_commit": "sha256:9128a5738e40b12bce80f0b3258f9ffc6e8ac519f2dcab4c07cdba061577b55a",
+    "phases": [
+      {
+        "title": "阅读源码",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "填写缺陷报告",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "校报 · 首页选稿规则审阅",
+        "body": "审阅 `src/bulletin.py` 中的 `front_page(articles, desk, now, limit)`。articles 是 Article 列表，字段依次为唯一稿号 slug、栏目 desk、审批标志 approved、发布时间 publish_at、下架时间 expires_at。稿号与栏目是区分大小写的字符串。时间均为同一时钟的整数刻度，未设下架时间用 None 表示，已设时晚于发布时间。limit 为非负整数。\n\n- 返回指定栏目的已批准稿件。到达发布时间即可展示，到达下架时间立刻停止展示。\n- 最多展示 limit 篇。如符合条件的稿件足够，需填满全部位置。按发布时间从晚到早排列，同一时刻按稿号的 Python 字符串升序排列。\n- 仅返回稿号列表，没有可用位置或合格稿件时返回空列表。无需考虑字段校验或其他栏目推荐。\n\n阅读期间仅可查阅源码，不提供 Agent、终端或笔记工具。提交或到时进入独立报告阶段，仍可只读源码。无需改动代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "lost-audit",
+    "title": "失物招领 · 分站未结工单审阅",
+    "kind": "code_review",
+    "source_commit": "sha256:f3f12a1723428c2f9cea32849f504c2c219b89b4b82803370ce418a36a801688",
+    "phases": [
+      {
+        "title": "阅读源码",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "填写缺陷报告",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "失物招领 · 分站未结工单审阅",
+        "body": "失物招领处需要一张跨站点的未结工单汇总表。请检查 `src/claims.py` 的 `counts(claims)`。输入按更新先后排列，Claim 的字段依次为分站 site、站内单号 ticket、分类 category、是否已结 resolved。前三项是区分大小写的非空字符串，最后一项是布尔值。\n\n- 每个分站自行发号。同一站点、同一单号的多条记录表示同一工单，站点不同则彼此独立。\n- 以每份工单最后一次更新的状态与分类为准。允许更正分类、结案和重新打开。\n- 返回所有分站合计的字典，键为分类，值为该分类的未结工单数。没有未结工单的分类不保留，字典次序不限。不考虑乱序补发。\n\n阅读期间仅可查阅源码，不提供 Agent、终端或笔记工具。提交或到时进入独立报告阶段，仍可只读源码。无需改动代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "maker-audit",
+    "title": "创客工坊 · 板材采购单审阅",
+    "kind": "code_review",
+    "source_commit": "sha256:c2b5d1b33199c3d6aa2a1f3db3bb626c3a359e34889f9d03ee3b018257235445",
+    "phases": [
+      {
+        "title": "阅读源码",
+        "duration_seconds": 1200
+      },
+      {
+        "title": "填写缺陷报告",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "创客工坊 · 板材采购单审阅",
+        "body": "请审阅 `src/sheets.py` 的 `purchase(batches)`。输入为已校验的 Batch 列表，字段依次为非空且区分大小写的材质名 material、正整数零件数 pieces、每张板可做的正整数件数 per_sheet。\n\n- 每批单独领整张板，必须做足全部零件。剩余材料不能转给其他批次，即使材质相同也不能混批生产。\n- 同一材质可有不同规格的批次，输入可能交错。采购单是以材质为键、满足所有批次所需最少整板数为值的字典。\n- 空列表返回空字典，键的顺序不限。无需考虑采购折扣、库存和损耗。\n\n阅读期间仅可查阅源码，不提供 Agent、终端或笔记工具。提交或到时进入独立报告阶段，仍可只读源码。无需改动代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "canteen-pickup",
+    "title": "食堂 · 取餐柜分批装单",
+    "kind": "feature_extension",
+    "source_commit": "sha256:84f9f27161cbaf06f1d4a1c266e7702aede9f813aef0b4ca9270c8e79ffb4e10",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 3000
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "食堂 · 取餐柜分批装单",
+        "body": "取餐柜每批能容纳固定份数。补全 `src/kitchen.py` 的 `pickup_rounds(orders, capacity)`，供值班员按出餐顺序装柜。orders 是可迭代对象，可能只能遍历一次。每条 Order 的字段依次为唯一非空字符串单号 number、非负整数出餐时刻 ready、正整数份数 size、布尔取消标记 cancelled。订单字段已校验。\n\n1. capacity 必须是内置正整数，布尔值无效。容量无效即抛 ValueError，即使没有订单。\n2. 排除已取消订单。任一有效订单份数超过柜容量，整次调用抛 ValueError。已取消的大单不触发错误。\n3. 按 ready 升序，同刻按单号的 Python 字符串升序。依次将整单放入当前批，恰好装满允许。放不下就关闭当前批，另开一批装入该单。不可跳过、拆分或回填已关闭的批次。\n4. 返回新列表，每个元素是该批的单号元组，保持装柜顺序。没有有效订单返回空列表。不得修改输入列表，保留 active 的行为。\n\n若容量为 5，按序出餐的 A、B、C 各有 3、3、2 份，应返回 `[(\"A\",), (\"B\", \"C\")]`。\n\n仅可修改 `src/kitchen.py`，保留其余接口。编程阶段可用终端和 Agent。使用 Python 3.12 标准库，在工程根目录执行 `python -m unittest discover -s tests -v`。初始两组公开测试因功能尚未实现而报错。完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "meet-relay",
+    "title": "运动会 · 三棒接力选人",
+    "kind": "feature_extension",
+    "source_commit": "sha256:1a2dd16e9e365b345e6b15ccfacf01b3034db25d8a7bf94d229eb46340ce3245",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 3000
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "运动会 · 三棒接力选人",
+        "body": "体育部需要为三棒接力安排阵容。补全 `src/relay.py` 的 `team(runners)`。输入为至多 40 位运动员的可迭代对象，可能只能遍历一次。Runner 包含唯一非空字符串 bib，以及第一、二、三棒的预计秒数 first、second、third。秒数为正整数，None 表示不具备该棒资格。输入已校验。\n\n1. 每棒恰选一名有该棒资格的选手，同一人最多跑一棒。允许有选手不入选。\n2. 在所有可行阵容中最小化三棒秒数之和。总秒数相同时，取按第一棒到第三棒排列的号码元组中字典序最小者，字符串按 Python 默认规则比较。\n3. 返回 `(总秒数, (第一棒号码, 第二棒号码, 第三棒号码))`。没有可行阵容时返回 None。不得修改传入的列表，也要保留 times 的行为。\n\n例如 A 可跑第一棒 10 秒或第二棒 9 秒，B 只能跑第一棒 11 秒，C 只能跑第三棒 12 秒。应返回 `(32, (\"B\", \"A\", \"C\"))`。\n\n仅可修改 `src/relay.py`，保留其余接口。编程阶段可用终端和 Agent。使用 Python 3.12 标准库，在工程根目录执行 `python -m unittest discover -s tests -v`。初始两组公开测试因功能尚未实现而报错。完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "press-wrap",
+    "title": "校报 · 窄栏排版与长词换行",
+    "kind": "feature_extension",
+    "source_commit": "sha256:23309ad44e956fa1941cd73468de0f240a6ff746193a3da1e7ed48b4403115c0",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 3000
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "校报 · 窄栏排版与长词换行",
+        "body": "校报需要把多段稿件放入固定宽度的纯文本栏。请补全 `src/columns.py` 的 `layout(paragraphs, width)`。paragraphs 是由字符串组成的可迭代对象，可能只能遍历一次。每个元素独立成段，宽度按 Python 的 len 计算，不考虑字体和显示宽度。\n\n1. width 必须是内置正整数，布尔值无效。无效即抛 ValueError，输入为空时也要检查。\n2. 按 words 的规则将每段拆成词，同一行的词之间只放一个半角空格。按顺序尽量装满当前行，恰好等于宽度也可放入。普通词放不下时完整移到下一行。\n3. 若单个词长于 width，先输出当前非空行，再从该词左侧逐次切出宽度为 width 的整行。余下不足一行的尾段可以继续和后面的词拼行。整除时不额外输出空行，不插入连字符。\n4. 段与段不共用一行，段间不额外插入空行。空白段单独输出一个空字符串。返回按行排列的新字符串列表，空输入返回空列表。不得修改输入列表或 words 的行为。\n\n例如 `layout([\"ab abcdef x\", \"  \", \"Hi\"], 4)` 应返回 `[\"ab\", \"abcd\", \"ef x\", \"\", \"Hi\"]`。\n\n仅可修改 `src/columns.py`，保留其余接口。编程阶段可用终端和 Agent。使用 Python 3.12 标准库，在工程根目录执行 `python -m unittest discover -s tests -v`。初始两组公开测试因功能尚未实现而报错。完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "lost-match",
+    "title": "失物招领 · 筛选相似失物",
+    "kind": "feature_extension",
+    "source_commit": "sha256:36a93dde1bd97d7b1fc64dff510f8b025e76fa3ac99f2fb9aef6890f1e22b27a",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 3000
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "失物招领 · 筛选相似失物",
+        "body": "失主提交物品类别、丢失日和描述标签，值班员希望看到最相似的未领物品。补全 `src/matches.py` 的 `suggest(items, kind, day, tags, limit)`。items 是 Item 的可迭代对象，查询 tags 是字符串的可迭代对象，两者可能只能遍历一次。每条记录依次含唯一非空字符串编号 number、类别 kind、登记日 day、标签元组 tags 和布尔领取标志 collected。类别为非空字符串，日期为非负整数日序号。除 limit 外输入已校验。\n\n1. limit 必须是内置非负整数，布尔值无效。无效须抛 ValueError，零返回空列表。\n2. 限未领取、类别完全一致、登记日与丢失日相差不超过 3 天的物品，可早可晚。类别区分大小写。对双方标签分别去除首尾空白、调用 lower、去掉空串并去重。至少有一个共同标签才入选。\n3. 相似度为共同标签数除以双方标签并集大小。按此比值从高到低，不预先取整。同分时先按绝对日期差从小到大，再按编号的 Python 字符串升序。\n4. 返回前 limit 个编号组成的新列表。没有匹配返回空列表。不得修改输入列表，保留 available 的行为。\n\n例如查询标签为 red、bag，A 的标签只有 red，B 的标签为 red、bag、zip。同类别、同日、均未领取且上限为 2 时应返回 `[\"B\", \"A\"]`。\n\n仅可修改 `src/matches.py`，保留其余接口。编程阶段可用终端和 Agent。使用 Python 3.12 标准库，在工程根目录执行 `python -m unittest discover -s tests -v`。初始两组公开测试因功能尚未实现而报错。完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "maker-cut",
+    "title": "创客工坊 · 含锯缝的下料计划",
+    "kind": "feature_extension",
+    "source_commit": "sha256:fd5a457b145999170cfb5003031945ae9d775a7590d1172b78ea7ea440bfd922",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 3000
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "创客工坊 · 含锯缝的下料计划",
+        "body": "工坊从等长料条上切割零件，需要可复核的领料顺序。补全 `src/cutting.py` 的 `cutting_plan(pieces, bar, kerf)`。pieces 为可能只可遍历一次的 Piece 序列，字段是唯一非空字符串编号 code、正整数长度 length。零件字段已校验，长度均为整毫米。\n\n1. bar 是每根料条的长度，须为内置正整数。kerf 是同一根上相邻两件之间的锯缝宽度，须为内置非负整数。布尔值均无效。参数不合法或任一零件长于 bar 时抛 ValueError，空输入也要校验参数。\n2. 按零件长度从长到短处理，长度相同时按编号的 Python 字符串升序。每件按料条开设顺序从第一根开始查找，放入第一根能容纳它的料条，否则新开一根。已经放置的零件不移动。\n3. 每根第一件不扣锯缝，后续每件另扣一次 kerf，允许恰好用完。返回按开设顺序排列的新列表，每项是 `(按放入顺序排列的编号元组, 剩余长度)`。空输入返回空列表，不得改动原列表或 total 的行为。\n\n例如料长 10、锯缝 1，A、B、C 分别长 6、5、3，预期 `[((\"A\", \"C\"), 0), ((\"B\",), 5)]`。\n\n仅可修改 `src/cutting.py`，保留其余接口。编程阶段可用终端和 Agent。使用 Python 3.12 标准库，在工程根目录执行 `python -m unittest discover -s tests -v`。初始两组公开测试因功能尚未实现而报错。完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "canteen-refund",
+    "title": "食堂 · 修复重复退款与超额退款",
+    "kind": "bug_fix",
+    "source_commit": "sha256:8758d2dfad8b5332ca6f2e8bbbc778328e323dfb2f5f763874f1c1cd31ecf7d0",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 2400
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "食堂 · 修复重复退款与超额退款",
+        "body": "食堂售后发现，一笔已退过部分金额的订单仍可能超退，另一笔订单却无法用自己的请求号。请修复 `src/refunds.py` 中 Sale 的退款行为。paid 是订单号到实付金额的字典，金额为非负整数分，订单号及请求号为区分大小写的非空字符串。\n\n1. remaining(order) 返回实付减去本单成功退款之和，未知订单抛 KeyError。构造时复制 paid，实例之间相互独立。\n2. refund(order, request, cents) 依次检查订单是否存在、金额是否合法。未知订单抛 KeyError，金额须为内置正整数，布尔值无效，非法金额抛 ValueError。\n3. 接着检查该订单内是否已有同号成功请求。有则返回 False，即使本次金额不同或大于余额也不再次退款。不同订单可以各自使用同一请求号。\n4. 新请求金额大于当前可退余额时抛 ValueError。恰好退清允许。成功时记账并返回 True。拒绝或异常不改变任何余额，也不占用新请求号。\n\n复现时给 A、B 各付 100 分。A 用 r 退 70 分，换 s 再退 40 分，当前会成功并使余额变为 -10，预期拒绝且保留 30。另建相同初值，A 用 r 退 70 后，B 用 r 退 20 当前返回 False，预期成功。\n\n仅可修改 `src/refunds.py`，保留其余接口。编程阶段可用终端和 Agent。使用 Python 3.12 标准库，在工程根目录执行 `python -m unittest discover -s tests -v`。初始两组公开测试均会失败。完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "meet-result",
+    "title": "运动会 · 修复接力完赛榜",
+    "kind": "bug_fix",
+    "source_commit": "sha256:787d816467587319a500095ef2be51852bb57d1cba3c69fed20ef405cdb1fcbe",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 2400
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "运动会 · 修复接力完赛榜",
+        "body": "裁判撤销某一棒成绩后，队伍仍出现在完赛榜，另有未跑完三棒的队伍被计入总成绩。请修复 `src/results.py` 中的 `finish_times(events)`。\n\n- events 是按裁判录入先后给出的可迭代对象，可能只能遍历一次。Leg 包含区分大小写的非空队名 team、正整数区段编号 number、非负整数秒数或 None 的 seconds。输入已校验，同一队的记录可能交错、补报或更正。\n- 正式赛程只有 1、2、3 棒。其他编号是热身或附加测量，不能代替正式棒次，也不能计入总时间。\n- 每队每棒以最后一次录入为准。None 表示撤销该棒，之后允许重新录入。0 秒是有效值。仅三棒都有有效记录的队伍各上榜一次。\n- 返回 (三棒总秒数, 队名) 元组的新列表，先按耗时升序，再按队名的 Python 字符串升序。无完赛队伍时返回空列表，不修改原列表。\n\n复现一，A 的 1、2、3 棒分别为 10、11、12，随后撤销第 2 棒，当前仍返回 `[(33, \"A\")]`。复现二，B 仅有 1、2、4 号记录，分别为 10、11、9，当前返回 `[(30, \"B\")]`。两次都应返回空列表。\n\n仅可修改 `src/results.py`，保留其余接口。编程阶段可用终端和 Agent。使用 Python 3.12 标准库，在工程根目录执行 `python -m unittest discover -s tests -v`。初始两组公开测试均会失败。完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "press-feed",
+    "title": "校报 · 修复同日稿件翻页",
+    "kind": "bug_fix",
+    "source_commit": "sha256:fd8e418825e2b63e7d434b9988e8c4d8efde12be6b1f1ec84caca79f509c1cbd",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 2400
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "校报 · 修复同日稿件翻页",
+        "body": "校报编辑发现，按发布日期倒序浏览时，同一天的稿件可能从第二页消失。偶尔已经看到最后一篇，页面仍给出“下一页”。请修复 `src/feed.py` 的 `page(stories, limit, after=None)`。\n\n1. stories 是可能只可遍历一次的 Story 集合。每篇由唯一正整数稿号 number、非负整数发布日期 day、字符串标题 headline 构成。允许同名稿件。limit 必须是内置正整数，布尔值无效，非法抛 ValueError。\n2. 按 day 降序、同日按 number 升序排列。after 为 None 时从开头取，否则为合法整数对 (日期, 稿号)，仅返回严格排在此位置之后的稿件。即使这篇稿件已移除，边界也仍然有效。\n3. 返回 `(按序取至多 limit 个标题的列表, 下一页游标)`。只有本页之后还有记录时，游标才为本页最后一篇的 (day, number)。否则为 None，包含末页恰好满页的情况。不得修改原列表。\n\n复现一，第 5 天有 1、2 号稿，第 4 天有 3 号稿。以 (5, 1) 为边界取 3 篇，当前只得到 3 号，预期依次有 2、3 号。复现二，仅有第 5 天的 1、2 号稿，从头取 2 篇，当前游标为 (5, 2)，预期 None。\n\n仅可修改 `src/feed.py`，保留其余接口。编程阶段可用终端和 Agent。使用 Python 3.12 标准库，在工程根目录执行 `python -m unittest discover -s tests -v`。初始两组公开测试均会失败。完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "lost-bins",
+    "title": "失物招领 · 修复储物格串件",
+    "kind": "bug_fix",
+    "source_commit": "sha256:8fa3c94f9a4ea8fe422dd5e32cd11f0bff1e68527057350a8fd836bd2e84e897",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 2400
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "失物招领 · 修复储物格串件",
+        "body": "值班员把物品放入东柜，西柜却也能取出。另有人清空查询结果后，柜中记录一起消失。请修复 `src/bins.py` 的 Bins，保留公开接口。\n\n- labels 是一组互异的非空字符串格号，可能是一次性迭代器。各格初始为空，各实例独立。物品为非空字符串，格号和物品均区分大小写。\n- store(label, item) 将物品加入对应格的末尾，成功返回 None。同格已存同名物品时抛 ValueError 且不改原顺序。不同格允许同名，取出后可再放入。\n- items(label) 返回当前按存入顺序排列的独立列表。修改返回列表不得影响格内记录，后续存取不得改变先前返回的列表。\n- take(label) 取出并返回最早存入的物品，空格返回 None。以上三个方法遇到未知格号均抛 KeyError，失败不影响其他格。\n\n复现一，建立 E、W 两格，只向 E 存入 pen，当前从 W 也能取出 pen，预期 None。复现二，另建仅有 E 的柜子并存入 pen，执行 `b.items(\"E\").clear()`，当前再次查询为空，预期仍有 pen。\n\n仅可修改 `src/bins.py`，保留其余接口。编程阶段可用终端和 Agent。使用 Python 3.12 标准库，在工程根目录执行 `python -m unittest discover -s tests -v`。初始两组公开测试均会失败。完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  },
+  {
+    "question_id": "maker-power",
+    "title": "创客工坊 · 修复多机电量汇总",
+    "kind": "bug_fix",
+    "source_commit": "sha256:d4d757a9b724167d68b5217a668ae1df273f477b1189e224990b566cdd5fbcfa",
+    "phases": [
+      {
+        "title": "编程",
+        "duration_seconds": 2400
+      },
+      {
+        "title": "冻结后问答",
+        "duration_seconds": 600
+      }
+    ],
+    "questions": [
+      {
+        "title": "创客工坊 · 修复多机电量汇总",
+        "body": "多台机器共用一条上报通道。工坊发现切换机器后能耗有时少算，电表清零后首次上报的用量也会丢失。请修复 `src/meter.py` 的 `usage(readings)`。\n\n- readings 是按采集先后排列的 Reading 可迭代对象，可能只能遍历一次。每条含区分大小写的非空设备号 machine 和非负整数累计电量 value，单位为瓦时。输入已校验。\n- 每台设备在统计开始时的读数为 0。首次读数全额计入。此后与本机上一次读数比较，上升时计入差值，相等时新增用量为 0。\n- 下降表示本机刚清零，计入清零后的当前读数，并将其作为下一次的比较基准。忽略清零前最后一次上报到清零之间无法观测的消耗。其他设备不受影响。\n- 返回设备号到累计用量的新字典，即使某台设备始终读数为 0 也要保留它。无数据则返回空字典。各次调用独立，不修改原列表。\n\n复现一，依次为 A 报 10、B 报 4，当前得到 `{\"A\": 10, \"B\": 0}`，B 应为 4。复现二，同一台 A 先报 10 再报 3，当前总计 10，预期 13。\n\n仅可修改 `src/meter.py`，保留其余接口。编程阶段可用终端和 Agent。使用 Python 3.12 标准库，在工程根目录执行 `python -m unittest discover -s tests -v`。初始两组公开测试均会失败。完成后应全部通过。提交或到时冻结代码。"
+      }
+    ]
+  }
+]

@@ -116,6 +116,32 @@ class FixedPaperCatalogue:
         self.public_versions = json.loads(
             os.getenv("VIBEEVAL_PUBLIC_PAPER_VERSIONS", "{}")
         )
+        self.previews = {}
+        directory = Path(__file__).parent
+        booking = directory / "booking_catalogue.json"
+        campus = directory / "campus_catalogue.json"
+        previews = json.loads(booking.read_text(encoding="utf-8"))
+        previews.extend(json.loads(campus.read_text(encoding="utf-8")))
+        for preview in previews:
+            item = {
+                "question_id": preview["question_id"],
+                "title": preview["title"],
+                "kind": preview["kind"],
+                "scope": "public",
+                "repository_id": "vibeeval",
+                "repository_name": "VibeEval",
+                "source_commit": preview.get(
+                    "source_commit", "47a3e35774194b149446c3cc4dbf649bf74928bd"
+                ),
+                "import_status": "validating",
+            }
+            version = "fixed-" + digest([item, preview])
+            self.items.append({**item, "question_version_id": version})
+            self.previews[version] = {
+                "questions": preview["questions"],
+                "phases": preview["phases"],
+            }
+        self.versions = {item["question_version_id"] for item in self.items}
 
     def bind_published_code(self, app):
         for item in self.items:
@@ -238,9 +264,10 @@ class ImportedQuestionBank:
                     item["question_id"] == key
                     and item["question_version_id"] == version
                 ):
-                    return item, self.base.resolve_versions(db, examiner, [version])[
-                        version
-                    ]
+                    return (
+                        item,
+                        self.base.resolve_versions(db, examiner, [version])[version],
+                    )
         if version.startswith(VERSION_PREFIX):
             matches = _catalogue_rows(
                 db,
@@ -270,9 +297,10 @@ class ImportedQuestionBank:
                         continue
                     visible = self.base.resolve_versions(db, examiner, [version])
                     if version in visible:
-                        return {
-                            k: item[k] for k in SUMMARY_FIELDS if k in item
-                        }, visible[version]
+                        summary = {k: item[k] for k in SUMMARY_FIELDS if k in item}
+                        if isinstance(self.base, FixedPaperCatalogue):
+                            summary.update(self.base.previews.get(version, {}))
+                        return summary, visible[version]
         raise HTTPException(404, "未找到可查看的题目版本")
 
 
@@ -309,9 +337,11 @@ def _private_summary(item, stage):
         "scope": "mine",
         **(
             {
-                "message": item.message
-                if item.binding_status != "ready"
-                else authoring.ARCHIVE_WARNING
+                "message": (
+                    item.message
+                    if item.binding_status != "ready"
+                    else authoring.ARCHIVE_WARNING
+                )
             }
             if not stage
             else {}

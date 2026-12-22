@@ -110,9 +110,11 @@ def bind_import(db, app, manifest, fingerprint, content):
                     version=version,
                     title=manifest.title,
                     package={
-                        "source": reference.source_commit
-                        if reference
-                        else manifest.source_version,
+                        "source": (
+                            reference.source_commit
+                            if reference
+                            else manifest.source_version
+                        ),
                         "reference": reference,
                         "task": task,
                         "interview": _interview(document),

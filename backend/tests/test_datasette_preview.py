@@ -27,15 +27,25 @@ class PreviewSettingsTests(unittest.TestCase):
             (dist / "favicon.svg").write_text("<svg/>")
             with (
                 patch("examples.datasette_preview.create_app", return_value=app),
-                patch("examples.datasette_preview.__file__", folder + "/backend/examples/preview.py"),
-                patch("examples.datasette_preview.load_settings", return_value=LLMSettings("https://example.test", "", "fake")),
+                patch(
+                    "examples.datasette_preview.__file__",
+                    folder + "/backend/examples/preview.py",
+                ),
+                patch(
+                    "examples.datasette_preview.load_settings",
+                    return_value=LLMSettings("https://example.test", "", "fake"),
+                ),
                 patch.dict("os.environ", {"VIBEEVAL_R2_DATASETTE_REHEARSAL_ID": ""}),
             ):
                 client = TestClient(create_preview(), follow_redirects=False)
                 for path in ("/", "/admin/r2", "/entry?mode=r2", "/r2-workspace"):
                     self.assertEqual(client.get(path).text, "fixture")
-                self.assertEqual(client.get("/entry").headers["location"], "/entry?mode=r2")
-                self.assertEqual(client.get("/favicon.svg").headers["content-type"], "image/svg+xml")
+                self.assertEqual(
+                    client.get("/entry").headers["location"], "/entry?mode=r2"
+                )
+                self.assertEqual(
+                    client.get("/favicon.svg").headers["content-type"], "image/svg+xml"
+                )
 
     def test_only_official_flash_uses_thinking_and_larger_window(self):
         for url, model, expected in (

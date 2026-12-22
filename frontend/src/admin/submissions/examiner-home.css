@@ -272,8 +272,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 16px;
-  padding: 10px 12px 10px 16px;
+  gap: 8px 18px;
+  padding: 12px 14px 12px 18px;
 }
 .examiner-frame .desk-monitor-head h2 {
   margin: 0;
@@ -284,7 +284,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px 14px;
+  gap: 5px 10px;
   min-height: 32px;
   list-style: none;
   margin: 0;
@@ -295,7 +295,7 @@
   --status-mark: var(--muted);
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   color: var(--ink);
   white-space: nowrap;
 }
@@ -307,13 +307,14 @@
 .desk-status-icon {
   display: grid;
   place-items: center;
-  width: 25px;
-  height: 25px;
-  border-radius: 50%;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
   color: var(--status-mark);
   background: color-mix(in srgb, var(--status-mark) 12%, var(--surface));
 }
-.desk-status-icon .workspace-icon { width: 14px; height: 14px; }
+.desk-status-icon .workspace-icon { width: 17px; height: 17px; }
 .desk-monitor-summary li small, .desk-monitor-loading { font-size: var(--text-13); }
 .desk-monitor-summary [role="alert"] { color: var(--danger); }
 .desk-monitor-tools {
@@ -340,10 +341,16 @@
   cursor: pointer;
 }
 .desk-monitor-tools :is(a,button):hover { background: var(--selection); }
+.desk-monitor-tools .desk-monitor-toggle {
+  padding-inline: 12px;
+  background: var(--wash);
+  box-shadow: inset 0 0 0 1px var(--studio-line);
+}
+.desk-monitor-tools .desk-monitor-toggle:hover { background: var(--selection); }
 .desk-monitor-tools .workspace-icon { width: 15px; height: 15px; }
 .desk-monitor-tools .desk-monitor-refresh { width: 40px; }
 .desk-monitor-tools .desk-monitor-refresh:disabled { cursor: wait; }
-.desk-monitor-toggle[aria-expanded='true'] { background: var(--selection); }
+.desk-monitor-tools .desk-monitor-toggle[aria-expanded='true'] { background: var(--selection); }
 .desk-monitor-toggle[aria-expanded='true'] .workspace-icon { transform: rotate(180deg); }
 @media (prefers-reduced-motion: no-preference) {
   .desk-monitor-refresh:disabled .workspace-icon { animation: desk-refresh .85s linear infinite; }
@@ -410,7 +417,16 @@
     padding-top: clamp(12px, (100svh - 650px) * .42, 160px);
     background: linear-gradient(180deg, var(--veil), var(--surface) min(78svh, 800px));
   }
-  .desk-intro, .desk-actions { min-height: clamp(336px, 47svh, 500px); }
+  .desk-intro, .desk-actions { min-height: clamp(350px, 51svh, 520px); }
+  .desk-monitor-summary {
+    display: grid;
+    flex: 1 1 auto;
+    grid-template-columns: repeat(3, minmax(max-content, 1fr));
+    gap: 0;
+    border-inline: 1px solid var(--studio-line);
+  }
+  .desk-monitor-summary li { padding: 4px 9px; }
+  .desk-monitor-summary li + li { border-inline-start: 1px solid var(--studio-line); }
 }
 
 @media (min-width: 1025px) {

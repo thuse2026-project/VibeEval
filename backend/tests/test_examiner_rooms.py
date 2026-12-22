@@ -239,7 +239,9 @@ class ExaminerRoomTests(unittest.TestCase):
                     endpoint, json=body, headers={"X-VibeEval-Examiner": "other"}
                 )
                 self.assertEqual(switched.status_code, 401)
-                self.assertEqual(admin.get(endpoint).json()["items"], listing.json()["items"])
+                self.assertEqual(
+                    admin.get(endpoint).json()["items"], listing.json()["items"]
+                )
                 admin.headers["X-VibeEval-Examiner"] = "examiner"
                 result = admin.post(endpoint, json=body)
                 self.assertEqual(result.status_code, 200, result.text)
