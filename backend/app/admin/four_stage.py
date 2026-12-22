@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.admin.router import current_session
-from app.admin.stage_evaluation import context
+from app.admin.stage_evaluation import context, sealed_file_changes
 from app.core.security import require_browser_header
 from app.db.models import (
     ExamFlowAttempt,
@@ -136,23 +136,32 @@ def score_inputs(job):
 
 
 def exam_state(db, session_id, paper_rules=None):
+    published = db.get(ExamGradePublication, session_id)
+    if published:
+        return {**published.record, "ready": True, "publication": published.record}
     attempt = db.scalar(
         select(ExamFlowAttempt).where(ExamFlowAttempt.session_id == session_id)
     )
+    return current_grading(
+        attempt,
+        lambda sid: db.get(StageGradingJob, sid),
+        lambda definition: lookup_rule(db, paper_rules or {}, definition),
+    )
+
+
+def current_grading(attempt, job_for, rule_for):
+    """Use the same review, basis and policy checks for a page of rooms and for one exam."""
     stages = attempt.state_json["stages"]
-    published = db.get(ExamGradePublication, session_id)
     custom = attempt.state_json.get("definition", {}).get("key") == "r2-custom-paper"
-    if custom and published:
-        return {**published.record, "ready": True, "publication": published.record}
     rows = []
     for stage in stages:
         sid = (stage.get("receipt") or {}).get("id")
-        job = db.get(StageGradingJob, sid) if sid else None
+        job = job_for(sid) if sid else None
         review = job.components.get("examiner_review") if job else None
         binding_changed = False
         if custom and review:
             definition = stage["definition"]
-            rule = lookup_rule(db, paper_rules or {}, definition)
+            rule = rule_for(definition)
             binding_changed = (
                 rule is None
                 or review.get("marking_rule_hash") != rule.fingerprint
@@ -169,13 +178,11 @@ def exam_state(db, session_id, paper_rules=None):
             )
         needs_gap_review = (
             review
-            and not published
             and job.basis.get("evidence", {}).get("completeness") == "partial"
             and "evidence_refs" not in review
         )
         needs_new_review = (
             review
-            and not published
             and (
                 stage["definition"]["key"] in STAGES[2:]
                 or custom
@@ -220,7 +227,7 @@ def exam_state(db, session_id, paper_rules=None):
         stages=rows,
         ready=ready,
         revision=digest(rows),
-        publication=published.record if published else None,
+        publication=None,
     )
 
 
@@ -240,6 +247,19 @@ def materials(request: Request, sid: str, examiner=Depends(current_session)):
         return dict(
             metadata=meta,
             questions=questions,
+            # Retain the actual task the candidate saw before the graded questions.
+            # These prompts have no answers or rubric of their own.
+            task_prompts=[
+                {
+                    "title": item["title"],
+                    "body": item["body"],
+                    "phase": phase["definition"]["title"],
+                }
+                for phase in exported["content"].get("phases", [])
+                if "edit_answers" not in phase["definition"]["capabilities"]
+                for item in phase.get("questions") or []
+            ],
+            file_changes=sealed_file_changes(db, meta, exported.get("files", [])),
             answers=answers,
             rubric=rubric,
             files=exported.get("files", []),
@@ -307,6 +327,7 @@ class Review(BaseModel):
     evidence_refs: dict[str, str] = Field(default_factory=dict)
     reason: str = Field(min_length=1, max_length=4000)
     gap_reviewed: bool = False
+    process_only: bool = False
 
 
 def validate_scores(body, rubric, answers, gap, sources):
@@ -362,13 +383,14 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
         if revision(row, rubric, meta.get("marking_rule_hash")) != body.revision:
             raise HTTPException(409, "分项或依据已更新，请刷新后核对")
         base_scores = {}
-        if interview:
+        if body.process_only:
+            if not interview or "examiner_review" in row.components:
+                raise HTTPException(409, "仅未评定的编程题可暂存过程分")
+        elif interview:
             base_scores = fixed_answer_scores(row.components["answers"], rubric)
             if base_scores is None:
                 raise HTTPException(409, "AI 问答分尚未通过校验")
-            rubric_to_edit = [PROCESS_TOTAL]
-        else:
-            rubric_to_edit = rubric
+        rubric_to_edit = [PROCESS_TOTAL] if interview else rubric
         gap = row.basis.get("evidence", {}).get("completeness") == "partial"
         sources = {"file:" + f["path"] for f in exported.get("files", [])}
         if gap and any(ref.startswith("event:") for ref in body.evidence_refs.values()):
@@ -384,6 +406,18 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
         if set(body.evidence_refs.values()) - sources:
             raise HTTPException(422, "所选依据不在本题冻结材料中")
         validate_scores(body, rubric_to_edit, answers, gap, sources)
+        # A process draft never consumes automated scores or blocks the worker.
+        # Keep the same evidence, ownership, revision and publication checks.
+        if body.process_only:
+            draft = dict(
+                **body.model_dump(exclude={"revision"}),
+                examiner=examiner.username,
+                at=int(time.time()),
+                raw=None,
+                final=None,
+            )
+            row.components = {**row.components, "process_review": draft}
+            return draft
         objective = row.components.get("objective")
         if (interview and objective is None) or (
             objective is not None
@@ -428,10 +462,12 @@ def review(request: Request, sid: str, body: Review, examiner=Depends(current_se
             result["marking_rule_hash"] = meta["marking_rule_hash"]
         if interview:
             result["policy"] = "fixed-answers-process-v1"
-        previous = row.components.get("examiner_review")
-        history = row.components.get("review_history", [])
+        components = dict(row.components)
+        components.pop("process_review", None)
+        previous = components.get("examiner_review")
+        history = components.get("review_history", [])
         row.components = {
-            **row.components,
+            **components,
             "examiner_review": result,
             "review_history": [*history, previous] if previous else history,
         }

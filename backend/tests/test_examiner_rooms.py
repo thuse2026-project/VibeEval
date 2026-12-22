@@ -1,14 +1,16 @@
 import os
 import time
 import unittest
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from app.admin import rooms
+from app.admin import rooms, stage_evaluation
 from app.admin.accounts import hash_password
+from app.db.models import ExamFlowAttempt, ExamGradePublication, ExamSession, Invitation
 from app.db.session import get_session_factory
 from app.exam_flow import ExamDefinition, ExamFlowService, PostgresFlowStore
 from app.exams.postgres import PostgresEntryStore
@@ -46,6 +48,130 @@ class FixtureQuestions:
     "requires isolated migrated PostgreSQL",
 )
 class ExaminerRoomTests(unittest.TestCase):
+    def test_history_pages_all_receipts_even_after_a_thousand_newer_entries(self):
+        factory = get_session_factory()
+        # Keep the large roster local to this transaction.
+        with factory() as db:
+            exam = uuid4().hex
+            roster = [uuid4().hex for _ in range(1001)]
+            db.execute(
+                Invitation.__table__.insert(),
+                [
+                    dict(
+                        token_hash=s * 2,
+                        exam_id=exam,
+                        exam_title="历史卷",
+                        candidate_id=s,
+                        candidate_name="同名考生",
+                        duration_minutes=60,
+                        expires_at=5000,
+                    )
+                    for s in roster
+                ],
+            )
+            db.execute(
+                ExamSession.__table__.insert(),
+                [
+                    dict(
+                        session_id=s,
+                        invitation_hash=s * 2,
+                        browser_hash=s * 2,
+                        admitted_at=i,
+                        exam_mode="multi_stage",
+                    )
+                    for i, s in enumerate(roster)
+                ],
+            )
+            attempts = []
+            for i, sid in enumerate(roster):
+                # Oldest admission submits last. Exercise equal timestamps, a
+                # second receipt in the same attempt and in-progress attempts.
+                stages = [{"definition": {"title": "未完"}, "receipt": None}]
+                if i < 20:
+                    stages.append(
+                        {
+                            "definition": {"title": "审阅"},
+                            "receipt": {
+                                "id": f"s{i:02}",
+                                "kind": "text",
+                                "submitted_at": 9000 if not i else 8000,
+                                "close_reason": "manual",
+                            },
+                        }
+                    )
+                if not i:
+                    stages.append(
+                        {
+                            "definition": {"title": "拓展"},
+                            "receipt": {
+                                "id": "last",
+                                "kind": "code",
+                                "submitted_at": 9100,
+                                "close_reason": "manual",
+                            },
+                        }
+                    )
+                attempts.append(
+                    dict(
+                        session_id=sid,
+                        attempt_id=sid,
+                        revision=1,
+                        state_json=dict(
+                            id=sid,
+                            session_id=sid,
+                            revision=1,
+                            stages=stages,
+                            definition={"key": "r2-custom-paper"},
+                        ),
+                    )
+                )
+            db.execute(ExamFlowAttempt.__table__.insert(), attempts)
+            db.add(
+                ExamGradePublication(
+                    session_id=roster[0],
+                    record={
+                        "stages": [
+                            {"submission_id": "s00", "score": 95},
+                            {"submission_id": "last", "score": 0},
+                        ],
+                        "total": 95,
+                    },
+                )
+            )
+            db.flush()
+            request = SimpleNamespace(
+                app=SimpleNamespace(
+                    state=SimpleNamespace(
+                        stage_resources=SimpleNamespace(
+                            factory=lambda: nullcontext(db)
+                        ),
+                    )
+                )
+            )
+
+            def read(page, kind="all"):
+                return stage_evaluation.submissions(
+                    request, page, exam, kind, SimpleNamespace(username="examiner")
+                )
+
+            first = read(1)
+            self.assertEqual(first["total"], 21)
+            last, second, unpublished = first["items"][:3]
+            self.assertEqual((last["stage_number"], last["stage_count"]), (3, 3))
+            self.assertEqual(last["published_score"], 0)
+            self.assertEqual(second["published_score"], 95)
+            self.assertIsNone(unpublished["published_score"])
+            self.assertNotIn("session_id", last)
+            self.assertNotIn("record", last)
+            ids = [r["submission_id"] for r in first["items"] + read(2)["items"]]
+            self.assertEqual(
+                ids, ["last", "s00"] + [f"s{i:02}" for i in range(19, 0, -1)]
+            )
+            self.assertEqual(read(3)["total"], 21)
+            self.assertEqual(read(3)["items"], [])
+            self.assertEqual(read(1, "text")["total"], 20)
+            self.assertEqual(read(1, "code")["items"][0]["title"], "拓展")
+
     def test_create_admit_finish_and_lock(self):
         factory = get_session_factory()
         flow = ExamFlowService(

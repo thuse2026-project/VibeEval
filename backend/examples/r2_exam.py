@@ -2,10 +2,16 @@
 
 import hashlib
 import json
-import re
 from pathlib import Path
 
-from app.exam_flow import ExamDefinition, PublicQuestion
+from app.exam_flow import ExamDefinition
+from app.exam_flow.tinydb_materials import (
+    REPORT_FIELDS,
+    repository_files,
+    review_question,
+    text_question,
+    understanding_questions,
+)
 from app.exam_flow.types import PhaseDefinition, StageDefinition, digest
 from app.stage_resources import ResourceSpec
 from examples.datasette_exam import load_exam
@@ -13,18 +19,12 @@ from examples.datasette_exam import load_exam
 PACKAGE = Path(__file__).resolve().parents[2] / "problems" / "tinydb-pilot-v1"
 MANIFEST = PACKAGE.parents[1] / "maintainer/tinydb-pilot/package-manifest-v1.json"
 INTERVIEW_DRAFT = Path(__file__).with_name("r2-interview-draft.json")
-REPORT_FIELDS = ("location", "trigger", "actual", "expected", "cause")
 
 
 def source_files(folder):
     """Use the package allowlist rather than including an entire offline workspace."""
-    prefix = folder + "/repository/"
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    return {
-        path[len(folder) + 1 :]: sha
-        for path, sha in manifest["files"].items()
-        if path.startswith(prefix)
-    }
+    return repository_files(manifest, folder)
 
 
 def checked_source(folder, path, sha):
@@ -87,32 +87,15 @@ class Questions:
             self.code_questions.validate_answer(context, question, value)
 
 
-def text_question(key, title, body):
-    return PublicQuestion(
-        id=key,
-        title=title,
-        body=body,
-        answer_schema={"type": "string", "maxLength": 1500},
-    )
-
-
 def assemble(root, images, interview_path):
     legacy, specs, code_exam = load_exam(root, images)
     provider = Questions(legacy)
     interview = json.loads(interview_path.read_text(encoding="utf-8"))
-    source = (PACKAGE / "02-answer/QUESTIONS.md").read_text(encoding="utf-8")
-    five = [
-        text_question("q" + number, title, body.strip())
-        for number, title, body in re.findall(
-            r"^## Q(\d+)：(.*?)（20 分）\n(.*?)(?=^## |\Z)", source, re.M | re.S
-        )
-    ]
-    if [q.id for q in five] != [f"q{i}" for i in range(1, 6)]:
-        raise ValueError("invalid TinyDB question package")
-    review = (
-        (PACKAGE / "03-review/REVIEW.md")
-        .read_text(encoding="utf-8")
-        .replace("在 FINDINGS.md", "在审阅报告中")
+    five = understanding_questions(
+        (PACKAGE / "02-answer/QUESTIONS.md").read_text(encoding="utf-8")
+    )
+    review = review_question(
+        (PACKAGE / "03-review/REVIEW.md").read_text(encoding="utf-8")
     )
     stages = []
     for key, title, folder in (
@@ -151,32 +134,6 @@ def assemble(root, images, interview_path):
                 ),
             )
         else:
-            report = PublicQuestion(
-                id="findings",
-                title="独立代码审阅",
-                body=review,
-                answer_schema={
-                    "type": "object",
-                    "properties": {
-                        "conclusion": {"enum": ["found", "none", "undecided"]},
-                        "reports": {
-                            "type": "array",
-                            "maxItems": 5,
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    k: {"type": "string"} for k in REPORT_FIELDS
-                                },
-                                "required": list(REPORT_FIELDS),
-                                "additionalProperties": False,
-                            },
-                            "x-maxCharactersPerReport": 1200,
-                        },
-                    },
-                    "required": ["conclusion", "reports"],
-                    "additionalProperties": False,
-                },
-            )
             phases = (
                 PhaseDefinition(
                     key="inspect",
@@ -189,7 +146,7 @@ def assemble(root, images, interview_path):
                     title="填写缺陷报告",
                     duration_seconds=600,
                     capabilities={"read_repository", "edit_answers"},
-                    question_ref=provider.register(version, [report]),
+                    question_ref=provider.register(version, [review]),
                 ),
             )
         stages.append(

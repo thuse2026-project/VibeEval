@@ -8,7 +8,9 @@ import StageReview from '../admin/submissions/StageReview';
 import ExaminerRooms from '../admin/submissions/ExaminerRooms';
 import QuestionBank from '../admin/submissions/QuestionBank';
 import QuestionAuthoring from '../admin/submissions/QuestionAuthoring';
-import { bankPath } from '../admin/submissions/paperDraft';
+import type { ReviewDraft } from '../admin/submissions/reviewModel';
+import { bankPath, clearFilters } from '../admin/submissions/paperDraft';
+import { saveRoomView } from '../admin/submissions/roomModel';
 import { api, ApiError, type Examiner } from '../shared/api';
 import './style.css';
 import { CandidateAppearance } from '../shared/components/CandidateAppearance';
@@ -29,9 +31,15 @@ function App() {
   const [loggingOut, setLoggingOut] = useState(false);
   const [location, setLocation] = useState(() => window.location.pathname + window.location.search);
   const authRequest = useRef(0);
+  const unsavedReview = useRef<ReviewDraft | null>(null);
+  const [interrupted, setInterrupted] = useState<ReviewDraft | null>(null);
+  const rememberReview = useCallback((draft: ReviewDraft | null) => { unsavedReview.current = draft; }, []);
+  const clearInterrupted = useCallback(() => setInterrupted(null), []);
   const navigate = useCallback((url: string, replace = false) => {
+    // Start grading in its own document so browser Back also triggers the unsaved-review guard.
     if (url.startsWith('/admin/r2/four/')) {
-      window.location.assign(url);
+      if (replace) window.location.replace(url);
+      else window.location.assign(url);
       return;
     }
     if (replace) window.history.replaceState(null, '', url);
@@ -43,28 +51,35 @@ function App() {
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
-  const pathname = location.split('?')[0];
+  const path = location.split('?')[0];
+  const pathname = path.startsWith('/admin/r2/') ? path.replace(/\/$/, '') : path;
   const search = location.includes('?') ? location.slice(location.indexOf('?')) : '';
   const detailMatch = pathname.match(/^\/admin\/submissions\/([^/]+)$/);
   const detailId = detailMatch?.[1] ?? null;
-  const stagedAdmin = pathname === '/admin/r2' || pathname.startsWith('/admin/r2/');
+  const roomHome = pathname === '/admin' && !search;
+  const stagedAdmin = roomHome || pathname === '/admin/r2' || pathname.startsWith('/admin/r2/');
+  useEffect(() => {
+    if (!stagedAdmin) return;
+    // Do not revive cached admission tokens or editable forms after publication or logout.
+    const revalidate = (event: PageTransitionEvent) => { if (event.persisted) window.location.reload(); };
+    window.addEventListener('pageshow', revalidate);
+    return () => window.removeEventListener('pageshow', revalidate);
+  }, [stagedAdmin]);
   const fourId = pathname.match(/^\/admin\/r2\/four\/([^/]+)$/)?.[1] ?? null;
   const roomId = pathname.match(/^\/admin\/r2\/rooms\/([^/]+)$/)?.[1] ?? null;
   const bankAdmin = pathname === bankPath;
   const authoringTask = pathname.match(/^\/admin\/r2\/authoring\/(author_[a-f0-9]{32})$/)?.[1] ?? null;
   const authoringAdmin = pathname === '/admin/r2/authoring' || authoringTask !== null;
-  const roomHome = pathname === '/admin/r2' || (pathname === '/admin' && !search);
-  const roomAdmin = roomHome || pathname === '/admin/r2/rooms' || roomId !== null;
+  const roomAdmin = roomHome || pathname === '/admin/r2' || pathname === '/admin/r2/rooms' || roomId !== null;
   const stagedId = pathname.match(/^\/admin\/r2\/submissions\/([^/]+)$/)?.[1] ?? null;
   const submissionsAdmin = pathname === '/admin/r2/submissions' || stagedId !== null;
-  const pageTitle = authoringTask ? '出题任务' : authoringAdmin ? '出题任务列表' : bankAdmin ? '题库'
-    : roomId ? '房间详情' : roomAdmin ? '考试房间' : fourId ? '逐题阅卷'
-    : stagedId || detailId ? '答卷详情' : submissionsAdmin ? '历史答卷' : stagedAdmin ? '页面不存在' : '管理首页';
   const source = new URLSearchParams(search).get('source') === 'demo' ? 'demo' : 'live';
   const expireSession = useCallback(() => {
     authRequest.current++;
     setUser(null);
-    setNotice('登录已过期，请重新登录。');
+    const draft = unsavedReview.current;
+    if (draft) setInterrupted(draft);
+    setNotice(draft ? '登录已过期。请在本页用原账号登录，核对未保存的评定。' : '登录已过期，请重新登录。');
   }, []);
 
   const checkSession = useCallback(async () => {
@@ -84,11 +99,20 @@ function App() {
 
   useEffect(() => { void checkSession(); }, [checkSession]);
   useEffect(() => {
-    document.title = user ? pageTitle + ' · VibeEval' : '考官登录 · VibeEval';
+    let title = '管理首页';
+    if (!user) title = '考官登录';
+    else if (roomAdmin) title = roomId ? '考试结果' : new URLSearchParams(search).has('draft') ? '创建房间' : '考试房间';
+    else if (bankAdmin) title = '题库';
+    else if (authoringAdmin) title = authoringTask ? '出题任务' : '命题工作台';
+    else if (fourId) title = '阅卷工作台';
+    else if (stagedId || detailId) title = '答卷详情';
+    else if (submissionsAdmin) title = '历史答卷与评分';
+    else if (stagedAdmin) title = '页面不存在';
+    document.title = title + ' · VibeEval';
     if (loading || connectionError || detailId || stagedAdmin) return;
     if (user && pathname === '/admin/login') navigate(search ? `/admin${search}` : '/admin/r2', true);
     else if (!user && pathname !== '/admin/login') navigate(`/admin/login${search}`, true);
-  }, [user, loading, connectionError, detailId, stagedAdmin, pageTitle, pathname, search, navigate]);
+  }, [user, loading, connectionError, detailId, stagedAdmin, bankAdmin, roomAdmin, roomId, fourId, stagedId, submissionsAdmin, authoringAdmin, authoringTask, pathname, search, navigate]);
 
   useEffect(() => {
     if (!user) return;
@@ -112,11 +136,18 @@ function App() {
   }, [user, expireSession]);
 
   async function logout() {
+    if (unsavedReview.current && !window.confirm('退出会丢失本题尚未保存的评定，确定退出？')) return;
     setLoggingOut(true);
     setLogoutError('');
     try {
-      await api('logout', {}); authRequest.current++; setUser(null);
-      setNotice('已安全退出登录。'); navigate('/admin/login', true);
+      await api('logout', {});
+      if (user) {
+        saveRoomView(user.username, null);
+        clearFilters(user.username);
+      }
+      authRequest.current++; setUser(null);
+      clearInterrupted();
+      setNotice('已安全退出登录。'); navigate(stagedAdmin ? '/admin/r2/rooms' : '/admin/login', true);
     }
     catch (error) { setLogoutError((error as Error).message); }
     finally { setLoggingOut(false); }
@@ -124,18 +155,25 @@ function App() {
 
   const content = loading ? <div className="status-panel" role="status">正在确认登录状态…</div>
         : connectionError ? <div className="status-panel"><h1>暂时无法连接服务</h1><p role="alert">{connectionError}</p><button className="primary" onClick={() => void checkSession()}>重新连接</button></div>
-        : user ? (stagedAdmin || roomHome)
+        : user ? stagedAdmin
           ? authoringAdmin
-            ? <QuestionAuthoring key={user.username + ':' + (authoringTask ?? 'home')} taskId={authoringTask} search={search} onNavigate={navigate} onExpired={expireSession} />
+            ? <QuestionAuthoring key={[user.username, authoringTask ?? 'home', new URLSearchParams(search).get('revise')].join(':')}
+              taskId={authoringTask} search={search} onNavigate={navigate} onExpired={expireSession} />
             : bankAdmin
-            ? <QuestionBank key={user.username} account={user.username} search={search} onExpired={expireSession} />
+            ? <QuestionBank key={user.username} account={user.username} search={search} onNavigate={navigate} onExpired={expireSession} />
             : roomAdmin
-            ? <ExaminerRooms key={user.username + ':' + (roomId ?? new URLSearchParams(search).get('draft') ?? 'list')} account={user.username} roomId={roomId} onNavigate={navigate} onExpired={expireSession} />
+            ? <ExaminerRooms key={user.username + ':' + (roomId ?? 'list')} account={user.username} roomId={roomId} onNavigate={navigate} onExpired={expireSession} />
             : fourId ? <Suspense fallback={<p className="examiner-frame-alert" role="status">正在加载阅卷工作台…</p>}>
-              <FourStageReview key={fourId} sid={fourId} onExpired={expireSession} />
+              <FourStageReview key={user.username + ':' + fourId} sid={fourId} account={user.username}
+                onExpired={expireSession} rememberReview={rememberReview} clearInterrupted={clearInterrupted}
+                interrupted={interrupted?.account === user.username && interrupted.sid === fourId ? interrupted : null} />
             </Suspense>
-            : submissionsAdmin ? <StageReview submissionId={stagedId} search={search} onNavigate={navigate} onExpired={expireSession} />
-            : <section className="status-panel"><h1>页面不存在</h1><a href="/admin/r2">返回考官工作台</a></section>
+            : submissionsAdmin ? <StageReview key={user.username + ':' + (stagedId ?? 'archive')} submissionId={stagedId} search={search} onNavigate={navigate} onExpired={expireSession} />
+            : <section className="examiner-rooms unknown-page">
+              <h1>页面不存在</h1>
+              <p>请检查链接，或从考试房间重新进入。</p>
+              <a href="/admin/r2/rooms">← 返回考官工作台</a>
+            </section>
           : detailId
           ? <Detail key={`${source}:${detailId}`} submissionId={detailId} source={source} search={search}
             onNavigate={navigate} onExpired={expireSession} onLogout={() => void logout()}
@@ -143,11 +181,12 @@ function App() {
           : <Overview user={user} onExpired={expireSession} onLogout={() => void logout()}
             loggingOut={loggingOut} logoutError={logoutError} search={search} onNavigate={navigate} />
           : <Login notice={notice} onLogin={value => {
+            if (value.username !== interrupted?.account || fourId !== interrupted?.sid) clearInterrupted();
             authRequest.current++; setUser(value); setNotice(''); setLogoutError('');
           }} />;
 
-  if (roomHome || stagedAdmin || !user) return <CandidateFrame
-    entryHref="/admin/r2" label={fourId && user ? '阅卷工作台' : '考官工作台'} homeLabel="考官工作台"
+  if (stagedAdmin || !user) return <CandidateFrame
+    entryHref="/admin/r2/rooms" label={fourId && user ? '阅卷工作台' : '考官工作台'} homeLabel="考官工作台"
     className={`examiner-frame ${user ? (fourId ? 'examiner-workspace-frame' : 'examiner-list-frame') : 'examiner-auth-frame'}`}
     actions={user && <div className="examiner-account"><span>{user.name}</span>
       <button type="button" onClick={() => void logout()} disabled={loggingOut}>{loggingOut ? '正在退出…' : '退出'}</button></div>}
@@ -157,7 +196,7 @@ function App() {
   </CandidateFrame>;
 
   return <div className="shell">
-    <header className="topbar"><a className="brand" href="/admin">VibeEval<span className="brand-separator">/</span><span className="brand-context">考核管理</span></a><a className="r2-review-entry" href="/admin/r2">返回考官工作台</a></header>
+    <header className="topbar"><a className="brand" href="/admin?source=live">VibeEval<span className="brand-separator">/</span><span className="brand-context">考核管理</span></a><a className="r2-review-entry" href="/admin/r2">返回考官工作台</a></header>
     <main className="dashboard-main">{content}</main>
     <footer>VibeEval · 考官管理端</footer>
   </div>;

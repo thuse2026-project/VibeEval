@@ -11,7 +11,13 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.admin.accounts import hash_password
-from app.admin.authoring_package import DOCUMENT_SECTIONS, MAX_UPLOAD, TYPE_FIELDS
+from app.admin.authoring_package import (
+    DOCUMENT_SECTIONS,
+    MAX_UPLOAD,
+    TYPE_FIELDS,
+    question_version_id,
+    read_package,
+)
 from app.db.models import AuthoringItem, AuthoringTask
 from app.exams.postgres import PostgresEntryStore
 from app.main import create_app
@@ -57,6 +63,54 @@ def login(client, name):
         "/api/v1/admin/login",
         json={"username": name, "password": "fixture-password"},
     )
+
+
+def skill_packer():
+    script_path = (
+        Path(__file__).resolve().parents[2]
+        / ".agents/skills/vibeeval-question-authoring/scripts/pack_question.py"
+    )
+    spec = importlib.util.spec_from_file_location("pack_question", script_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_published_column_example_keeps_the_same_version_across_tasks(tmp_path):
+    # The Skill handoff records a version of the LF files. Preserve it even
+    # when a Windows checkout uses CRLF, and never change bytes on import.
+    root = Path(__file__).resolve().parents[2]
+    example = root / "docs/examples/column-statistics-question.md"
+    question = tmp_path / "QUESTION.md"
+    question.write_bytes(example.read_text(encoding="utf-8").encode())
+    materials = tmp_path / "materials"
+    materials.mkdir()
+    for name in ("README.md", "test_public.py"):
+        source = root / "problems/datasette-r2/column-statistics" / name
+        (materials / name).write_bytes(source.read_text(encoding="utf-8").encode())
+
+    packer = skill_packer()
+    for index in (1, 2):
+        task = "author_" + uuid4().hex
+        output = tmp_path / f"attempt-{index}.zip"
+        packer.pack(
+            SimpleNamespace(
+                task=task,
+                item="column-statistics",
+                kind="feature_extension",
+                title="Datasette 业务拓展 · 补齐列统计",
+                repository="Datasette",
+                version="sha256:0e4fc9e17bc9e49077183b4a7fb9622fdad3e45718c09a485ce95fbdff084070",
+                question=question,
+                materials=materials,
+                output=output,
+            )
+        )
+        manifest, fingerprint = read_package(output.read_bytes())
+        assert manifest.task_id == task
+        assert question_version_id(fingerprint) == (
+            "authq_6d1884ee9a4083cecd9cba02160f317d0ba081938586e40380ffb3c58d38eac1"
+        )
 
 
 def test_authoring_task_round_trip(tmp_path):
@@ -107,6 +161,13 @@ def test_authoring_task_round_trip(tmp_path):
         assert failed.json()["status"] == "failed"
         assert "QUESTION.md" in failed.json()["message"]
         assert owner.get(f"{ROOT}/{task}").json()["items"] == [failed.json()]
+        listed = owner.get(ROOT).json()
+        assert listed["questions"] == []
+        assert listed["tasks"] == [
+            {**created.json(), "titles": ["Question q2"], "imported": 0, "failed": 1}
+        ]
+        assert other.get(ROOT).json()["tasks"][0]["failed"] == 0
+        assert other.get(ROOT).json()["tasks"][0]["titles"] == []
 
         # A valid task/item identity survives validation errors in other fields.
         broken = BytesIO()
@@ -135,13 +196,7 @@ def test_authoring_task_round_trip(tmp_path):
         assert rejected.status_code == 422 and "U3" in rejected.json()["message"]
 
         # Run the distributed packer and upload its actual output.
-        script_path = (
-            Path(__file__).resolve().parents[2]
-            / ".agents/skills/vibeeval-question-authoring/scripts/pack_question.py"
-        )
-        spec = importlib.util.spec_from_file_location("pack_question", script_path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = skill_packer()
         question = tmp_path / "QUESTION.md"
         question.write_text(
             document().replace("Value", r"Value \| suffix"), encoding="utf-8"
@@ -194,6 +249,9 @@ def test_authoring_task_round_trip(tmp_path):
         )
         assert corrected.status_code == 200
         assert corrected.json()["status"] == "imported"
+        summary = next(i for i in owner.get(ROOT).json()["tasks"] if i["id"] == task)
+        assert summary["failed"] == 0 and summary["imported"] == 2
+        assert set(summary["titles"]) == {"TinyDB", "Question q2"}
         assert len(owner.get(f"{ROOT}/{task}").json()["items"]) == 2
         assert {q["repository"] for q in owner.get(ROOT).json()["questions"]} == {
             "TinyDB",

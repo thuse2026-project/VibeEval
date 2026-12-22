@@ -62,15 +62,20 @@ def rule_fingerprint(rule):
 
 
 def matches_archived_rule(objective, expected):
+    if not isinstance(objective, dict):
+        return False
     manifest = {
         k: v for k, v in objective.items() if k not in ("sources", "fingerprint")
     }
-    sources, modules = objective["sources"], manifest["modules"]
+    sources, modules = objective.get("sources"), manifest.get("modules")
     return (
-        objective["fingerprint"] == expected == rule_fingerprint(manifest)
+        isinstance(sources, dict)
+        and isinstance(modules, dict)
+        and objective.get("fingerprint") == expected == rule_fingerprint(manifest)
         and sources.keys() == modules.keys()
         and all(
-            hashlib.sha256(text.encode()).hexdigest() == modules[path]
+            isinstance(text, str)
+            and hashlib.sha256(text.encode()).hexdigest() == modules[path]
             for path, text in sources.items()
         )
     )

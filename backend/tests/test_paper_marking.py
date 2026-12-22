@@ -9,11 +9,13 @@ from uuid import uuid4
 from examiner_paper_preview import preview
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from app.admin.stage_evaluation import rule_for
-from app.db.models import StageGradingJob
+from app.db.models import ExamFlowAttempt, StageGradingJob
 from app.exam_flow.types import digest
 from app.grading.paper_rules import AnswerCriterion, PaperRule
+from examples import r2_marking_worker as worker
 
 
 class PaperRuleTests(unittest.TestCase):
@@ -164,6 +166,68 @@ def create_sample(admin, app, order=("B-v2", "A-v2")):
     "requires isolated migrated PostgreSQL",
 )
 class PaperMarkingTests(unittest.TestCase):
+    def test_worker_routes_pending_parts_independently_and_skips_reviewed_work(self):
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                PAPER_PREVIEW_PASSWORD="fixture-password",
+                VIBEEVAL_ROOM_TOKEN_KEY="k" * 64,
+            )
+        )
+        app = preview()
+        app.state.datasette_definition = app.state.examiner_exam_definition
+        client = self.enterContext(TestClient(app, headers={"X-VibeEval-Request": "1"}))
+        _, ids = create_sample(client, app)
+        first, second = ids
+        factory = app.state.stage_resources.factory
+        with factory.begin() as db:
+            row = db.get(StageGradingJob, second)
+            row.components = {**row.components, "answers": {"status": "retryable"}}
+            db.delete(db.get(StageGradingJob, first))
+            attempt = db.scalar(
+                select(ExamFlowAttempt).where(
+                    ExamFlowAttempt.state_json["stages"].contains(
+                        [{"receipt": {"id": first}}]
+                    )
+                )
+            )
+            session = attempt.session_id
+            self.assertNotEqual(
+                attempt.state_json["definition"]["version"],
+                app.state.datasette_definition.version,
+            )
+
+        # Keep other tests' attempts in the same database out of these assertions.
+        def pending():
+            with factory() as db:
+                return db.execute(
+                    worker.pending_query(
+                        app.state.datasette_definition.version, session
+                    )
+                ).all()
+
+        self.assertEqual(pending(), [(first, True, True), (second, False, True)])
+        with (
+            patch.object(
+                worker.stage_evaluation, "grade", side_effect=RuntimeError("offline")
+            ) as grade,
+            patch.object(worker.four_stage, "suggest") as suggest,
+        ):
+            self.assertEqual(worker.sweep(app, session_id=session), 2)
+            self.assertEqual([c.args[1] for c in grade.call_args_list], [first])
+            self.assertEqual([c.args[1] for c in suggest.call_args_list], ids)
+        with factory.begin() as db:
+            row = db.get(StageGradingJob, second)
+            row.components = {**row.components, "answers": {"status": "needs_review"}}
+        self.assertEqual(pending(), [(first, True, True)])
+        with factory.begin() as db:
+            row = db.get(StageGradingJob, second)
+            row.components = {
+                "examiner_review": {"final": None},
+                "answers": {"status": "pending"},
+            }
+        self.assertEqual(pending(), [(first, True, True)])
+
     def test_ordered_reviews_and_atomic_publication(self):
         with patch.dict(
             os.environ,
@@ -206,6 +270,12 @@ class PaperMarkingTests(unittest.TestCase):
             partial = materials(a)["exam"]
             self.assertEqual([r["score"] for r in partial["stages"]], [85, None])
             self.assertEqual(publish(partial["revision"]).status_code, 409)
+            rooms = "/api/v1/admin/r2/rooms"
+            progress = client.get(f"{rooms}/{room_id}").json()["grading"]
+            self.assertEqual(progress["graded"], 1)
+            self.assertFalse(progress["published"])
+            self.assertIsNone(progress["published_total"])
+            self.assertEqual(progress["review_submission_id"], ids[1])
             self.assertEqual(review(a, 7).json()["final"], 86)
             ready = materials(b)["exam"]
             self.assertEqual(ready["total"], 171)
@@ -223,6 +293,8 @@ class PaperMarkingTests(unittest.TestCase):
             )
             self.assertTrue(grade["published"])
             self.assertEqual(grade["graded"], 2)
+            self.assertEqual(grade["published_total"], 171)
+            self.assertEqual(client.get(f"{rooms}/{room_id}").json()["grading"], grade)
 
     def test_single_stage_requires_current_bindings_and_preserves_cap(self):
         with patch.dict(
