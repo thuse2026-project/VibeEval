@@ -140,7 +140,11 @@ def create_app():
         definition.stages,
         specs,
         {
-            "tinydb-understanding": ("repository_understanding", "TinyDB", tinydb_commit),
+            "tinydb-understanding": (
+                "repository_understanding",
+                "TinyDB",
+                tinydb_commit,
+            ),
             "tinydb-review": ("code_review", "TinyDB", tinydb_commit),
             "column-statistics": ("feature_extension", "Datasette", None),
             "facet-pagination": ("bug_fix", "Datasette", None),
