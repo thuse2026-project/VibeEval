@@ -13,7 +13,9 @@ from pathlib import Path
 from app.authoring.curated import Materials, compile_materials
 from app.authoring.images import create_image, specification, validate_files
 from app.exam_flow.types import digest
+from app.grading import curated
 from examples.curated_objective import ObjectiveInputs, booking_groups, campus_groups
+from examples.curated_probes import criteria
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOGUE = ROOT / "backend/app/admin"
@@ -91,6 +93,82 @@ def release_inputs():
             yield ReleaseInput(entry, materials, files, writable, objective)
 
 
+def reference_files(item):
+    """Return the private control as edits to the same candidate snapshot."""
+    key = item.catalogue["question_id"]
+    if not item.objective:
+        raise ValueError("coding control required")
+    files = item.files.copy()
+    (path,) = [p for p in item.writable if p.startswith("src/")]
+    maintainer = ROOT / "maintainer"
+    if key == "booking-window":
+        window = (maintainer / "booking-r2/window_reference.py").read_text(
+            encoding="utf-8"
+        )
+        marker = "from booking import Booking, BookingService as Original"
+        if window.count(marker) != 1:
+            raise ValueError("unexpected booking reference")
+        files[path] += "\n" + window.replace(marker, "Original = BookingService")
+    else:
+        folder = (
+            maintainer / "python-debug-01"
+            if key == "booking-repair"
+            else maintainer / "campus-r2" / key
+        )
+        files[path] = (folder / "reference" / Path(path).name).read_text(
+            encoding="utf-8"
+        )
+    return files
+
+
+def scoring_materials(item, image):
+    if not item.objective:
+        return item.materials.marking(), {}
+    key = item.catalogue["question_id"]
+    folder = ROOT / "maintainer"
+    folder = (
+        folder / "booking-r2"
+        if key.startswith("booking-")
+        else folder / "campus-r2" / key
+    )
+    inputs = item.objective
+    private = (folder / inputs.private_module).read_text(encoding="utf-8")
+    rule = curated.build(
+        key,
+        item.files,
+        item.writable,
+        image,
+        inputs.private_sha256,
+        criteria(inputs, item.files[inputs.public_path], private),
+    )
+    return item.materials.marking(rule["fingerprint"]), rule
+
+
+def staged_record(item, image):
+    spec = specification(image, item.files, item.writable)
+    stage = item.materials.stage(item.catalogue, spec)
+    marking, _ = scoring_materials(item, image)
+    return {
+        "source_commit": item.catalogue["source_commit"],
+        "stage": stage.model_dump(mode="json"),
+        "spec": spec.model_dump(mode="json"),
+        "materials_sha256": digest(
+            {
+                "phases": item.materials.phases,
+                "marking_sha256": marking.fingerprint,
+                "criteria": [
+                    rule.model_dump(mode="json") for rule in item.materials.criteria
+                ],
+                "process": [
+                    rule.model_dump(mode="json")
+                    for rule in item.materials.process or ()
+                ],
+                "objective": asdict(item.objective) if item.objective else None,
+            }
+        ),
+    }
+
+
 def prepare_images(inputs, engine, base):
     """Stage candidate-only images. The resulting records grant no bank access."""
     records = {}
@@ -99,26 +177,7 @@ def prepare_images(inputs, engine, base):
         if key in records:
             raise ValueError(f"公共题号重复 · {key}")
         image = create_image(engine, base, item.files, item.writable)
-        spec = specification(image, item.files, item.writable)
-        stage = item.materials.stage(item.catalogue, spec)
-        records[key] = {
-            "source_commit": item.catalogue["source_commit"],
-            "stage": stage.model_dump(mode="json"),
-            "spec": spec.model_dump(mode="json"),
-            "materials_sha256": digest(
-                {
-                    "phases": item.materials.phases,
-                    "criteria": [
-                        rule.model_dump(mode="json") for rule in item.materials.criteria
-                    ],
-                    "process": [
-                        rule.model_dump(mode="json")
-                        for rule in item.materials.process or ()
-                    ],
-                    "objective": asdict(item.objective) if item.objective else None,
-                }
-            ),
-        }
+        records[key] = staged_record(item, image)
     return records
 
 

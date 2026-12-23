@@ -29,7 +29,7 @@ export type Attempt = {
   transition_deadline_at: number | null; error_code: string | null
   next_action: 'finish_phase' | 'submit_stage' | 'submit_exam' | null
   current_stage: CurrentStage
-  current_phase: { id: string; key: string; title: string; status: string; deadline_at: number | null; public_test_profile?: 'datasette_unittest_v1' | 'python_calls_v1' | null }
+  current_phase: { id: string; key: string; title: string; status: string; deadline_at: number | null; public_test_profile?: 'datasette_unittest_v1' | 'python_calls_v1' | 'curated_unittest_v1' | null }
   capabilities: string[]; stages: Stage[]
 }
 
