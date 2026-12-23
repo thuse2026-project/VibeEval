@@ -211,7 +211,7 @@ function App() {
 
   if (stagedAdmin || !user) return <CandidateFrame
     entryHref="/admin/r2" label={fourId && user ? '阅卷工作台' : '考官工作台'} homeLabel="考官工作台"
-    className={`examiner-frame ${user && stagedAdmin && !authoringAdmin ? 'examiner-studio-frame ' : ''}${user ? (fourId ? 'examiner-workspace-frame' : 'examiner-list-frame') : 'examiner-auth-frame'}`}
+    className={`examiner-frame ${user && stagedAdmin ? 'examiner-studio-frame ' : ''}${user ? (fourId ? 'examiner-workspace-frame' : 'examiner-list-frame') : 'examiner-auth-frame'}`}
     actions={user && <div className="examiner-account"><span>{user.name}</span>
       <button type="button" onClick={() => void logout()} disabled={loggingOut}>{loggingOut ? '正在退出…' : '退出'}</button></div>}
   >

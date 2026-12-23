@@ -165,8 +165,10 @@ export function ExaminerNav({ account, path, search }: { account: string; path: 
   const missing = id && !active ? id : null;
   const paper = recent && composeUrl(recent.id, recent.draft.scope ?? 'public');
   const review = path.includes('/submissions') || params.get('view') === 'review';
-  const returnTo = recent && !recent.draft.fixed && !recent.draft.pendingCreation
-    ? composeUrl(recent.id, 'mine') : bankUrl('mine', missing);
+  const returnTo = !id && ['/admin/r2', '/admin/r2/rooms', '/admin/r2/questions'].includes(path)
+    ? path + search
+    : recent && !recent.draft.fixed && !recent.draft.pendingCreation
+      ? composeUrl(recent.id, 'mine') : bankUrl('mine', missing);
   const composing = !!active && path.endsWith('/rooms');
   const links = [
     ['首页', '/admin/r2', false],

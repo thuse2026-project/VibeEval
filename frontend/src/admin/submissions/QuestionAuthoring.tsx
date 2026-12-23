@@ -194,8 +194,9 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
   const returnTo = safeReturn(search);
   const returnQuery = returnTo ? `?${new URLSearchParams({ return_to: returnTo })}` : '';
   const importsQuery = returnQuery + (returnQuery ? '&' : '?') + 'view=imports';
+  const originVersion = taskId && params.has('return_locate') ? params.get('return_locate') : version;
   const recordsQuery = homeView === 'questions'
-    ? importsQuery + (version ? '&' + new URLSearchParams({ locate: version }) : '') : returnQuery;
+    ? importsQuery + (originVersion ? '&' + new URLSearchParams({ locate: originVersion }) : '') : returnQuery;
   function createTask(item?: Item, online = false) {
     if (fileName && !window.confirm('已选的 ZIP 尚未上传。离开后需重新选择文件，继续新建任务吗？')) return;
     const ref = item ? item.task_id + ':' + item.item_key : online ? 'online' : '';
@@ -261,14 +262,14 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
     }
   }
   return <section className={taskId ? 'examiner-rooms authoring-page' : 'examiner-rooms authoring-page authoring-home'}>
-    <a className="back-trail" href={taskId ? page + recordsQuery : destination}>← {taskId ? homeView === 'questions' ? '返回入库记录' : '返回出题任务列表' : fromPaper ? '返回组卷' : '返回我的题库'}</a>
+    <a className="back-trail" href={taskId ? page + recordsQuery : destination}>← {taskId ? homeView === 'questions' ? '返回入库记录' : '返回出题任务列表' : fromPaper ? '返回组卷' : returnTo && !returnTo.startsWith('/admin/r2/questions') ? '返回原页面' : '返回我的题库'}</a>
     <div className="examiner-heading">
       <div><h1>{taskId ? '出题任务' : '命题工作台'}</h1>
         {task && <div className="task-meta">创建于 {date(task.created_at)}
           <details><summary>任务编号</summary><code>{task.id}</code></details>
         </div>}
       </div>
-      {taskId && <a className="task-return" href={destination}>{fromPaper ? '返回组卷' : '返回题库'} <WorkspaceIcon name="forward" /></a>}
+      {taskId && <a className="task-return" href={destination}>{fromPaper ? '返回组卷' : returnTo && !returnTo.startsWith('/admin/r2/questions') ? '返回原页面' : '返回题库'} <WorkspaceIcon name="forward" /></a>}
       {!taskId && home && <div className="examiner-toolbar">
         {home.online && <button type="button" className="flow-primary" disabled={busy} onClick={() => createTask(undefined, true)}>
           <WorkspaceIcon name="agent" />在线命题</button>}
@@ -322,7 +323,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
           <button type="button" className="text-action" onClick={() => onNavigate(page + importsQuery)}>查看全部记录</button>
         </div>}
         {imports.length ? <ul>{imports.map(item => <li key={`${item.task_id}/${item.item_key}`}>
-          <a href={`${page}/${item.task_id}${recordsQuery}`}>
+          <a href={`${page}/${item.task_id}${importsQuery}${item.question_version_id ? '&' + new URLSearchParams({ locate: item.question_version_id, return_locate: version ?? '' }) : ''}`}>
             <span><strong>{item.title}</strong>
               <small>{[kinds[item.kind], item.repository, hintFor(item)].filter(Boolean).join(' · ')}
                 {createdAt.has(item.task_id) && ' · 任务创建于 ' + createdAt.get(item.task_id)}
