@@ -126,6 +126,7 @@ function QuestionDetail({ item, onExpired, block, records }: {
 }
 
 function Availability({ question, mine }: { question: Question; mine: boolean }) {
+  if (!mine && question.import_status === 'validating') return null;
   if (question.import_status === 'fixed_only') return <p className="bank-issue">仅可通过原固定卷使用，单题尚未归档。</p>;
   const failed = question.import_status === 'failed';
   const hint = failed
@@ -168,7 +169,7 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
   const [filters, setFilters] = useState(() => {
     const saved = readFilter(account, scope, readyOnly, draftId);
     return { search: saved.search, kind: Object.hasOwn(kinds, saved.kind) ? saved.kind : '',
-      status: !readyOnly && Object.hasOwn(statuses, saved.status) ? saved.status : '' };
+      status: !readyOnly && !(scope === 'public' && saved.status === 'validating') && Object.hasOwn(statuses, saved.status) ? saved.status : '' };
   });
   const { search, kind, status } = filters;
   function update(values: Partial<typeof filters>) {
@@ -209,7 +210,7 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
       </select>
       {!readyOnly && <select aria-label="准备状态" value={status} onChange={e => update({ status: e.target.value })}>
         <option value="">全部状态</option>
-        {Object.entries(statuses).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+        {Object.entries(statuses).filter(([value]) => scope !== 'public' || value !== 'validating').map(([value, label]) => <option value={value} key={value}>{label}</option>)}
       </select>}
       {(term || kind || status) && !!matches.length && <button type="button" className="text-action" onClick={clear}>清除筛选</button>}
       {current && !current.error && <small className="bank-count" aria-live="polite">{matches.length} 道题</small>}
@@ -230,8 +231,6 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
           : <p>{readyOnly ? '组卷只显示已就绪的版本，可在题库查看准备状态。' : '出题后上传题包，通过校验的题目会显示在这里。'}</p>}
       </div> : matches.length === 0 ? <div className="empty-state"><strong>没有匹配的题目</strong><button type="button" className="text-action" onClick={clear}>清除筛选</button></div>
       : <>
-        {!readyOnly && scope === 'public' && matches.some(q => q.import_status === 'validating') &&
-          <p className="flow-note">待绑定题可预览题面，绑定后可组卷。</p>}
         {!readyOnly && <div className="bank-header" aria-hidden="true">
           <span>题目</span><span>题型</span><span>仓库</span><span>准备状态</span>{actions && <span>操作</span>}
         </div>}
@@ -251,7 +250,7 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
               <span className="bank-kind">{kinds[q.kind] ?? q.kind}</span>
               <span className="bank-repo">{q.repository_name || q.repository_id}</span>
               {!readyOnly && <span className="bank-status" data-status={blocked[id] ? 'failed' : q.import_status}>
-                {blocked[id] ? '暂不可用' : statuses[q.import_status] ?? '尚未就绪'}
+                {blocked[id] ? '暂不可用' : scope === 'public' && q.import_status === 'validating' ? '' : statuses[q.import_status] ?? '尚未就绪'}
               </span>}
               <div className="bank-add">
                 {count > 0 && <small><WorkspaceIcon name="check" /> 已选 {count} 次</small>}
