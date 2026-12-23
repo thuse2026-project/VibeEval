@@ -216,7 +216,7 @@ function App() {
       <button type="button" onClick={() => void logout()} disabled={loggingOut}>{loggingOut ? '正在退出…' : '退出'}</button></div>}
   >
     {logoutError && <p className="flow-error examiner-frame-alert" role="alert">{logoutError}</p>}
-    {user && stagedAdmin && !home && !fourId && <ExaminerNav account={user.username} path={pathname} search={search} />}
+    {user && stagedAdmin && <ExaminerNav account={user.username} path={pathname} search={search} />}
     {content}
   </CandidateFrame>;
 
