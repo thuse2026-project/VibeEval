@@ -3,7 +3,7 @@
 from typing import Annotated
 
 from fastapi import HTTPException
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.db.models import PaperVersionBinding
 from app.exam_flow.types import Contract, Identifier, digest
@@ -25,10 +25,29 @@ class AnswerCriterion(Contract):
     )
 
 
+class ProcessCriterion(Contract):
+    key: Identifier
+    label: Text
+    maximum: int = Field(strict=True, ge=1, le=10)
+
+
 class PaperRule(Contract):
     questions_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
     criteria: tuple[AnswerCriterion, ...] = Field(min_length=1)
     objective_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
+    process: tuple[ProcessCriterion, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def process_weights(self):
+        if self.process is not None and (
+            self.objective_sha256 is None
+            or len({item.key for item in self.process}) != len(self.process)
+            or sum(item.maximum for item in self.process) != 10
+        ):
+            raise ValueError("invalid process marking weights")
+        return self
 
     @property
     def fingerprint(self):
@@ -88,7 +107,12 @@ class PaperRule(Contract):
                 questions_sha256=self.questions_sha256,
                 questions=sections,
             )
-            for key, maximum, label in PROCESS:
+            process = (
+                [(item.key, item.maximum, item.label) for item in self.process]
+                if self.process is not None
+                else PROCESS
+            )
+            for key, maximum, label in process:
                 lines.append(
                     dict(
                         key="process." + key,
