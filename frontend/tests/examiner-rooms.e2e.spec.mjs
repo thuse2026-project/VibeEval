@@ -36,10 +36,12 @@ test('home, independent bank, draft recovery and separate grading queue', async 
   });
   await page.goto('/admin/r2');
   const nav = page.getByRole('navigation', { name: '考官导航' });
-  await expect(page.getByRole('link', { name: /^出题/ })).toHaveAttribute('href', '/admin/r2/authoring');
-  await expect(page.getByRole('link', { name: '考试房间' })).toHaveAttribute('href', '/admin/r2/rooms');
+  const entrances = page.getByRole('navigation', { name: '工作台入口' });
+  await expect(nav.getByRole('link', { name: '首页' })).toHaveAttribute('aria-current', 'page');
+  await expect(entrances.getByRole('link', { name: /^出题/ })).toHaveAttribute('href', '/admin/r2/authoring');
+  await expect(entrances.getByRole('link', { name: '考试房间' })).toHaveAttribute('href', '/admin/r2/rooms');
   await page.setViewportSize({ width: 375, height: 812 });
-  await page.getByRole('link', { name: '题库' }).click();
+  await nav.getByRole('link', { name: '题库' }).click();
   await page.getByRole('button', { name: '题目版本 列统计' }).click();
   await expect(page.getByLabel('代码与评分')).toContainText('客观测试 70 分');
   await page.getByText('代码范围', { exact: false }).click();

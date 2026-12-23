@@ -546,3 +546,7 @@ BCL 只读复审：首轮两个 blocking 已修复，分别固定考生快照与
 - 本机通过独立 Docker 引擎、runsc 20261026.0 的 KVM 平台及两套一次性 PostgreSQL 库，完成 `test_authoring_trial_runtime.py` 四类协议试考。包括组卷、作答、冻结交卷、评分和发布锁定。试卷是协议样题，外部评分模型使用测试替身，真实模型及公共题逐题入库仍需单独验收。
 - BCL 复核后将断言、比较与计分留在宿主。沙箱按方法使用单独的 Python 子进程，保留数据类的类身份、数值等价及异常继承。Linux 9 项回归通过，包含方法超时和提前退出后继续评分。测试环境使用专用镜像清单和 `test_curated_trial_runtime.py` 走公共题协议，不将测试替身的结果提升为正式发布凭据。
 - 工作区基础镜像使用 `public.ecr.aws/docker/library/python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14` 的 linux/amd64 版本。平台终端和公开测试需要 Bash。创建候选工作区后可将 JSON 交给 `python -m examples.check_curated_grading <manifest>`，通过本地 SANDBOX_DOCKER_URL 对照各组基线和参考实现。该命令不会授予选题权限。
+
+- [x] 2026-12-23 最小前端统一已发布 57a9924。出题路由使用考官统一外层，精确定位入库记录且保留原筛选，阅卷回跳保持真实来源并保留草稿规则。构建、Lint、16 单测及 6 定向浏览器测试通过。
+
+- [x] 公网复查 7 个入口均 200，前端资源为 index-BnJMMYNc.js，API、评分和命题服务 active。3 项定向考官交互通过，首页测试改为按共用导航及三球入口分别定位，覆盖草稿恢复、阅卷列表和窄屏无溢出。
