@@ -4,7 +4,7 @@ export const request = <T,>(path: string, body?: unknown) =>
   api<T>(path, body, '/api/v1/admin/r2', undefined, 'no-store');
 
 export const states: Record<string, string> = {
-  invited: '待入场', expired: '已过期', admitted: '已入场', in_progress: '考试中', completed: '已完成',
+  invited: '待入场', blank: '已结束 · 空白卷', admitted: '已入场', in_progress: '考试中', completed: '已完成',
 };
 
 export const gradeFilters: Record<string, string> = {
@@ -51,11 +51,11 @@ export type RoomProps = {
 
 // Keep names and paging positions out of links. Never store credentials.
 type RoomView = { query: string; filter: string; shown: number; anchor?: string };
-const viewKey = (user: string) => 'vibeeval:rooms:' + encodeURIComponent(user);
+const viewKey = (user: string, queue: boolean) => (queue ? 'vibeeval:review:' : 'vibeeval:rooms:') + encodeURIComponent(user);
 
-export function readRoomView(user: string): RoomView {
+export function readRoomView(user: string, queue = false): RoomView {
   try {
-    const v = JSON.parse(sessionStorage.getItem(viewKey(user)) ?? 'null');
+    const v = JSON.parse(sessionStorage.getItem(viewKey(user, queue)) ?? 'null');
     if (v && typeof v.query === 'string' && v.query.length <= 80 &&
         (v.filter === '' || Object.hasOwn(roomFilters, v.filter)) &&
         Number.isSafeInteger(v.shown) && v.shown >= 0) return v;
@@ -63,10 +63,10 @@ export function readRoomView(user: string): RoomView {
   return { query: '', filter: '', shown: 0 };
 }
 
-export function saveRoomView(user: string, view: RoomView | null) {
+export function saveRoomView(user: string, view: RoomView | null, queue = false) {
   try {
-    if (view) sessionStorage.setItem(viewKey(user), JSON.stringify(view));
-    else sessionStorage.removeItem(viewKey(user));
+    if (view) sessionStorage.setItem(viewKey(user, queue), JSON.stringify(view));
+    else sessionStorage.removeItem(viewKey(user, queue));
   } catch { /* Keep the list usable even without tab storage. */ }
 }
 
@@ -77,8 +77,14 @@ export function archivePage(search: string, field = 'archive') {
 }
 export const archiveUrl = (page: number) => archivePath + (page > 1 ? '?page=' + page : '');
 
-export function reviewUrl(receipt: string, room?: string | null, archive?: number, timeline?: boolean) {
+function roomParams() {
   const params = new URLSearchParams();
+  if (new URLSearchParams(location.search).get('view') === 'review') params.set('view', 'review');
+  return params;
+}
+
+export function reviewUrl(receipt: string, room?: string | null, archive?: number, timeline?: boolean) {
+  const params = roomParams();
   if (room) params.set('room', room);
   if (timeline) params.set('tab', 'timeline');
   if (archive) params.set('archive', String(archive));
@@ -86,7 +92,7 @@ export function reviewUrl(receipt: string, room?: string | null, archive?: numbe
 }
 
 export function resultUrl(room: string, receipt?: string, archive?: number, timeline?: boolean) {
-  const params = new URLSearchParams();
+  const params = roomParams();
   if (archive) params.set('archive', String(archive));
   if (timeline) params.set('tab', 'timeline');
   if (receipt) params.set('submission', receipt);

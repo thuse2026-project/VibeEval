@@ -111,6 +111,17 @@ class ExaminerLoginTests(unittest.TestCase):
         with patch("app.admin.router.time.time", return_value=start + SESSION_SECONDS):
             self.assertEqual(self.client.get("/api/v1/admin/me").status_code, 401)
 
+    def test_stale_tab_cannot_log_out_another_examiner(self):
+        self.login()
+        response = self.client.post(
+            "/api/v1/admin/logout",
+            json={},
+            headers={**HEADERS, "X-VibeEval-Examiner": "another-account"},
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertNotIn("set-cookie", response.headers)
+        self.assertEqual(self.client.get("/api/v1/admin/me").status_code, 200)
+
     def test_logout_revokes_old_cookie_and_is_idempotent(self):
         self.login()
         token = self.client.cookies.get(COOKIE_NAME)

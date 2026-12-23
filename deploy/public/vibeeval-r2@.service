@@ -1,0 +1,20 @@
+[Unit]
+Description=VibeEval R2 %i
+Wants=network-online.target
+After=network-online.target docker.service
+StartLimitIntervalSec=300
+StartLimitBurst=6
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/vibeeval-validation
+EnvironmentFile=/etc/vibeeval/%i.env
+ExecStart=/etc/vibeeval/run-r2.sh %i
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=300
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

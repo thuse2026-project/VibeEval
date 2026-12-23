@@ -11,7 +11,6 @@
     color: var(--ink);
     gap: 12px;
   }
-  & :is(.brand-mark,.answer-bar i) { color: var(--accent); background: none; font: bold var(--text-13) Consolas,monospace; }
   & :is(.task,.answer-stage) { color: var(--ink); border-color: var(--line); }
   & :is(.timer,.answer-bar time) { font: 600 var(--text-15) Consolas,monospace; color: var(--ink); }
   & :is(.save-state.saved) { color: var(--success); }
@@ -74,10 +73,6 @@
   & .r2-evidence-list :is(dt,pre) { overflow-wrap: anywhere; font-size: var(--text-12); }
   & .source-preview { font-size: var(--text-13); padding: 8px 0; }
   & .workspace-icon { flex: none; vertical-align: middle; }
-  & .ide-topbar .brand-mark, & .answer-bar i {
-    background: var(--ink); color: var(--surface); border-radius: 7px;
-    width: 26px; height: 26px; display: inline-grid; place-items: center; font: 600 var(--text-11)/1 Consolas,monospace;
-  }
   & :is(.timer,.answer-bar time) { font-size: var(--text-14); font-variant-numeric: tabular-nums; }
   & .sidebar { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
   & .sidebar > :is(.tree-container,.problem-pane):not([hidden]) { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }

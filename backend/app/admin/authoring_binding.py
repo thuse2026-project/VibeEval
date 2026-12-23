@@ -15,6 +15,7 @@ from app.admin.paper_binding import (
     DatasetteImport,
     PaperBindingError,
     bind_datasette_version,
+    bind_release,
 )
 from app.admin.tinydb_binding import TINYDB_STAGES, bind_tinydb_version
 
@@ -70,10 +71,22 @@ def bind_import(db, app, manifest, fingerprint, content):
             return bind_tinydb_version(db, app, manifest, fingerprint, version, archive)
         has_reference = "materials/datasette-binding.json" in archive.namelist()
         stage_key = DATASETTE_STAGES.get(manifest.kind)
-        if stage_key is None or (manifest.item_key != stage_key and not has_reference):
+        snapshot = (
+            manifest.source_version.startswith("sha256:")
+            and manifest.repository.casefold() in {"datasette", "simonw/datasette"}
+            and bool(os.getenv("VIBEEVAL_R2_RELEASE"))
+        )
+        if stage_key is None or (
+            manifest.item_key != stage_key and not has_reference and not snapshot
+        ):
             return None
         try:
-            reference = _reference(archive, manifest, version)
+            try:
+                reference = _reference(archive, manifest, version)
+            except PaperBindingError as error:
+                if has_reference or error.code != "RELEASE_UNAVAILABLE" or not snapshot:
+                    raise
+                reference = None
             task = (
                 archive.read("materials/README.md")
                 .decode("utf-8")
@@ -83,6 +96,31 @@ def bind_import(db, app, manifest, fingerprint, content):
             document = (
                 archive.read("QUESTION.md").decode("utf-8-sig").replace("\r\n", "\n")
             )
+            if reference is None or reference.source_commit.startswith("sha256:"):
+                if manifest.repository.casefold() not in {
+                    "datasette",
+                    "simonw/datasette",
+                }:
+                    raise PaperBindingError("MATERIAL_MISMATCH", "source.repository")
+                # A legacy alias may be mapped only by the trusted release configuration.
+                return bind_release(
+                    db,
+                    app,
+                    manifest.kind,
+                    version=version,
+                    title=manifest.title,
+                    package={
+                        "source": (
+                            reference.source_commit
+                            if reference
+                            else manifest.source_version
+                        ),
+                        "reference": reference,
+                        "task": task,
+                        "interview": _interview(document),
+                        "test": hashlib.sha256(test).hexdigest(),
+                    },
+                )
             imported = DatasetteImport(
                 question_version_id=version,
                 kind=manifest.kind,

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, ApiError } from '../../shared/api';
+import { api, ApiError, examinerHeaders } from '../../shared/api';
 import { WorkspaceIcon } from '../../shared/components/WorkspaceIcon';
 import { composeUrl, bankUrl, roomsPath } from './paperDraft';
 import { bindingMessage, questionKinds as kinds, questionStatuses, versionHints } from './questionLabels';
@@ -37,7 +37,7 @@ async function transfer(path: string, file?: Blob) {
     return await fetch(`${base}/${authoring}/${path}`, {
       method: file ? 'POST' : 'GET',
       credentials: 'same-origin', cache: 'no-store',
-      headers: { 'X-VibeEval-Request': '1', ...(file && { 'Content-Type': 'application/zip' }) },
+      headers: { ...examinerHeaders(), 'X-VibeEval-Request': '1', ...(file && { 'Content-Type': 'application/zip' }) },
       body: file,
       signal: AbortSignal.timeout(15000),
     });
@@ -173,7 +173,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
     }
     const label = importNotice(result, source);
     if (result.binding_status === 'failed') setError(label + '，资源绑定失败。请核对导入记录。');
-    else setNotice(label + (result.selectable ? '，可以组卷。' : '，待绑定资源。'));
+    else setNotice(label + (result.selectable ? '，可以组卷。' : '，请查看校验结果。'));
     if (uploadInput.current) uploadInput.current.value = '';
     setFileName('');
   }
@@ -194,8 +194,9 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
   const returnTo = safeReturn(search);
   const returnQuery = returnTo ? `?${new URLSearchParams({ return_to: returnTo })}` : '';
   const importsQuery = returnQuery + (returnQuery ? '&' : '?') + 'view=imports';
+  const originVersion = taskId && params.has('return_locate') ? params.get('return_locate') : version;
   const recordsQuery = homeView === 'questions'
-    ? importsQuery + (version ? '&' + new URLSearchParams({ locate: version }) : '') : returnQuery;
+    ? importsQuery + (originVersion ? '&' + new URLSearchParams({ locate: originVersion }) : '') : returnQuery;
   function createTask(item?: Item, online = false) {
     if (fileName && !window.confirm('已选的 ZIP 尚未上传。离开后需重新选择文件，继续新建任务吗？')) return;
     const ref = item ? item.task_id + ':' + item.item_key : online ? 'online' : '';
@@ -261,14 +262,14 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
     }
   }
   return <section className={taskId ? 'examiner-rooms authoring-page' : 'examiner-rooms authoring-page authoring-home'}>
-    <a className="back-trail" href={taskId ? page + recordsQuery : destination}>← {taskId ? homeView === 'questions' ? '返回入库记录' : '返回出题任务列表' : fromPaper ? '返回组卷' : '返回我的题库'}</a>
+    <a className="back-trail" href={taskId ? page + recordsQuery : destination}>← {taskId ? homeView === 'questions' ? '返回入库记录' : '返回出题任务列表' : fromPaper ? '返回组卷' : returnTo && !returnTo.startsWith('/admin/r2/questions') ? '返回原页面' : '返回我的题库'}</a>
     <div className="examiner-heading">
       <div><h1>{taskId ? '出题任务' : '命题工作台'}</h1>
         {task && <div className="task-meta">创建于 {date(task.created_at)}
           <details><summary>任务编号</summary><code>{task.id}</code></details>
         </div>}
       </div>
-      {taskId && <a className="task-return" href={destination}>{fromPaper ? '返回组卷' : '返回题库'} <WorkspaceIcon name="forward" /></a>}
+      {taskId && <a className="task-return" href={destination}>{fromPaper ? '返回组卷' : returnTo && !returnTo.startsWith('/admin/r2/questions') ? '返回原页面' : '返回题库'} <WorkspaceIcon name="forward" /></a>}
       {!taskId && home && <div className="examiner-toolbar">
         {home.online && <button type="button" className="flow-primary" disabled={busy} onClick={() => createTask(undefined, true)}>
           <WorkspaceIcon name="agent" />在线命题</button>}
@@ -288,6 +289,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
       </div>
       : <p role="status">正在读取…</p>)}
     {!taskId && home && <>
+      <p className="desk-guide">新建任务后，将任务说明交给出题 Agent。上传生成的 ZIP 后，题目自动存入我的题库，通过校验即可组卷。</p>
       <div className="ink-tabs" role="group" aria-label="命题记录">
         <button aria-pressed={homeView === 'tasks'} onClick={() => onNavigate(page + returnQuery)}>出题任务 <small>{home.tasks.length}</small></button>
         <button aria-pressed={homeView === 'questions'} onClick={() => onNavigate(page + importsQuery)}>入库记录 <small>{home.questions.length}</small></button>
@@ -321,7 +323,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
           <button type="button" className="text-action" onClick={() => onNavigate(page + importsQuery)}>查看全部记录</button>
         </div>}
         {imports.length ? <ul>{imports.map(item => <li key={`${item.task_id}/${item.item_key}`}>
-          <a href={`${page}/${item.task_id}${recordsQuery}`}>
+          <a href={`${page}/${item.task_id}${importsQuery}${item.question_version_id ? '&' + new URLSearchParams({ locate: item.question_version_id, return_locate: version ?? '' }) : ''}`}>
             <span><strong>{item.title}</strong>
               <small>{[kinds[item.kind], item.repository, hintFor(item)].filter(Boolean).join(' · ')}
                 {createdAt.has(item.task_id) && ' · 任务创建于 ' + createdAt.get(item.task_id)}
@@ -380,7 +382,7 @@ export default function QuestionAuthoring({ taskId, search, onNavigate, onExpire
             {item.selectable && item.question_version_id
               ? <a className="import-locate" href={locate(item.question_version_id)}
                 aria-label={(fromPaper ? '在组卷中查看 ' : '在题库中查看 ') + [item.title, hintFor(item)].filter(Boolean).join(' · ')}>
-                <strong>{item.title || item.item_key}</strong><WorkspaceIcon name="forward" />
+                <strong>{item.title || item.item_key}</strong> · {fromPaper ? '返回选题' : '查看题目'}<WorkspaceIcon name="forward" />
               </a> : <strong>{item.title || item.item_key}</strong>}
             <span className="import-state" data-status={item.status === 'failed' ? 'failed' : item.selectable ? 'ready' : item.binding_status ?? 'pending'}>
               {item.status === 'imported' && '已入库 · '}{importLabel(item)}

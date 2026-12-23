@@ -115,7 +115,9 @@ def room_overview(items):
     }
     recent = []
     for item in items:
-        counts[item["exam_status"]] += 1
+        status = item["exam_status"]
+        # Keep the existing overview field for clients that drill into expired rooms.
+        counts["expired" if status == "blank" else status] += 1
         if len(recent) < 5:
             recent.append(item)
         grade = rooms.grade_status(item)

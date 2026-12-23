@@ -5,8 +5,11 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from sqlalchemy import select
 
 from app.core.security import require_browser_header
+from app.db.models import ExaminerRoom, ExamSession, Invitation
+from app.exams.postgres import PostgresEntryStore
 from app.exams.router import browser_key, recover
 from app.exams.store import RECOVERY_SECONDS, EntryError
 
@@ -80,7 +83,9 @@ def exchange(
     owned = recover(request)
     if owned is None or owned["session_id"] != session_id:
         raise FlowError("SESSION_NOT_FOUND", 404)
-    value = flow.current(session_id)
+    value = flow.current(
+        session_id, start_deadline=room_start_deadline(request, session_id)
+    )
     response.set_cookie(
         COOKIE_NAME,
         browser_key(request),
@@ -94,8 +99,8 @@ def exchange(
 
 
 @router.get("/attempts/current", response_model=AttemptView)
-def current(sid=Depends(identity), flow=Depends(service)):
-    return flow.current(sid)
+def current(request: Request, sid=Depends(identity), flow=Depends(service)):
+    return flow.current(sid, start_deadline=room_start_deadline(request, sid))
 
 
 def check_attempt(flow, sid, attempt_id):
@@ -105,19 +110,50 @@ def check_attempt(flow, sid, attempt_id):
 
 @router.post("/attempts/{attempt_id}/prepare", response_model=AttemptView)
 def prepare(
-    attempt_id: str, body: Command, sid=Depends(identity), flow=Depends(service)
+    attempt_id: str,
+    body: Command,
+    request: Request,
+    sid=Depends(identity),
+    flow=Depends(service),
 ):
-    check_attempt(flow, sid, attempt_id)
-    return flow.prepare(sid, body.expected_state_version, body.request_key)
+    deadline = room_start_deadline(request, sid)
+    if flow.current(sid, start_deadline=deadline)["attempt_id"] != attempt_id:
+        raise FlowError("ATTEMPT_NOT_FOUND", 404)
+    return flow.prepare(
+        sid, body.expected_state_version, body.request_key, start_deadline=deadline
+    )
+
+
+def room_start_deadline(request: Request, sid):
+    entry = request.app.state.entry
+    if not isinstance(entry, PostgresEntryStore):
+        return None
+    with entry.factory() as db:
+        return db.scalar(
+            select(Invitation.expires_at)
+            .join(ExaminerRoom, ExaminerRoom.invitation_hash == Invitation.token_hash)
+            .join(ExamSession, ExamSession.invitation_hash == Invitation.token_hash)
+            .where(ExamSession.session_id == sid)
+        )
 
 
 @router.post("/attempts/{attempt_id}/start", response_model=AttemptView)
 def start_attempt(
-    attempt_id: str, body: Command, sid=Depends(identity), flow=Depends(service)
+    attempt_id: str,
+    body: Command,
+    request: Request,
+    sid=Depends(identity),
+    flow=Depends(service),
 ):
     check_attempt(flow, sid, attempt_id)
     stage_id = flow.current(sid)["stages"][0]["id"]
-    return flow.start(sid, stage_id, body.expected_state_version, body.request_key)
+    return flow.start(
+        sid,
+        stage_id,
+        body.expected_state_version,
+        body.request_key,
+        start_deadline=room_start_deadline(request, sid),
+    )
 
 
 @router.get("/stages/{stage_id}", response_model=AttemptView | StageProgress)
@@ -132,9 +168,19 @@ def stage(stage_id: str, sid=Depends(identity), flow=Depends(service)):
 
 @router.post("/stages/{stage_id}/start", response_model=AttemptView)
 def start_stage(
-    stage_id: str, body: Command, sid=Depends(identity), flow=Depends(service)
+    stage_id: str,
+    body: Command,
+    request: Request,
+    sid=Depends(identity),
+    flow=Depends(service),
 ):
-    return flow.start(sid, stage_id, body.expected_state_version, body.request_key)
+    return flow.start(
+        sid,
+        stage_id,
+        body.expected_state_version,
+        body.request_key,
+        start_deadline=room_start_deadline(request, sid),
+    )
 
 
 @router.post("/phases/{phase_id}/finish", response_model=AttemptView)

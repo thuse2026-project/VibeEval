@@ -1,3 +1,5 @@
+import { AppearanceSettings } from '../../shared/components/CandidateAppearance'
+import { BrandIcon } from '../../shared/components/BrandIcon'
 import type { CandidateSession } from './api';
 
 type Props = {
@@ -21,11 +23,11 @@ export function PreparationScreen({ session, busy, rules, error, onRules, onTran
 
   return <div className="candidate-workspace preparation-page">
     <header className="preparation-header">
-      <span className="brand-mark" aria-hidden="true">&lt;/&gt;</span><strong>VibeEval</strong>
+      <BrandIcon /><strong>VibeEval</strong>
       <span className="header-divider" /><span>工程能力考核</span>
       <span className="spacer" /><span className="environment-label">独立考试环境</span>
       {session && <span className="candidate-name">{session.candidate.name}</span>}
-    </header>
+    <AppearanceSettings /></header>
     <main className="preparation-main">
       <nav className="breadcrumbs" aria-label="考核流程">考核准备 <span>›</span> <b>{heading}</b> <span>›</span> 答题</nav>
       <div className="preparation-intro"><h1>{heading}</h1><p>{submitted ? '工作区已锁定，请恢复提交回执，确认快照已保存。' : environment ? '确认隔离环境可用后，再开始作答与计时。' : '请在开始前阅读本次考核范围、允许的操作与答卷保存说明。'}</p></div>

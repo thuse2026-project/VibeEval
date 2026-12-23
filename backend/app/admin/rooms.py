@@ -135,15 +135,23 @@ def room_row(db, room_id, examiner):
 
 def exam_status(row, now):
     _, invite, session, attempt = row
+    state = attempt.state_json if attempt else {}
+    status = state.get("status")
+    opening = (state.get("operation") or {}).get("kind") == "open"
+    if (
+        invite.expires_at <= now
+        and status not in ("running", "completed")
+        and not opening
+    ):
+        return "blank"
     if session is None:
-        return "expired" if invite.expires_at <= now else "invited"
-    status = attempt.state_json["status"] if attempt else None
-    stages = attempt.state_json.get("stages", []) if attempt else []
+        return "invited"
+    stages = state.get("stages", [])
     if (
         status == "completed"
         and stages
         and len(stages) == len(row[0].definition["stages"])
-        and all((s.get("receipt") or {}).get("id") for s in stages)
+        and all((stage.get("receipt") or {}).get("id") for stage in stages)
     ):
         return "completed"
     return "in_progress" if status in ("running", "completed") else "admitted"
@@ -300,16 +308,15 @@ def grade_status(item):
 
 def summaries(db, request, query, now, status="", *, page_size=100):
     """One definition for dashboard, drill-down, grade filters and pagination."""
+    if status == "expired":
+        status = "blank"
     grading = status in GRADING_FILTERS
-    if status in ("invited", "expired"):
+    if status == "invited":
         query = query.where(
-            ExamSession.session_id.is_(None),
-            (
-                Invitation.expires_at <= now
-                if status == "expired"
-                else Invitation.expires_at > now
-            ),
+            ExamSession.session_id.is_(None), Invitation.expires_at > now
         )
+    elif status == "blank":
+        query = query.where(Invitation.expires_at <= now)
     elif status == "completed" or grading:
         query = query.where(ExamFlowAttempt.state_json["status"].astext == "completed")
     elif status in ("admitted", "in_progress"):
@@ -478,9 +485,7 @@ def visible_token(row):
     room, invite, _, _ = row
     status = exam_status(row, int(time.time()))
     if status != "invited":
-        raise HTTPException(
-            410 if status == "expired" else 409, "入场凭证已过期或已认领"
-        )
+        raise HTTPException(410 if status == "blank" else 409, "入场凭证已过期或已认领")
     value = token_for(room.room_id)
     if not hmac.compare_digest(token_digest(value), invite.token_hash):
         raise HTTPException(503, "凭证密钥已变更，原凭证无法回显")
@@ -502,7 +507,7 @@ def get_token(
 
 def find_stage(row, stage_id):
     attempt = row[3]
-    if exam_status(row, int(time.time())) != "completed":
+    if attempt is None or exam_status(row, int(time.time())) != "completed":
         raise HTTPException(409, "整场考试尚未完成")
     stage = next((s for s in attempt.state_json["stages"] if s["id"] == stage_id), None)
     if stage is None or not stage.get("receipt"):
@@ -519,6 +524,19 @@ def detail(room_id: str, request: Request, examiner=Depends(current_session)):
         attach_grading(
             db, [(item, attempt)], getattr(request.app.state, "paper_rules", {})
         )
+        if item["exam_status"] == "blank":
+            return {
+                **item,
+                "stages": [
+                    {
+                        "id": stage["key"],
+                        "title": stage["title"],
+                        "receipt": None,
+                        "decision": None,
+                    }
+                    for stage in row[0].definition["stages"]
+                ],
+            }
         stages = attempt.state_json["stages"] if attempt else []
         return {
             **item,

@@ -76,6 +76,10 @@ def create_preview():
     frontend = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     app.mount("/assets", StaticFiles(directory=frontend / "assets"), name="assets")
 
+    @app.get("/vibeeval-icon.png", include_in_schema=False)
+    def brand_icon():
+        return FileResponse(frontend / "vibeeval-icon.png", media_type="image/png")
+
     def index():
         return FileResponse(
             frontend / "index.html", headers={"Cache-Control": "no-store"}
@@ -93,7 +97,12 @@ def create_preview():
     def workspace():
         return RedirectResponse("/r2-workspace", headers={"Cache-Control": "no-store"})
 
-    for path in ("/", "/entry"):
+    @app.get("/favicon.svg", include_in_schema=False)
+    def favicon():
+        return FileResponse(frontend / "favicon.svg", media_type="image/svg+xml")
+
+    app.add_api_route("/", index, methods=["GET"], include_in_schema=False)
+    for path in ("/entry", "/entry/"):
         app.add_api_route(path, entry, methods=["GET"], include_in_schema=False)
     app.add_api_route("/workspace", workspace, methods=["GET"], include_in_schema=False)
     app.add_api_route("/r2-workspace", index, methods=["GET"], include_in_schema=False)

@@ -697,6 +697,7 @@ class StageResources:
         with self.guard(session_id, phase_id, "use_terminal") as (_, state, _, view):
             if getattr(state.stage.definition, "public_test_profile", None) in (
                 "datasette_unittest_v1",
+                "curated_unittest_v1",
                 "python_calls_v1",
             ):
                 if command is not None:

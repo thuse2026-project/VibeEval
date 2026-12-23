@@ -1,6 +1,6 @@
 """Dispatch only previously verified, immutable objective formats."""
 
-from . import datasette, python_scenarios
+from . import curated, datasette, python_scenarios
 
 
 def matches_archived_rule(rule, expected, *, stage, spec):
@@ -10,10 +10,13 @@ def matches_archived_rule(rule, expected, *, stage, spec):
         or not isinstance(spec, dict)
     ):
         return False
-    if rule.get("profile") == python_scenarios.PROFILE:
+    if rule.get("profile") in (python_scenarios.PROFILE, curated.PROFILE):
         from app.authoring.images import specification
 
-        if not python_scenarios.matches(rule, expected):
+        evaluator = curated if rule["profile"] == curated.PROFILE else python_scenarios
+        if evaluator is curated and rule.get("question") != stage.get("key"):
+            return False
+        if not evaluator.matches(rule, expected):
             return False
         try:
             actual = specification(
@@ -22,7 +25,7 @@ def matches_archived_rule(rule, expected, *, stage, spec):
         except (TypeError, ValueError, AttributeError):
             return False
         return (
-            stage.get("public_test_profile") == python_scenarios.PROFILE
+            stage.get("public_test_profile") == evaluator.PROFILE
             and rule.get("task_version")
             == stage.get("task_version")
             == spec.get("task_version")
@@ -31,12 +34,15 @@ def matches_archived_rule(rule, expected, *, stage, spec):
         )
     return (
         "profile" not in rule
-        and stage.get("public_test_profile") != python_scenarios.PROFILE
+        and stage.get("public_test_profile")
+        not in (python_scenarios.PROFILE, curated.PROFILE)
         and datasette.matches_archived_rule(rule, expected)
     )
 
 
 def evaluate(files, rule, image, docker_url):
+    if rule.get("profile") == curated.PROFILE:
+        return curated.evaluate(files, rule, image, docker_url)
     if rule.get("profile") == python_scenarios.PROFILE:
         return python_scenarios.evaluate(files, rule, image, docker_url)
     if "profile" in rule:

@@ -6,6 +6,7 @@ import os
 import tempfile
 import time
 import unittest
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
@@ -41,8 +42,9 @@ from app.exams.postgres import PostgresEntryStore
 from app.grading.datasette import trusted_tests
 from app.llm.config import LLMSettings
 from app.main import create_app
+from app.sandbox.runtime import SandboxOperationFailed
 from app.stage_resources import StageResources
-from app.stage_resources.sandbox import StageSandboxAdapter
+from app.stage_resources.sandbox import StageSandboxAdapter, StageSandboxRuntime
 from app.submissions.storage import SnapshotStore
 from examples import r2_exam, r2_marking_worker
 from examples.datasette_exam import TASKS
@@ -50,16 +52,29 @@ from examples.r2_exam import INTERVIEW_DRAFT, assemble
 
 
 class ImageChecks(unittest.TestCase):
+    @patch("app.stage_resources.sandbox.docker.DockerClient")
+    def test_metadata_probe_recovers_without_caching_failures(self, connect):
+        runtime = StageSandboxRuntime(backend_ref="fixture")
+        client = connect.return_value
+        client.info.side_effect = [TimeoutError(), {"Runtimes": {"runsc": {}}}]
+        client.images.get.return_value.id = IMAGE
+        with self.assertRaises(SandboxOperationFailed):
+            runtime.check_paper_images([IMAGE])
+        self.assertTrue(runtime.check_paper_image(IMAGE))
+        self.assertEqual(client.close.call_count, 2)
+
     def test_requires_exact_image_and_runsc(self):
         client = Mock()
         adapter = StageSandboxAdapter(client, "test")
         client.images.get.return_value.id = IMAGE
         client.info.return_value = {"Runtimes": {"runsc": {}}}
         self.assertTrue(adapter.check_paper_image(IMAGE))
+        self.assertEqual(adapter.check_paper_images([IMAGE]), [IMAGE])
         client.images.get.return_value.id = "another"
         self.assertFalse(adapter.check_paper_image(IMAGE))
         client.images.get.return_value.id = IMAGE
         client.info.return_value = {"Runtimes": {}}
+        self.assertEqual(adapter.check_paper_images([IMAGE]), [])
         self.assertFalse(adapter.check_paper_image(IMAGE))
 
 
@@ -280,14 +295,30 @@ class BindingTests(unittest.TestCase):
         ).raise_for_status()
         root = "/api/v1/admin/r2/questions"
         items = admin.get(root + "?scope=public").json()["items"]
-        self.assertEqual(len(items), 4)
+        self.assertEqual(len(items), 40)
+        self.assertEqual(len({q["question_id"] for q in items}), 40)
+        self.assertEqual(
+            Counter(q["kind"] for q in items),
+            {
+                "repository_understanding": 10,
+                "code_review": 10,
+                "feature_extension": 10,
+                "bug_fix": 10,
+            },
+        )
         versions = {q["question_version_id"] for q in items}
-        self.assertEqual(len(versions), 4)
+        self.assertEqual(len(versions), 40)
         for item in items:
-            self.assertEqual(item["import_status"], "validating")
+            preview = item["question_version_id"] in bank.base.previews
+            self.assertEqual(
+                item["import_status"], "validating" if preview else "fixed_only"
+            )
             detail = admin.get(
                 f"{root}/{item['question_id']}/versions/{item['question_version_id']}"
             ).json()
+            if preview:
+                self.assertEqual(len(detail.pop("phases")), 2)
+                self.assertEqual(len(detail.pop("questions")), 1)
             self.assertEqual(detail, item)
         self.assertFalse(
             admin.get(root + "?scope=public&import_status=ready").json()["items"]
@@ -298,6 +329,100 @@ class BindingTests(unittest.TestCase):
             self.assertEqual(
                 bank.resolve_versions(db, "author", versions), dict.fromkeys(versions)
             )
+
+    def test_public_release_uses_verified_snapshot_without_git_mapping(self):
+        from app.admin.authoring_bank import FixedPaperCatalogue
+
+        catalogue = FixedPaperCatalogue.from_exam(self.exam, self.resources.specs)
+        with patch.dict(os.environ, {"VIBEEVAL_DATASETTE_PAPER_SOURCES": "{}"}):
+            catalogue.bind_published_code(self.app)
+            catalogue.bind_published_code(self.app)
+        with self.factory() as db:
+            items = catalogue.list_versions(db, "other", "public")
+            ready = [item for item in items if item["import_status"] == "ready"]
+            self.assertEqual(len(ready), 2, items)
+            for item in ready:
+                self.assertRegex(item["source_commit"], r"^sha256:[0-9a-f]{64}$")
+                version = item["question_version_id"]
+                stage = catalogue.resolve_versions(db, "other", [version])[version]
+                self.assertEqual(stage.key, item["question_id"])
+
+    def test_snapshot_alias_requires_exact_version_and_repository(self):
+        from app.admin.authoring_binding import bind_import
+        from app.admin.authoring_package import question_version_id, read_package
+        from app.admin.paper_binding import bind_release
+
+        sample = self.data
+        with self.factory.begin() as db:
+            stage = bind_release(db, self.app, sample.kind)
+        reference = sample.model_dump(
+            include={"repository_id", "files", "writable", "grading_profile"}
+        )
+        reference["source_commit"] = stage.source_commit
+        legacy = "sha256:" + "0" * 64
+
+        def package(source, repository="Datasette", embedded=False):
+            buffer = BytesIO()
+            files = self.release_files["column-statistics"]
+            with ZipFile(buffer, "w") as archive:
+                archive.writestr(
+                    "manifest.json",
+                    json.dumps(
+                        dict(
+                            schema_version=1,
+                            task_id="author_" + uuid4().hex,
+                            item_key="renamed",
+                            kind=sample.kind,
+                            title=sample.title,
+                            repository=repository,
+                            source_version=source,
+                        )
+                    ),
+                )
+                archive.writestr(
+                    "QUESTION.md",
+                    (
+                        Path(__file__).resolve().parents[2]
+                        / "docs/examples/column-statistics-question.md"
+                    ).read_bytes(),
+                )
+                archive.writestr("materials/README.md", files["README.md"])
+                archive.writestr(
+                    "materials/test_public.py", files["tests/test_public.py"]
+                )
+                if embedded:
+                    archive.writestr(
+                        "materials/datasette-binding.json", json.dumps(reference)
+                    )
+            data = buffer.getvalue()
+            return (*read_package(data), data)
+
+        old = package(legacy)
+        version = question_version_id(old[1])
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "VIBEEVAL_R2_RELEASE": "fixture",
+                    "VIBEEVAL_AUTHORING_DATASETTE_BINDINGS": "{}",
+                },
+            ),
+            self.factory() as db,
+        ):
+            with self.assertRaises(PaperBindingError):
+                bind_import(db, self.app, *old)
+            with self.assertRaises(PaperBindingError):
+                bind_import(db, self.app, *package(stage.source_commit, "other", True))
+            exact = bind_import(db, self.app, *package(stage.source_commit))
+            self.assertEqual(exact.source_commit, stage.source_commit)
+            os.environ["VIBEEVAL_AUTHORING_DATASETTE_BINDINGS"] = json.dumps(
+                {version: reference}
+            )
+            self.assertEqual(
+                bind_import(db, self.app, *old).question_version_id, version
+            )
+            with self.assertRaises(PaperBindingError):
+                bind_import(db, self.app, *package("sha256:" + "1" * 64))
 
     def check_authoring_retry(self, stage_key):
         sample = self.imports[stage_key]
@@ -398,6 +523,16 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(preview["question_version_id"], version)
         self.assertEqual(preview["questions"][0]["body"], sample.task_text)
         self.assertTrue(preview["phases"])
+        self.assertEqual(
+            preview["resources"],
+            {
+                "files": len(sample.files),
+                "writable": list(sample.writable),
+                "answers": 20,
+                "process": 10,
+                "objective": 70,
+            },
+        )
         for hidden in (
             "grading_ref",
             "private fixture",
@@ -466,6 +601,10 @@ class BindingTests(unittest.TestCase):
                     binding = db.get(PaperVersionBinding, version)
                     original = getattr(binding, field)
                     setattr(binding, field, {})
+                self.assertNotIn(version, ready_ids())
+                self.assertFalse(
+                    admin.get(f"{root}/{task}").json()["items"][0]["selectable"]
+                )
                 mismatch = admin.post(endpoint, json=room)
                 self.assertEqual(mismatch.status_code, 409, mismatch.text)
                 self.assertIn(f"第 1 题的{label}", mismatch.json()["detail"])
@@ -520,11 +659,17 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(resumed.json()["question_version_id"], version)
         self.assertEqual(ready_ids().count(version), 1)
         self.sandbox.check_paper_image.return_value = False
+        self.assertNotIn(version, ready_ids())
         self.assertEqual(admin.get(detail_path).status_code, 409)
+        self.assertEqual(
+            admin.get(f"{root}/{task}").json()["items"][0]["binding_status"], "pending"
+        )
         unavailable = admin.post(endpoint, json=room)
         self.assertEqual(unavailable.status_code, 409, unavailable.text)
         self.assertIn("第 1 题的沙箱", unavailable.json()["detail"])
         self.sandbox.check_paper_image.return_value = True
+        self.assertIn(version, ready_ids())
+        self.assertTrue(admin.get(f"{root}/{task}").json()["items"][0]["selectable"])
         response = admin.post(endpoint, json=room)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["room"]["stage_count"], 1)

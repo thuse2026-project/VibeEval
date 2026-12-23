@@ -5,6 +5,7 @@ only the exact archived candidate. No fixture adapters or preassigned scores.
 """
 
 import os
+import re
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -34,6 +35,7 @@ from app.authoring.opencode import RunError
 from app.db.models import ExamGradePublication, PaperVersionBinding, StageGradingJob
 from app.db.session import create_db_engine
 from app.exam_flow.types import digest
+from app.grading.curated import PROFILE as CURATED
 from app.grading.four_worker import strings
 from app.grading.python_scenarios import PROFILE, PUBLIC_PATH
 from app.llm.config import load_settings
@@ -239,10 +241,18 @@ class CandidatePath:
         result = ok(
             self.client.post(API + phase + "/test-run", json={}), "运行公开测试"
         )
+        count = 1
+        if self.compiled.objective.get("profile") == CURATED:
+            count = sum(
+                len(group["probes"])
+                for group in self.compiled.objective["criteria"]
+                if group["public"]
+            )
         ensure(
             result["exit_code"] == expected
             and result["evidence_recorded"]
-            and "Ran 1 test" in result["output"],
+            and count > 0
+            and re.search(rf"^Ran {count} tests? in ", result["output"], re.M),
             "公开测试的基线或参考实现",
         )
         self.probes.append(result["exit_code"])
@@ -276,6 +286,9 @@ class CandidatePath:
             "考生源码摘要",
         )
         readonly = PUBLIC_PATH if code else self.compiled.spec.files[0]
+        curated = code and self.compiled.objective.get("profile") == CURATED
+        if curated and self.compiled.stage.key == "booking-window":
+            readonly = "tests/test_window.py"
         ensure(self.write(first, readonly, "changed").status_code == 403, "只读范围")
         note = {"expected_revision": 0, "text": "核对源码入口与调用顺序"}
         if notes:
@@ -296,7 +309,9 @@ class CandidatePath:
             )
         if code:
             ensure(
-                state["current_phase"]["public_test_profile"] == PROFILE, "公开测试配置"
+                state["current_phase"]["public_test_profile"]
+                == (CURATED if curated else PROFILE),
+                "公开测试配置",
             )
             ensure(
                 self.client.post(

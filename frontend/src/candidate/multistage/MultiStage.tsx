@@ -9,7 +9,7 @@ import { WorkspaceScreen } from '../workspace/WorkspaceScreen'
 import { DatasetteVerification, hasDatasetteVerification } from './DatasetteVerification'
 import '../workspace/workspace.css'
 import type { AgentFileChange } from '../workspace/AgentPanelV2'
-import { command, current, examRequest, isProgrammingKind, isReadingKind, questionKind, type Attempt, type Receipt, stageTitle, v2 } from './api'
+import { command, current, examRequest, isProgrammingKind, isReadingKind, questionKind, RequestError, type Attempt, type Receipt, stageTitle, v2 } from './api'
 import { locationKey, remember } from './answerLocation'
 import { QuestionStage } from './QuestionStage'
 import './multistage.css'
@@ -200,7 +200,7 @@ function CodeStage({ state, modelReady, refresh, remaining }: {
     }
   }
   const profile = state.current_phase.public_test_profile
-  const serverTest = profile === 'datasette_unittest_v1' || profile === 'python_calls_v1'
+  const serverTest = profile === 'datasette_unittest_v1' || profile === 'curated_unittest_v1' || profile === 'python_calls_v1'
   const legacyTask = state.current_stage.key ?? ''
   const terminalAvailable = files.length > 0 && remaining > 0 && state.capabilities.includes('use_terminal')
   return <div className="candidate-workspace workspace-active r2-workspace">
@@ -270,6 +270,7 @@ function CodeStage({ state, modelReady, refresh, remaining }: {
 export default function MultiStage() {
   const [state, setState] = useState<Attempt | null>(null)
   const [modelReady, setModelReady] = useState(false)
+  const [cutoff, setCutoff] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [clock, setClock] = useState(() => performance.now())
@@ -304,19 +305,24 @@ export default function MultiStage() {
         .then(model => model.configured !== false, () => true)
       if (!abort.signal.aborted) setModelReady(ready)
     }
-    void start().catch(failure => { if (!abort.signal.aborted) setError((failure as Error).message) })
+    void start().catch(failure => { if (!abort.signal.aborted) {
+      if (failure instanceof RequestError && failure.code === 'ROOM_START_DEADLINE_PASSED') setCutoff(true)
+      else setError((failure as Error).message)
+    } })
     const clockTimer = window.setInterval(() => setClock(performance.now()), 300)
     return () => { abort.abort(); window.clearInterval(clockTimer) }
   }, [])
 
-  const polling = !!state && state.status !== 'completed'
+  const polling = !!state && state.status !== 'completed' && !cutoff
   useEffect(() => {
     if (!polling) return
     let stopped = false
     let timer = 0
     async function poll() {
       try { const value = await current(); if (!stopped) accept(value) }
-      catch { /* The next poll can recover a brief network interruption. */ }
+      catch (failure) {
+        if (!stopped && failure instanceof RequestError && failure.code === 'ROOM_START_DEADLINE_PASSED') setCutoff(true)
+      }
       finally { if (!stopped) timer = window.setTimeout(() => void poll(), 2500) }
     }
     timer = window.setTimeout(() => void poll(), 2500)
@@ -327,10 +333,16 @@ export default function MultiStage() {
     if (!state || busy) return
     setBusy(true); setError('')
     try { accept(await command<Attempt>(path, state)) }
-    catch (failure) { setError((failure as Error).message); await refresh().catch(() => undefined) }
+    catch (failure) {
+      if (failure instanceof RequestError && failure.code === 'ROOM_START_DEADLINE_PASSED') setCutoff(true)
+      else { setError((failure as Error).message); await refresh().catch(() => undefined) }
+    }
     finally { setBusy(false) }
   }
 
+  if (cutoff) return <CandidateFrame><section className="exam-departure">
+    <h1>考试已结束</h1><p>本场考试未在截止前开始，已记为空白卷。</p>
+  </section></CandidateFrame>
   const active = state?.current_phase.status === 'active'
   const deadline = active ? state?.current_phase.deadline_at : state?.transition_deadline_at
   const remaining = deadline == null ? 0 : Math.max(0, Math.ceil(deadline - (state?.server_now ?? 0) - (clock - sync.current) / 1000))
@@ -349,8 +361,24 @@ export default function MultiStage() {
       : <CodeStage key={state.current_phase.id} state={state} modelReady={modelReady} refresh={refresh} remaining={remaining} />
   }
   if (state?.status === 'completed') return <CandidateFrame>
-    <section className="exam-departure"><span className="departure-mark"><WorkspaceIcon name="check" /></span>
-      <h1>答卷已提交</h1><p className="flow-intro">感谢作答，可以离场。</p>
+    <section className="exam-departure exam-receipt" aria-labelledby="exam-receipt-title">
+      <header className="exam-receipt-head">
+        <span className="departure-mark" aria-hidden="true"><WorkspaceIcon name="check" /></span>
+        <div><h1 id="exam-receipt-title">答卷已提交</h1><p className="flow-intro">考试已结束，可以离场。</p></div>
+      </header>
+      {!!state.stages.length && <section className="exam-receipt-records" aria-labelledby="exam-receipt-records">
+        <h2 id="exam-receipt-records">作答记录</h2>
+        <ol>{state.stages.map((stage, index) => <li key={stage.id}>
+          <span className="exam-receipt-order" aria-label={'第 ' + (stage.ordinal ?? index + 1) + ' 题'}>{stage.ordinal ?? index + 1}</span>
+          <div>
+            <strong>{stage.title}</strong>
+            {stage.receipt && <small>回执 <code>{stage.receipt.id}</code></small>}
+          </div>
+          <span className="exam-receipt-status">{stage.receipt?.close_reason === 'expired' ? '到时提交'
+            : stage.receipt ? '已提交' : '无提交回执'}</span>
+        </li>)}</ol>
+      </section>}
+      <a className="flow-link" href="/">返回身份选择</a>
     </section>
   </CandidateFrame>
   const firstStage = state && state.stages[0]?.id === state.current_stage.id

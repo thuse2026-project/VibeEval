@@ -20,6 +20,7 @@ from app.admin.authoring_package import (
     read_package,
 )
 from app.admin.paper_binding import PaperBindingError, resolve_bound_versions
+from app.admin.papers import check_archived_resources, unavailable_images
 from app.admin.router import current_session
 from app.authoring.skill import KIT_FILES, SKILL
 from app.core.security import require_browser_header
@@ -71,55 +72,47 @@ def bound_stages(db, items):
     return resolve_bound_versions(db, ready) if ready else {}
 
 
-def ready_stages(db, items, resources):
-    """Show a newly published version only while it can pass room admission.
-
-    Check the owner's requested images in one bounded call. Keep older PR #19
-    providers on their own binding path. No availability cache across requests.
-    """
-    from app.admin.papers import check_archived_resources
-    from app.db.models import PaperVersionBinding
-    from app.sandbox.runtime import SandboxOperationFailed
-
-    stages = bound_stages(db, items)
-    candidates = {
-        v: s for v, s in stages.items() if s and s.task_version.startswith("auth-")
-    }
-    if not candidates:
-        return stages
-    bulk = getattr(getattr(resources, "sandbox", None), "check_paper_images", None)
-    available = None
-    if callable(bulk):
-        images = db.scalars(
-            select(PaperVersionBinding.spec["image_ref"].as_string()).where(
-                PaperVersionBinding.question_version_id.in_(candidates)
-            )
-        )
-        refs = {
-            img
-            for img in images
-            if isinstance(img, str) and img.startswith("sha256:") and len(img) == 71
-        }
+def resource_issues(db, resources, stages):
+    issues, by_image = {}, {}
+    for version, stage in stages.items():
+        if stage is None:
+            issues[version] = ("failed", ARCHIVE_WARNING)
+            continue
         try:
-            available = set(bulk(sorted(refs)))
-        except (TimeoutError, OSError, SandboxOperationFailed):
-            available = set()
-    for version, stage in candidates.items():
-        try:
-            check_archived_resources(
-                db, resources, (stage,), available_images=available
-            )
+            for image in check_archived_resources(
+                db, None, [stage], check_images=False
+            ):
+                by_image.setdefault(image, []).append(version)
         except HTTPException as exc:
             if exc.status_code != 409:
                 raise
-            stages[version] = None
-    return stages
+            issues[version] = (
+                "failed",
+                str(exc.detail).replace("第 1 题的", "本题的", 1),
+            )
+    for image in unavailable_images(resources, by_image):
+        for version in by_image[image]:
+            issues[version] = (
+                "validating",
+                "运行镜像或沙箱暂不可用，恢复后请刷新题库。",
+            )
+    return issues
 
 
 def item_summaries(db, items, resources):
     items = list(items)
-    stages = ready_stages(db, items, resources)
-    return [_item_summary(item, stages) for item in items]
+    stages = bound_stages(db, items)
+    issues = resource_issues(db, resources, stages)
+    summaries = [_item_summary(item, stages) for item in items]
+    for summary in summaries:
+        if issue := issues.get(summary["question_version_id"]):
+            status, message = issue
+            summary.update(
+                binding_status="pending" if status == "validating" else status,
+                selectable=False,
+                message=message,
+            )
+    return summaries
 
 
 def _item_summary(item, stages):
@@ -276,7 +269,7 @@ def _try_binding(db, app, item, manifest, fingerprint, data):
         with db.begin_nested():
             stage = bind_import(db, app, manifest, fingerprint, data)
     except PaperBindingError as error:
-        if error.code in {"MATERIAL_MISMATCH", "VERSION_CONFLICT"}:
+        if error.failed:
             item.binding_status = "failed"
         item.message = (
             ARCHIVE_WARNING

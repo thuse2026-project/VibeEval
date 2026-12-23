@@ -1,3 +1,4 @@
+import { BrandIcon } from '../../shared/components/BrandIcon'
 import { AppearanceSettings } from '../../shared/components/CandidateAppearance'
 import { AnswerLayout } from '../../shared/components/AnswerLayout'
 import type { ReferenceTab } from './answerLocation'
@@ -20,7 +21,7 @@ export function AnswerWorkspace({ state, remaining, busy, submit, questions, act
   const [sending, setSending] = useState(false)
   const index = questions.findIndex(q => q.id === active)
   return <div className="answer-studio">
-    <header className="answer-bar"><strong><i aria-hidden="true">&lt;/&gt;</i> VibeEval</strong>
+    <header className="answer-bar"><strong><BrandIcon /> VibeEval</strong>
       <span className="answer-stage">{stageTitle(state)} · {state.current_phase.title}</span>
       <time aria-label="当前环节剩余时间">{sending ? '正在提交…' : `剩余 ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`}</time>
       <AppearanceSettings />

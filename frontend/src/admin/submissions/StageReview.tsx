@@ -94,30 +94,40 @@ export default function StageReview({ submissionId, search, onNavigate, onExpire
     <a className="back-trail" href={submissionId ? back : '/admin/r2/rooms'}>← {submissionId ? '返回历史答卷' : '考试房间'}</a>
     <div className={submissionId ? "records-title" : "examiner-heading"}>
       <h1>{detail ? detail.title : submissionId ? '答卷详情' : '历史答卷与评分'}</h1>
-      {!submissionId && <button className="secondary" onClick={() => onNavigate('/admin?source=live')}>返回一期管理</button>}
+      {!submissionId && import.meta.env.VITE_R2_PUBLIC !== 'true' &&
+        <button className="secondary" onClick={() => onNavigate('/admin?source=live')}>返回一期管理</button>}
     </div>
     {error && <p role="alert" className="error">{error} <button className="secondary" onClick={() => setRefresh(value => value + 1)}>重新读取</button></p>}
     {!list && !detail && !error && <p role="status">正在读取答卷…</p>}
     {list && <>
-      {!!list.items.length && <table aria-label="历史答卷">
-        <thead><tr><th>考生</th><th>题目 / 试卷</th><th>交卷时间</th><th>发布成绩</th><th>操作</th></tr></thead>
-        <tbody>{list.items.map(row => <tr key={row.submission_id}>
-          <td><details className="archive-id"><summary>{row.candidate_name}</summary>
-            <small>考生编号</small><code>{row.candidate_id}</code><small>提交回执</small><code>{row.submission_id}</code>
-          </details></td>
-          <td>{row.title}<small>{row.exam_title}
-            {row.stage_number && row.stage_count ? ' · 第 ' + row.stage_number + ' / ' + row.stage_count + ' 题' : ''}
-          </small></td>
-          <td><time dateTime={new Date(row.submitted_at * 1000).toISOString()}>{minute(row.submitted_at)}</time>
-            <small>{row.close_reason === 'manual' ? '手动交卷' : '到时交卷'}</small></td>
-          <td className="archive-score">{row.published_score != null
-            ? <><strong>{row.published_score} 分</strong><small>已发布</small></>
-            : <span className="room-na">—</span>}</td>
-          <td><button onClick={() => onNavigate(reviewPath(row, page))}>
-            {row.published_score != null ? '查看成绩' : '查看与评分'}
-          </button></td>
-        </tr>)}</tbody>
-      </table>}
+      {!!list.items.length && <ul className="room-cards" aria-label="历史答卷">
+        {list.items.map(row => <li className="room-card" key={row.submission_id}>
+          <div className="room-card-heading">
+            <div>
+              <details className="archive-id"><summary>{row.candidate_name}</summary>
+                <small>考生编号</small> <code>{row.candidate_id}</code><br />
+                <small>提交回执</small> <code>{row.submission_id}</code>
+              </details>
+              <p>{row.title}</p>
+              <small>{row.exam_title}
+                {row.stage_number && row.stage_count ? ' · 第 ' + row.stage_number + ' / ' + row.stage_count + ' 题' : ''}
+              </small>
+            </div>
+            {row.published_score != null && <span className="room-published">{row.published_score} 分</span>}
+          </div>
+          <div className="room-card-footer">
+            <div className="room-card-deadline">
+              <time dateTime={new Date(row.submitted_at * 1000).toISOString()}>{minute(row.submitted_at)}</time>
+              {' '}{row.close_reason === 'manual' ? '手动交卷' : '到时交卷'}
+            </div>
+            <div className="room-row-actions">
+              <button onClick={() => onNavigate(reviewPath(row, page))}>
+                {row.published_score != null ? '查看成绩' : '查看与评分'}
+              </button>
+            </div>
+          </div>
+        </li>)}
+      </ul>}
       {!list.items.length && <div className="empty-state">
         <strong>{list.total ? '此页已没有答卷' : '还没有已交卷的答卷'}</strong>
         {page > 1 && <button onClick={() => onNavigate(archiveUrl(1))}>返回第一页</button>}

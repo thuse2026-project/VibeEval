@@ -119,6 +119,29 @@ class ExaminerPaperTests(unittest.TestCase):
             },
         }
 
+    def test_unclaimed_room_becomes_blank_at_cutoff(self):
+        body = self.payload("B", "A")
+        response = self.admin.post(self.path, json=body)
+        self.assertEqual(response.status_code, 200)
+        room_id = response.json()["room"]["id"]
+        with patch(
+            "app.admin.rooms.time.time", return_value=body["admission_expires_at"]
+        ):
+            result = self.admin.get(f"{self.path}/{room_id}").json()
+            self.assertEqual(result["exam_status"], "blank")
+            self.assertFalse(result["token_available"])
+            self.assertEqual(
+                [s["title"] for s in result["stages"]], ["业务拓展 B", "业务拓展 A"]
+            )
+            self.assertTrue(all(s["receipt"] is None for s in result["stages"]))
+            rooms = self.admin.get(self.path, params={"status": "blank"}).json()
+            self.assertIn(room_id, [room["id"] for room in rooms["items"]])
+            self.assertEqual(
+                self.admin.post(f"{self.path}/{room_id}/token").status_code, 410
+            )
+            self.login("other")
+            self.assertEqual(self.admin.get(f"{self.path}/{room_id}").status_code, 404)
+
     def test_selection_rules(self):
         for versions, same, status in [
             (("B",), True, 200),

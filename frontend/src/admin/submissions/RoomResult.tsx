@@ -47,6 +47,7 @@ export default function RoomResult({ roomId, onNavigate, onExpired }: Props & { 
   const [revision, setRevision] = useState(0);
   const [reading, setReading] = useState(true);
   const archive = archivePage(location.search);
+  const queue = new URLSearchParams(location.search).get('view') === 'review';
   const search = new URLSearchParams(location.search);
   const submission = search.get('submission');
   const timeline = search.get('tab') === 'timeline';
@@ -79,7 +80,7 @@ export default function RoomResult({ roomId, onNavigate, onExpired }: Props & { 
 
   return <section className="examiner-rooms room-dossier">
     <div className="dossier-tools">
-      <a className="back-trail" href={archive ? archiveUrl(archive) : roomsPath}>← {archive ? '返回历史答卷' : '返回考试房间'}</a>
+      <a className="back-trail" href={archive ? archiveUrl(archive) : queue ? roomsPath + '?view=review' : roomsPath}>← {archive ? '返回历史答卷' : queue ? '返回阅卷列表' : '返回考试房间'}</a>
       <button className="tool-action" disabled={reading} onClick={refresh}><WorkspaceIcon name="refresh" />刷新结果</button>
     </div>
     {error && <div className="room-error"><p role="alert">{error}</p><button onClick={refresh}>重新读取房间</button></div>}
@@ -95,7 +96,11 @@ export default function RoomResult({ roomId, onNavigate, onExpired }: Props & { 
           <details><summary>房间信息</summary><div>{room.created_at && '创建于 ' + time(room.created_at) + ' · '}<code>{room.id}</code></div></details>
         </div>
       </div></header>
-      {!complete && <p className="empty-state" role="status">本场考试尚未交卷，完成后可查看答卷。</p>}
+      {room.exam_status === 'blank' && <section className="examiner-card"><h2>空白卷</h2>
+        <p>考生在截止前未开始考试。以下题目均未作答。</p>
+        <ol>{room.stages.map(item => <li key={item.id}>{item.title} · 未作答</li>)}</ol>
+      </section>}
+      {!complete && room.exam_status !== 'blank' && <p className="empty-state" role="status">本场考试尚未交卷，完成后可查看答卷。</p>}
       {complete && room.stages.length > 4 ? <nav className="dossier-picker" aria-label="题目">
         <label>当前题目
           <select value={selected?.receipt?.id ?? ''} onChange={event => selectStage(event.target.value)}>

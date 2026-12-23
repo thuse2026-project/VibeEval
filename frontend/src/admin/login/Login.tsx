@@ -39,5 +39,6 @@ export default function Login({ onLogin, notice }: { onLogin: (user: Examiner) =
       <button className="flow-primary" disabled={busy}>{busy ? '正在登录…' : '登录'}</button>
     </form>
     <aside className="entry-help"><p>登录有效期为 3 小时。获取账号请联系项目维护者。</p></aside>
+    <a className="flow-link" href="/">返回身份选择</a>
   </section>;
 }

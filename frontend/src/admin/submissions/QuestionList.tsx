@@ -9,13 +9,14 @@ import { bindingMessage, questionKinds as kinds, questionStatuses as statuses, v
 export function VersionInfo({ question: q }: { question: Question }) {
   return <dl className="version-info">
     <div><dt>仓库来源</dt><dd>{q.repository_id}</dd></div>
-    {q.source_commit && <div><dt>{q.source_commit.startsWith('sha256:') ? '来源版本' : '代码提交'}</dt><dd><code>{q.source_commit}</code></dd></div>}
+    {q.source_commit && <div><dt>{q.source_commit.startsWith('sha256:') ? '源码快照' : '代码提交'}</dt><dd><code>{q.source_commit}</code></dd></div>}
     {q.question_id && <div><dt>题目编号</dt><dd><code>{q.question_id}</code></dd></div>}
     <div><dt>题目版本</dt><dd><code>{q.question_version_id}</code></dd></div>
   </dl>;
 }
 
 type Detail = Question & {
+  resources?: { files: number; writable: string[]; objective: number; answers: number; process: number };
   phases?: { title: string; duration_seconds: number }[];
   questions?: { title: string; body: string }[];
 };
@@ -106,6 +107,14 @@ function QuestionDetail({ item, onExpired, block, records }: {
         {detail.phases.map((p, i) => <span key={i}>{p.title} · {p.duration_seconds % 60
           ? p.duration_seconds + ' 秒' : p.duration_seconds / 60 + ' 分钟'}</span>)}
       </div>}
+      {detail.resources && <section className="resource-summary" aria-label="代码与评分">
+        <details><summary>代码范围 · {detail.resources.files} 个文件 · {detail.resources.writable.length ? detail.resources.writable.length + ' 个可编辑' : '只读'}</summary>
+          {detail.resources.writable.map(path => <code key={path}>{path}</code>)}
+          <span>仓库 · {detail.repository_id}</span>
+        </details>
+        <p>评分构成 · {detail.resources.objective > 0 && <>客观测试 {detail.resources.objective} 分 · </>}
+          主观问答 {detail.resources.answers} 分{detail.resources.process > 0 && <> · 作答过程 {detail.resources.process} 分</>}</p>
+      </section>}
       {prompts.length ? <PromptPreview questions={prompts} title={item.title} records={recordLink} />
         : (hint || records) && <div className="bank-recovery">{hint && <span>{hint}</span>}{recordLink}</div>}
     </>}
@@ -117,7 +126,8 @@ function QuestionDetail({ item, onExpired, block, records }: {
 }
 
 function Availability({ question, mine }: { question: Question; mine: boolean }) {
-  if (!mine && question.question_version_id.startsWith('fixed-')) return null;
+  if (!mine && question.import_status === 'validating') return null;
+  if (question.import_status === 'fixed_only') return <p className="bank-issue">仅可通过原固定卷使用，单题尚未归档。</p>;
   const failed = question.import_status === 'failed';
   const hint = failed
     ? mine ? '请展开题目查看原因，并在出题任务中核对材料。' : '运行或评分材料不可用，请联系题库维护者。'
@@ -134,7 +144,8 @@ type Props = {
 export default function QuestionList({ account, draftId, scope, onScope, readyOnly = false, action, selected = [], onSelect, onExpired }: Props) {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<{ query: string; items: Question[]; error?: string } | null>(null);
-  const query = 'questions?' + new URLSearchParams(readyOnly ? { scope, import_status: 'ready' } : { scope });
+  const filterReady = readyOnly && scope === 'mine';
+  const query = 'questions?' + new URLSearchParams(filterReady ? { scope, import_status: 'ready' } : { scope });
   // A link from an import points at one exact version. Keep the previous search intact.
   const locate = scope === 'mine' ? new URLSearchParams(location.search).get('locate') : null;
   const [expanded, setExpanded] = useState(locate || '');
@@ -146,19 +157,19 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
   useEffect(() => {
     let active = true;
     void request<{ items: Question[] }>(query)
-      .then(({ items }) => { if (active) setResult({ query, items: readyOnly ? items.filter(q => q.import_status === 'ready') : items }); })
+      .then(({ items }) => { if (active) setResult({ query, items: filterReady ? items.filter(q => q.import_status === 'ready') : items }); })
       .catch(error => {
         if (!active) return;
         if (error instanceof ApiError && error.status === 401) onExpired();
         else setResult({ query, items: [], error: error instanceof ApiError ? error.message : '题库读取失败，请重试。' });
       });
     return () => { active = false; };
-  }, [query, readyOnly, revision, onExpired]);
+  }, [query, filterReady, revision, onExpired]);
 
   const [filters, setFilters] = useState(() => {
     const saved = readFilter(account, scope, readyOnly, draftId);
     return { search: saved.search, kind: Object.hasOwn(kinds, saved.kind) ? saved.kind : '',
-      status: !readyOnly && Object.hasOwn(statuses, saved.status) ? saved.status : '' };
+      status: !readyOnly && !(scope === 'public' && saved.status === 'validating') && Object.hasOwn(statuses, saved.status) ? saved.status : '' };
   });
   const { search, kind, status } = filters;
   function update(values: Partial<typeof filters>) {
@@ -168,7 +179,8 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
   }
   const current = result?.query === query ? result : null;
   const term = search.trim().toLowerCase();
-  const matches = current?.items.filter(q => locate ? q.question_version_id === locate : (!kind || q.kind === kind) && (!status || q.import_status === status)
+  const matches = current?.items.filter(q => locate ? q.question_version_id === locate : (!kind || q.kind === kind)
+    && (!status || (blocked[q.question_version_id] ? 'failed' : q.import_status) === status)
     && [q.title, q.repository_name, q.repository_id, q.question_id, q.question_version_id, q.source_commit, kinds[q.kind]]
       .some(field => field?.toLowerCase().includes(term))) ?? [];
   const hintFor = versionHints([...(current?.items ?? []), ...selected]);
@@ -198,11 +210,15 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
       </select>
       {!readyOnly && <select aria-label="准备状态" value={status} onChange={e => update({ status: e.target.value })}>
         <option value="">全部状态</option>
-        {Object.entries(statuses).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+        {Object.entries(statuses).filter(([value]) => scope !== 'public' || value !== 'validating').map(([value, label]) => <option value={value} key={value}>{label}</option>)}
       </select>}
       {(term || kind || status) && !!matches.length && <button type="button" className="text-action" onClick={clear}>清除筛选</button>}
       {current && !current.error && <small className="bank-count" aria-live="polite">{matches.length} 道题</small>}
     </div>}
+    {!locate && status === 'ready' && Object.values(blocked).some(Boolean) &&
+      <p className="flow-note" role="status">详情校验失败的题目已从可组卷列表移除。
+        <button type="button" className="text-action" onClick={() => update({ status: '' })}>查看全部状态</button>
+      </p>}
     {full && <p className="flow-note" role="status">已达 16 题上限，移除题目后可继续添加。</p>}
     {!current ? <p className="empty-state" role="status">正在读取题目…</p> : current.error
       ? <div className="room-error"><p role="alert">{current.error}</p><button type="button" onClick={refresh}>重新读取题库</button></div>
@@ -215,34 +231,32 @@ export default function QuestionList({ account, draftId, scope, onScope, readyOn
           : <p>{readyOnly ? '组卷只显示已就绪的版本，可在题库查看准备状态。' : '出题后上传题包，通过校验的题目会显示在这里。'}</p>}
       </div> : matches.length === 0 ? <div className="empty-state"><strong>没有匹配的题目</strong><button type="button" className="text-action" onClick={clear}>清除筛选</button></div>
       : <>
-        {!readyOnly && scope === 'public' && matches.some(q => q.question_version_id.startsWith('fixed-') && q.import_status !== 'ready') &&
-          <p className="flow-note">原固定卷中的待绑定题暂不能单独选用，可在创建房间时使用原固定卷。</p>}
         {!readyOnly && <div className="bank-header" aria-hidden="true">
           <span>题目</span><span>题型</span><span>仓库</span><span>准备状态</span>{actions && <span>操作</span>}
         </div>}
-        <ul className="bank-items" aria-label={readyOnly ? '可选题目' : '题目列表'}>{matches.map(q => {
+        <ul className="bank-items" aria-label={filterReady ? '可选题目' : '题目列表'}>{matches.map(q => {
           const id = q.question_version_id;
           const open = expanded === id;
           const hint = hintFor(q);
           const name = hint ? q.title + ' · ' + hint : q.title;
           const count = selected.filter(item => item.question_version_id === id).length;
           const selectable = q.import_status === 'ready';
-          return <li key={id}>
+          return <li key={id} data-picked={count > 0}>
             <div className="bank-line">
               <button type="button" className="question-title" aria-label={'题目版本 ' + name} aria-expanded={open}
                 onClick={() => setExpanded(open ? '' : id)}>
-                <span>{q.title}{hint && <small className="variant-note">{hint}</small>}</span><WorkspaceIcon name="collapse" />
+                <span>{q.title}<small className="variant-note">{q.question_id && q.question_id + ' · '}{id.replace(/^(authq_|release-|fixed-)/, '').slice(0, 8)}</small>{hint && <small className="variant-note">{hint}</small>}</span><WorkspaceIcon name="collapse" />
               </button>
               <span className="bank-kind">{kinds[q.kind] ?? q.kind}</span>
               <span className="bank-repo">{q.repository_name || q.repository_id}</span>
               {!readyOnly && <span className="bank-status" data-status={blocked[id] ? 'failed' : q.import_status}>
-                {blocked[id] ? '暂不可用' : statuses[q.import_status] ?? '尚未就绪'}
+                {blocked[id] ? '暂不可用' : scope === 'public' && q.import_status === 'validating' ? '' : statuses[q.import_status] ?? '尚未就绪'}
               </span>}
               <div className="bank-add">
-                {count > 0 && <small>已选 {count} 次</small>}
+                {count > 0 && <small><WorkspaceIcon name="check" /> 已选 {count} 次</small>}
                 {onSelect && selectable && (readyOnly || !full) && <button type="button" className="text-action" disabled={full || blocked[id]}
                   aria-label={action + ' ' + name} onClick={() => onSelect(q)}>
-                  <WorkspaceIcon name="add" />{readyOnly ? '添加' : draftId ? '加入本卷' : '组卷'}
+                  <WorkspaceIcon name="add" />{readyOnly ? (count ? '再添加' : '添加') : draftId ? '加入本卷' : '用此题组卷'}
                 </button>}
               </div>
             </div>
