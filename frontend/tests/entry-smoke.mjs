@@ -10,19 +10,22 @@ try {
     await page.route('**/*', route => {
       const url = new URL(route.request().url());
       if (url.pathname.startsWith('/api/')) return route.fulfill({ status: 401, json: { detail: '未登录' } });
-      const file = url.pathname.startsWith('/assets/') || url.pathname === '/vibeeval-icon.png'
+      const file = url.pathname.startsWith('/assets/') || url.pathname === '/favicon.svg'
         ? url.pathname.slice(1) : 'index.html';
       return route.fulfill({ path: path.resolve('dist', file) });
     });
-    await page.goto('https://vibeeval.test/entry?mode=r2');
-    await page.locator('#entry-token').waitFor();
-    for (const role of ['candidate', 'examiner']) {
-      if (role === 'examiner') {
+    await page.goto('https://vibeeval.test/');
+    for (const role of ['welcome', 'candidate', 'examiner']) {
+      if (role === 'candidate') {
+        await page.getByRole('link', { name: '考生入口' }).click();
+        await page.locator('#entry-token').waitFor();
+      } else if (role === 'examiner') {
         await page.getByRole('link', { name: '考官登录' }).click();
         await page.locator('#username').waitFor();
       }
-      const icon = page.locator('header img.brand-icon').first();
+      const icon = page.locator('header img[src^="/favicon.svg"]').first();
       await icon.waitFor();
+      assert.equal(await icon.getAttribute('src'), await page.locator('link[rel="icon"]').getAttribute('href'));
       assert.equal(await icon.evaluate(async img => { await img.decode(); return img.naturalWidth; }), 192);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       console.log(width, role, 'ok');
